@@ -22,6 +22,26 @@ function authHeader(url, method, skHex) {
   return 'Nostr ' + btoa(JSON.stringify(ev))
 }
 
+export { WORKER }
+
+export function nip98Header(url, method, skHex) {
+  return authHeader(url, method, skHex)
+}
+
+export async function registerFcmToken(skHex, token) {
+  try {
+    const target = WORKER + '/push/fcm/register'
+    const res = await fetch(target, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: authHeader(target, 'POST', skHex) },
+      body: JSON.stringify({ token, platform: 'android' })
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
 export async function registerPush(skHex) {
   try {
     if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false

@@ -40,6 +40,43 @@ async function ensureFolder(token) {
   }).catch(() => {})
 }
 
+const b64u = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
+
+async function getFcmAccessToken(env) {
+  const now = Math.floor(Date.now() / 1000)
+  const cached = await env.PUSH_KV.get('fcm:access', 'json').catch(() => null)
+  if (cached && cached.exp > now + 60) return cached.token
+  let sa = null
+  try { sa = JSON.parse(env.FCM_SERVICE_ACCOUNT) } catch { return '' }
+  if (!sa || !sa.client_email || !sa.private_key) return ''
+  const enc = (o) => b64u(new TextEncoder().encode(JSON.stringify(o)))
+  const unsigned = enc({ alg: 'RS256', typ: 'JWT' }) + '.' + enc({
+    iss: sa.client_email,
+    scope: 'https://www.googleapis.com/auth/firebase.messaging',
+    aud: 'https://oauth2.googleapis.com/token',
+    iat: now,
+    exp: now + 3600
+  })
+  try {
+    const pem = String(sa.private_key).replace(/-----[^-]+-----/g, '').replace(/\s+/g, '')
+    const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0))
+    const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign'])
+    const sig = new Uint8Array(await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(unsigned)))
+    const jwt = unsigned + '.' + b64u(sig)
+    const res = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 'grant_type=urn:ietf:params:oauth:grant-type:jwt-bearer&assertion=' + encodeURIComponent(jwt)
+    })
+    const data = await res.json().catch(() => null)
+    if (!data || !data.access_token) return ''
+    await env.PUSH_KV.put('fcm:access', JSON.stringify({ token: data.access_token, exp: now + (data.expires_in || 3500) }), { expirationTtl: 3500 }).catch(() => {})
+    return data.access_token
+  } catch {
+    return ''
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
@@ -99,7 +136,53 @@ export default {
         }
         if (alive.length !== subs.length) await env.PUSH_KV.put(key, JSON.stringify(alive))
       }
+      // FCM (Android app)
+      if (env.FCM_SERVICE_ACCOUNT) {
+        const tokens = []
+        for (const p of to) {
+          const t = await env.PUSH_KV.get('fcm:' + p, 'json')
+          if (Array.isArray(t)) tokens.push(...t)
+        }
+        if (tokens.length) {
+          const access = await getFcmAccessToken(env)
+          let projectId = ''
+          try { projectId = JSON.parse(env.FCM_SERVICE_ACCOUNT).project_id } catch {}
+          if (access && projectId) {
+            for (const token of tokens) {
+              try {
+                const res = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
+                  method: 'POST',
+                  headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
+                  body: JSON.stringify({
+                    message: {
+                      token,
+                      notification: { title: message.data.title, body: message.data.body },
+                      data: { chatId: String(message.data.chatId || '') },
+                      android: { priority: 'high', notification: { sound: 'default' } }
+                    }
+                  })
+                })
+                if (res.ok) sent++
+              } catch {}
+            }
+          }
+        }
+      }
       return json({ ok: true, sent })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/push/fcm/register') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const token = body && typeof body.token === 'string' ? body.token : ''
+      if (!token) return json({ error: 'bad token' }, 400)
+      const key = 'fcm:' + pub
+      const prev = await env.PUSH_KV.get(key, 'json')
+      const list = Array.isArray(prev) ? prev.filter((t) => t !== token) : []
+      list.push(token)
+      await env.PUSH_KV.put(key, JSON.stringify(list.slice(-5)))
+      return json({ ok: true })
     }
 
     const token = env.YANDEX_TOKEN

@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "499926890135",
+    "project_id": "messenger-7037a",
+    "storage_bucket": "messenger-7037a.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:499926890135:android:50b3ba9d7393c34c4fdbd2",
+        "android_client_info": {
+          "package_name": "com.kirkic1.messenger"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyABvMA-OmTlCmw0oMIVmCaDLSdCpgfTeCY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

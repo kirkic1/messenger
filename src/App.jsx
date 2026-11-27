@@ -5,7 +5,8 @@ import { pool, publish, RELAYS } from './nostr'
 import { b64u, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
 import { compressImage, humanSize, mediaUrl, prime, renderEdited, storeBlob, uploadEncrypted } from './media'
-import { registerPush, sendPush } from './push'
+import { registerPush, registerFcmToken, sendPush } from './push'
+import { Capacitor } from '@capacitor/core'
 
 const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭', '😡', '🥳', '🔥', '❤️', '👍', '👎', '🎉', '🐱', '🐶', '🦊', '🐻', '🍕', '☕', '⚽', '🎮', '💯', '🤝', '🙏', '💪', '✨', '💩', '🤡']
 
@@ -629,6 +630,7 @@ export default function App() {
 
   useEffect(() => {
     if (!db.sk) return
+    initNativePush()
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') registerPush(db.sk).catch(() => {})
   }, [db.sk])
 
@@ -682,6 +684,26 @@ export default function App() {
     })
   }
 
+  async function initNativePush() {
+    if (!Capacitor.isNativePlatform()) return
+    try {
+      const { PushNotifications } = await import('@capacitor/push-notifications')
+      let perm = await PushNotifications.checkPermissions()
+      if (perm.receive !== 'granted') perm = await PushNotifications.requestPermissions()
+      if (perm.receive !== 'granted') return
+      try { await PushNotifications.removeAllListeners() } catch {}
+      PushNotifications.addListener('registration', (t) => {
+        if (dbRef.current.sk) registerFcmToken(dbRef.current.sk, t.value).catch(() => {})
+      })
+      PushNotifications.addListener('registrationError', () => {})
+      PushNotifications.addListener('pushNotificationActionPerformed', (a) => {
+        const chatId = a && a.notification && a.notification.data && a.notification.data.chatId
+        if (chatId) openChat(chatId)
+      })
+      await PushNotifications.register()
+    } catch {}
+  }
+
   async function enableNotifications() {
     try {
       if (!('Notification' in window)) return flash('Уведомления не поддерживаются')
@@ -689,6 +711,7 @@ export default function App() {
       if (p === 'granted') {
         setDb((s) => ({ ...s, notify: true }))
         await registerPush(dbRef.current.sk)
+        await initNativePush()
         if (navigator.serviceWorker?.ready) {
           const reg = await navigator.serviceWorker.ready
           reg.showNotification('Уведомления включены', { body: 'Теперь ты узнаешь о новых сообщениях', icon: 'icon.svg' })

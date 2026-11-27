@@ -39,6 +39,16 @@ jobs:
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's#</manifest>#  <uses-permission android:name="android.permission.CAMERA"/>\n  <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n</manifest>#' "$M"
 
+      - name: Firebase config
+        run: |
+          cp android-config/google-services.json android/app/google-services.json
+          if ! grep -q "google-services" android/build.gradle; then
+            sed -i '0,/dependencies {/s//dependencies {\n        classpath "com.google.gms:google-services:4.4.2"/' android/build.gradle
+          fi
+          if ! grep -q "google-services" android/app/build.gradle; then
+            printf "\napply plugin: 'com.google.gms.google-services'\n" >> android/app/build.gradle
+          fi
+
       - name: Use Maven mirror
         run: |
           for f in android/build.gradle android/app/build.gradle; do
