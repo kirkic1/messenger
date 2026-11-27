@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools'
 import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/nip04'
 import { pool, publish, RELAYS } from './nostr'
-import { genGroupKey, importKey, open, randomId, seal } from './crypto'
+import { b64u, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
 import { compressImage, humanSize, mediaUrl, prime, renderEdited, storeBlob, uploadEncrypted } from './media'
 
@@ -34,6 +34,15 @@ const dmId = (p) => 'dm:' + p
 const isDm = (c) => c.type === 'dm'
 const short = (p) => (p ? p.slice(0, 6) + '…' + p.slice(-4) : '')
 const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
+
+const fmtListTime = (ts) => {
+  if (!ts) return ''
+  const d = new Date(ts)
+  const now = new Date()
+  if (d.toDateString() === now.toDateString()) return fmtTime(ts)
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })
+  return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit' })
+}
 
 const dayLabel = (ts) => {
   const d = new Date(ts)
@@ -355,6 +364,7 @@ export default function App() {
   const [remoteStream, setRemoteStream] = useState(null)
   const [presence, setPresence] = useState({})
   const [editor, setEditor] = useState(null)
+  const [loadingOlder, setLoadingOlder] = useState(false)
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -383,6 +393,8 @@ export default function App() {
   const iceQueueRef = useRef([])
   const touchRef = useRef(null)
   const lastTapRef = useRef({ id: '', t: 0 })
+  const attemptsRef = useRef({})
+  const olderRef = useRef(false)
   const avatarRef = useRef(null)
   const stickerRef = useRef(null)
   const inputRef = useRef(null)
@@ -565,13 +577,23 @@ export default function App() {
       const list = dbRef.current.outbox || []
       if (!list.length) return
       const done = []
+      const failed = []
       for (const ev of list) {
-        try { const ok = await publish(ev); if (ok > 0) done.push(ev.id) } catch {}
+        const n = attemptsRef.current[ev.id] || 0
+        if (n >= 6) continue
+        attemptsRef.current[ev.id] = n + 1
+        try {
+          const ok = await publish(ev)
+          if (ok > 0) done.push(ev.id)
+          else if (n + 1 >= 6) failed.push(ev.id)
+        } catch {
+          if (n + 1 >= 6) failed.push(ev.id)
+        }
       }
-      if (done.length) setDb((s) => ({
+      if (done.length || failed.length) setDb((s) => ({
         ...s,
         outbox: (s.outbox || []).filter((e) => !done.includes(e.id)),
-        msgs: Object.fromEntries(Object.entries(s.msgs).map(([k, v]) => [k, done.includes(k) ? { ...v, sent: true } : v]))
+        msgs: Object.fromEntries(Object.entries(s.msgs).map(([k, v]) => [k, done.includes(k) ? { ...v, sent: true, failed: false } : failed.includes(k) ? { ...v, failed: true } : v]))
       }))
     }, 15000)
     return () => clearInterval(iv)
@@ -950,15 +972,38 @@ export default function App() {
     flash('Переслано в «' + target.name + '»')
   }
 
-  function openSaved() {
+  async function openSaved() {
     let chat = db.chats.find((c) => c.type === 'saved')
     if (!chat) {
-      chat = { id: 'saved', key: genGroupKey(), name: 'Избранное', type: 'saved', ts: Date.now() }
+      let key = ''
+      try {
+        const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('messenger-saved:' + db.sk))
+        key = b64u(hash)
+      } catch { key = genGroupKey() }
+      chat = { id: 'saved', key, name: 'Избранное', type: 'saved', ts: Date.now() }
       setDb((s) => ({ ...s, chats: [chat, ...s.chats] }))
     }
     setActiveId(chat.id)
     setView('chat')
     setModal(null)
+  }
+
+  async function flipCamera() {
+    const pc = pcRef.current
+    const sender = pc?.getSenders().find((s) => s.track && s.track.kind === 'video')
+    if (!sender) return
+    try {
+      const next = call?.facing === 'environment' ? 'user' : 'environment'
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: next, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } })
+      const track = stream.getVideoTracks()[0]
+      await sender.replaceTrack(track)
+      const ls = localStreamRef.current
+      if (ls) {
+        ls.getVideoTracks().forEach((t) => { t.stop(); ls.removeTrack(t) })
+        ls.addTrack(track)
+      }
+      setCall((c) => (c ? { ...c, facing: next } : c))
+    } catch { flash('Не удалось переключить камеру') }
   }
 
   function flash(msg) { setToast(msg) }
@@ -1208,6 +1253,65 @@ export default function App() {
   async function react(msg, emoji) {
     if (!msg || !active) return
     await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), re: msg.id, e: emoji || '' })
+  }
+
+  async function ingest(chat, ev, countUnread = false) {
+    if (dbRef.current.msgs[ev.id]) return
+    try {
+      let payload
+      if (isDm(chat)) {
+        payload = JSON.parse(await nip04Decrypt(dbRef.current.sk, chat.peer, ev.content))
+      } else {
+        let key = keyCache.current.get(chat.id)
+        if (!key) { key = await importKey(chat.key); keyCache.current.set(chat.id, key) }
+        payload = await open(key, ev.content)
+        if (!payload || (payload.g && payload.g !== chat.id)) return
+      }
+      if (!payload || payload.ty || payload.call || payload.pr || payload.inv || payload.rd) return
+      setDb((s) => {
+        if (s.msgs[ev.id]) return s
+        const unread = { ...(s.unread || {}) }
+        if (countUnread && ev.pubkey !== pub && activeRef.current !== chat.id) unread[chat.id] = (unread[chat.id] || 0) + 1
+        return { ...s, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId: chat.id, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
+      })
+    } catch {}
+  }
+
+  async function loadOlder() {
+    const chat = active
+    if (!chat || olderRef.current) return
+    const list = Object.values(dbRef.current.msgs).filter((m) => m.chatId === chat.id && !isControl(m))
+    if (!list.length) return
+    const oldest = Math.min(...list.map((m) => m.at || Date.now()))
+    const until = Math.floor(oldest / 1000) - 1
+    if (until <= 0) return
+    olderRef.current = true
+    setLoadingOlder(true)
+    const filters = isDm(chat)
+      ? [{ kinds: [4], authors: [chat.peer], '#p': [pub], until, limit: 200 }, { kinds: [4], authors: [pub], '#p': [chat.peer], until, limit: 200 }]
+      : [{ kinds: [1], '#t': [chat.id], until, limit: 200 }]
+    for (const f of filters) {
+      await new Promise((resolve) => {
+        let done = false
+        let sub = null
+        const finish = () => { if (done) return; done = true; try { sub && sub.close() } catch {}; resolve() }
+        sub = pool.subscribeMany(RELAYS, f, { onevent: (ev) => ingest(chat, ev), oneose: finish })
+        setTimeout(finish, 4500)
+      })
+    }
+    olderRef.current = false
+    setLoadingOlder(false)
+  }
+
+  async function retryMsg(m) {
+    const ev = (dbRef.current.outbox || []).find((e) => e.id === m.id)
+    if (!ev) return
+    attemptsRef.current[ev.id] = 0
+    setDb((s) => ({ ...s, msgs: { ...s.msgs, [m.id]: { ...s.msgs[m.id], failed: false, sent: false } } }))
+    try {
+      const ok = await publish(ev)
+      if (ok > 0) setDb((s) => ({ ...s, outbox: (s.outbox || []).filter((e) => e.id !== ev.id), msgs: { ...s.msgs, [m.id]: { ...s.msgs[m.id], sent: true } } }))
+    } catch {}
   }
 
   async function deleteMsg(m) {
@@ -1649,7 +1753,7 @@ export default function App() {
           </div>
         </div>
         <div className="chat-side">
-          <div className="chat-time">{last ? fmtTime(last.at) : ''}</div>
+          <div className="chat-time">{last ? fmtListTime(last.at) : ''}</div>
           {u > 0 && <span className="badge">{u}</span>}
         </div>
       </button>
@@ -1794,7 +1898,8 @@ export default function App() {
             </div>
           )}
 
-          <main className="messages" ref={messagesRef} onScroll={() => { const el = messagesRef.current; if (!el) return; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 220) }}>
+          <main className="messages" ref={messagesRef} onScroll={() => { const el = messagesRef.current; if (!el) return; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 220); if (el.scrollTop < 80) loadOlder() }}>
+            {loadingOlder && <div className="older">загрузка истории…</div>}
             {messages.length === 0 && (
               <div className="hint">
                 <p>Сообщений пока нет.</p>
@@ -1851,7 +1956,7 @@ export default function App() {
                     }}
                   >
                     {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
-                    <div className={`bubble ${m.a?.length ? 'has-media' : ''} ${isSticker ? 'sticker-bubble' : ''}`}>
+                    <div className={`bubble ${m.a?.length ? 'has-media' : ''} ${isSticker ? 'sticker-bubble' : ''}`} onClick={() => { if (own && m.failed) retryMsg(m) }}>
                       {m.st ? <div className="sticker">{m.st}</div> : null}
                       {m.r && (
                         <div className="quote" onClick={() => document.getElementById('m-' + m.r.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>
@@ -1866,7 +1971,7 @@ export default function App() {
                       )}
                       {m.fwd ? <div className="fwd">Переслано от {m.fwd.n || 'пользователя'}</div> : null}
                       {m.x ? <TextWithLinks text={m.x} /> : null}
-                      <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (readAt >= m.at ? ' ✓✓' : ' ✓') : ' ⏳') : ''}</span>
+                      <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (readAt >= m.at ? ' ✓✓' : ' ✓') : m.failed ? ' ❗' : ' ⏳') : ''}</span>
                     </div>
                     {reactions[m.id] && (
                       <div className="reactions">
@@ -2163,7 +2268,7 @@ export default function App() {
             {modal === 'chat' && active && (
               <>
                 <h3>{active.name}</h3>
-                <div className="member-count">{members.length} участник(ов)</div>
+                <div className="member-count">{active.type === 'channel' ? 'канал · публикует автор' : `${members.length} участник(ов)`}</div>
                 <button className="btn ghost wide" onClick={() => groupAvRef.current?.click()}>Сменить аватар группы</button>
                 <label className="label">Ссылка-приглашение</label>
                 <div className="copy-row">
@@ -2334,6 +2439,7 @@ export default function App() {
             </div>
           )}
           <div className="call-bottom">
+            {call.video && <button className="call-btn ghost" onClick={flipCamera}>🔄</button>}
             <button className="call-btn ghost" onClick={toggleMute}>{call.muted ? '🔇' : '🎙'}</button>
             <button className="call-btn decline" onClick={endCall}>✕</button>
           </div>
