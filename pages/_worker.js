@@ -127,7 +127,18 @@ export default {
       await env.PUSH_KV.put(rlKey, String(attempts + 1), { expirationTtl: 600 })
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
-      if (rec.email) return json({ otp: true, hint: maskEmail(rec.email) })
+      const token = String((body && body.token) || '')
+      if (rec.email) {
+        let trusted = false
+        if (token) {
+          const list = await env.PUSH_KV.get('trust:' + login, 'json')
+          if (Array.isArray(list)) {
+            const h = await sha256Hex(token)
+            trusted = list.some((t) => t.h === h && t.exp > Date.now())
+          }
+        }
+        if (!trusted) return json({ otp: true, hint: maskEmail(rec.email) })
+      }
       return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '' })
     }
 
@@ -165,7 +176,13 @@ export default {
       if (!stored || stored.exp < Date.now()) return json({ error: 'code expired' }, 400)
       if (stored.h !== await sha256Hex(code)) return json({ error: 'wrong code' }, 400)
       await env.PUSH_KV.delete('otp:' + login)
-      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '' })
+      const token = Array.from(crypto.getRandomValues(new Uint8Array(32))).map((b) => b.toString(16).padStart(2, '0')).join('')
+      const h = await sha256Hex(token)
+      const prev = await env.PUSH_KV.get('trust:' + login, 'json')
+      const list = (Array.isArray(prev) ? prev : []).filter((t) => t.exp > Date.now()).slice(-4)
+      list.push({ h, exp: Date.now() + 30 * 24 * 3600 * 1000 })
+      await env.PUSH_KV.put('trust:' + login, JSON.stringify(list))
+      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '', token })
     }
 
     if (request.method === 'POST' && url.pathname === '/auth/recover') {

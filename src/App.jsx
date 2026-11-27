@@ -1238,7 +1238,7 @@ export default function App() {
     if (!passInput) return flash('Введи пароль')
     setBusy('Вход…')
     try {
-      const res = await fetch(WORKER + '/auth/get', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login }) })
+      const res = await fetch(WORKER + '/auth/get', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, token: localStorage.getItem('ms.trust.' + login) || '' }) })
       if (res.status === 404) { setBusy(''); return flash('Аккаунт не найден') }
       if (res.status === 429) { setBusy(''); return flash('Слишком много попыток, подожди 10 минут') }
       if (!res.ok) throw new Error('get')
@@ -1272,6 +1272,7 @@ export default function App() {
       })
       if (!res.ok) { setBusy(''); return flash('Неверный или просроченный код') }
       const data = await res.json()
+      if (data.token) { try { localStorage.setItem('ms.trust.' + otpLogin, data.token) } catch {} }
       setModal(null)
       setBusy('')
       await finishLogin(data, otpLogin)
@@ -2616,7 +2617,7 @@ export default function App() {
             {modal === 'otp' && (
               <>
                 <h3>Код из письма</h3>
-                <p className="muted small">Отправили код на {otpHint}. Действует 10 минут.</p>
+                <p className="muted small">Отправили код на {otpHint}. Действует 10 минут. Это устройство запомним на 30 дней.</p>
                 <input className="field mono" placeholder="6 цифр" inputMode="numeric" maxLength={6} value={otpCode} onChange={(e) => setOtpCode(e.target.value)} />
                 <button className="btn wide" onClick={verifyOtp}>Войти</button>
                 <button className="link" onClick={resendOtp}>Отправить код ещё раз</button>
