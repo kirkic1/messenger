@@ -57,6 +57,7 @@ function Voice({ at, sk }) {
   const [playing, setPlaying] = useState(false)
   const [pos, setPos] = useState(0)
   const [dur, setDur] = useState(at.dur || 0)
+  const [rate, setRate] = useState(1)
   const audioRef = useRef(null)
   const bars = at.wv && at.wv.length ? at.wv : pseudoWave(at.path || 'x')
 
@@ -76,12 +77,17 @@ function Voice({ at, sk }) {
     a.addEventListener('timeupdate', onTime)
     a.addEventListener('ended', onEnd)
     a.addEventListener('loadedmetadata', onMeta)
+    a.playbackRate = rate
     return () => {
       a.removeEventListener('timeupdate', onTime)
       a.removeEventListener('ended', onEnd)
       a.removeEventListener('loadedmetadata', onMeta)
     }
   }, [url])
+
+  useEffect(() => {
+    if (audioRef.current) audioRef.current.playbackRate = rate
+  }, [rate])
 
   const toggle = () => {
     const a = audioRef.current
@@ -110,6 +116,7 @@ function Voice({ at, sk }) {
         ))}
       </div>
       <span className="voice-time">{mmss(shown)}</span>
+      <button className="voice-rate" onClick={() => setRate((r) => (r === 1 ? 1.5 : r === 1.5 ? 2 : 1))}>{rate}×</button>
     </div>
   )
 }
@@ -198,6 +205,8 @@ export default function App() {
   const [searchResult, setSearchResult] = useState(null)
   const [searching, setSearching] = useState(false)
   const [viewer, setViewer] = useState('')
+  const [sheet, setSheet] = useState(null)
+  const [replyTo, setReplyTo] = useState(null)
 
   const dbRef = useRef(db)
   dbRef.current = db
@@ -205,6 +214,7 @@ export default function App() {
   activeRef.current = activeId
   const keyCache = useRef(new Map())
   const endRef = useRef(null)
+  const lpRef = useRef(null)
   const photoRef = useRef(null)
   const fileRef = useRef(null)
   const recRef = useRef(null)
@@ -245,7 +255,7 @@ export default function App() {
       setDb((s) => {
         if (s.msgs[ev.id]) return s
         const unread = { ...(s.unread || {}) }
-        if (ev.pubkey !== pub && activeRef.current !== chatId) unread[chatId] = (unread[chatId] || 0) + 1
+        if (ev.pubkey !== pub && activeRef.current !== chatId && !payload.re) unread[chatId] = (unread[chatId] || 0) + 1
         return { ...s, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
       })
     }
@@ -262,7 +272,7 @@ export default function App() {
             if (!key) { key = await importKey(chat.key); keyCache.current.set(chat.id, key) }
             const p = await open(key, ev.content)
             if (!p || (p.g && p.g !== chat.id)) return
-            store(chat.id, ev, { n: p.n, x: p.x, a: p.a })
+            store(chat.id, ev, { n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e })
           } catch {}
         }
       }))
@@ -281,8 +291,8 @@ export default function App() {
               chats = [{ id: chatId, type: 'dm', peer: ev.pubkey, name: p.n || short(ev.pubkey), ts: Date.now() }, ...chats]
             }
             const unread = { ...(s.unread || {}) }
-            if (activeRef.current !== chatId) unread[chatId] = (unread[chatId] || 0) + 1
-            return { ...s, chats, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a } } }
+            if (activeRef.current !== chatId && !p.re) unread[chatId] = (unread[chatId] || 0) + 1
+            return { ...s, chats, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e } } }
           })
         } catch {}
       }
@@ -301,7 +311,7 @@ export default function App() {
             const chats = s.chats.some((c) => c.id === chatId)
               ? s.chats
               : [{ id: chatId, type: 'dm', peer, name: p.n || short(peer), ts: Date.now() }, ...s.chats]
-            return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a } } }
+            return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e } } }
           })
         } catch {}
       }
@@ -470,12 +480,9 @@ export default function App() {
     return `${location.origin}${location.pathname}#j=${chat.id}.${chat.key}`
   }
 
-  async function send(textArg, attachments) {
-    const text = (textArg ?? draft).trim()
-    if ((!text && !attachments?.length) || !active || !db.sk) return
-    setDraft('')
+  async function sendRaw(payload) {
+    if (!active || !db.sk) return
     const sk = hexToBytes(db.sk)
-    const payload = { n: db.name || 'Без имени', u: db.username || '', x: text, ts: Date.now(), i: randomId(6), ...(attachments?.length ? { a: attachments } : {}) }
     let ev
     if (isDm(active)) {
       const content = await nip04Encrypt(db.sk, active.peer, JSON.stringify(payload))
@@ -493,6 +500,28 @@ export default function App() {
     } catch {
       setDb((s) => ({ ...s, outbox: [...(s.outbox || []), ev] }))
     }
+  }
+
+  async function send(textArg, attachments) {
+    const text = (textArg ?? draft).trim()
+    if ((!text && !attachments?.length) || !active || !db.sk) return
+    setDraft('')
+    const reply = replyTo ? { id: replyTo.id, n: replyTo.n || '', x: (replyTo.x || '').slice(0, 120), k: replyTo.a?.[0]?.kind || '' } : null
+    setReplyTo(null)
+    await sendRaw({
+      n: db.name || 'Без имени',
+      u: db.username || '',
+      x: text,
+      ts: Date.now(),
+      i: randomId(6),
+      ...(reply ? { r: reply } : {}),
+      ...(attachments?.length ? { a: attachments } : {})
+    })
+  }
+
+  async function react(msg, emoji) {
+    if (!msg || !active) return
+    await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), re: msg.id, e: emoji || '' })
   }
 
   async function sendBlob(kind, blob, name, extra = {}, caption = '') {
@@ -515,21 +544,29 @@ export default function App() {
     setAttachOpen(false)
     const caption = draft.trim()
     if (caption) setDraft('')
-    let first = true
-    for (const f of files) {
-      if (f.type.startsWith('image/')) {
+    const photos = files.filter((f) => f.type.startsWith('image/'))
+    const others = files.filter((f) => !f.type.startsWith('image/'))
+
+    if (photos.length) {
+      const atts = []
+      for (const f of photos) {
         setBusy('Обработка фото…')
         const { blob, w, h } = await compressImage(f)
-        setBusy('')
-        await sendBlob('photo', blob, f.name, { w, h }, first ? caption : '')
-      } else if (f.type.startsWith('video/')) {
+        const up = await uploadEncrypted(blob, db.sk)
+        atts.push({ kind: 'photo', ...up, name: f.name, mime: blob.type || 'image/jpeg', size: blob.size, w, h })
+      }
+      setBusy('')
+      await send(caption, atts)
+    }
+
+    for (const f of others) {
+      if (f.type.startsWith('video/')) {
         if (f.size > 40 * 1024 * 1024) { flash('Видео больше 40 МБ — не отправить'); continue }
-        await sendBlob('video', f, f.name, {}, first ? caption : '')
+        await sendBlob('video', f, f.name)
       } else {
         if (f.size > 50 * 1024 * 1024) { flash('Файл больше 50 МБ'); continue }
-        await sendBlob('file', f, f.name, {}, first ? caption : '')
+        await sendBlob('file', f, f.name)
       }
-      first = false
     }
   }
 
@@ -642,14 +679,33 @@ export default function App() {
     setView('list'); setActiveId(null); setModal(null)
   }
 
-  const messages = Object.values(db.msgs).filter((m) => m.chatId === activeId).sort((a, b) => (a.at || 0) - (b.at || 0))
+  const chatMsgs = Object.values(db.msgs).filter((m) => m.chatId === activeId)
+  const messages = chatMsgs.filter((m) => !m.re).sort((a, b) => (a.at || 0) - (b.at || 0))
+  const reactions = {}
+  {
+    const latest = {}
+    for (const m of chatMsgs) {
+      if (!m.re || typeof m.e !== 'string') continue
+      const key = m.re + '|' + m.pub
+      if (!latest[key] || (m.at || 0) >= latest[key].at) latest[key] = { e: m.e, at: m.at || 0 }
+    }
+    for (const [key, v] of Object.entries(latest)) {
+      if (!v.e) continue
+      const [target, p] = key.split('|')
+      reactions[target] = reactions[target] || {}
+      const cur = reactions[target][v.e] || { count: 0, mine: false }
+      cur.count++
+      if (p === pub) cur.mine = true
+      reactions[target][v.e] = cur
+    }
+  }
   const memberMap = new Map()
   for (const m of messages) if (m.pub) memberMap.set(m.pub, m.n || (m.pub === pub ? db.name : short(m.pub)))
   if (pub) memberMap.set(pub, db.name || 'Я')
   const members = [...memberMap.entries()]
 
   const lastOf = (chat) => {
-    const list = Object.values(db.msgs).filter((m) => m.chatId === chat.id)
+    const list = Object.values(db.msgs).filter((m) => m.chatId === chat.id && !m.re)
     return list.sort((a, b) => (a.at || 0) - (b.at || 0))[list.length - 1]
   }
   const sortedChats = [...db.chats].sort((a, b) => (lastOf(a)?.at || a.ts || 0) - (lastOf(b)?.at || b.ts || 0)).reverse()
@@ -765,21 +821,56 @@ export default function App() {
               const grouped = prev && prev.pub === m.pub && (m.at - prev.at) < 5 * 60 * 1000
               const newDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString()
               return (
-                <div key={m.id}>
+                <div key={m.id} id={'m-' + m.id}>
                   {newDay && <div className="day">{dayLabel(m.at)}</div>}
-                  <div className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''}`}>
+                  <div
+                    className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''}`}
+                    onContextMenu={(e) => { e.preventDefault(); setSheet(m) }}
+                    onTouchStart={() => { clearTimeout(lpRef.current); lpRef.current = setTimeout(() => { setSheet(m); navigator.vibrate?.(12) }, 450) }}
+                    onTouchEnd={() => clearTimeout(lpRef.current)}
+                    onTouchMove={() => clearTimeout(lpRef.current)}
+                  >
                     {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
                     <div className={`bubble ${m.a?.length ? 'has-media' : ''}`}>
-                      {m.a?.length > 0 && <div className="attachments">{m.a.map((at, k) => <MediaItem key={k} at={at} sk={db.sk} onPhoto={setViewer} />)}</div>}
+                      {m.r && (
+                        <div className="quote" onClick={() => document.getElementById('m-' + m.r.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>
+                          <div className="quote-author">{m.r.n || 'сообщение'}</div>
+                          <div className="quote-text">{m.r.x || (m.r.k ? 'вложение' : '')}</div>
+                        </div>
+                      )}
+                      {m.a?.length > 0 && (
+                        <div className={`attachments ${m.a.length > 1 ? 'grid' : ''}`}>
+                          {m.a.map((at, k) => <MediaItem key={k} at={at} sk={db.sk} onPhoto={setViewer} />)}
+                        </div>
+                      )}
                       {m.x ? <span className="text">{m.x}</span> : null}
                       <span className="meta">{fmtTime(m.at)}{own ? (m.sent ? ' ✓' : ' ⏳') : ''}</span>
                     </div>
+                    {reactions[m.id] && (
+                      <div className="reactions">
+                        {Object.entries(reactions[m.id]).map(([e, v]) => (
+                          <button key={e} className={`react ${v.mine ? 'mine' : ''}`} onClick={() => react(m, v.mine ? '' : e)}>
+                            {e}{v.count > 1 ? ' ' + v.count : ''}
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 </div>
               )
             })}
             <div ref={endRef} />
           </main>
+
+          {replyTo && (
+            <div className="reply-bar">
+              <div className="reply-info">
+                <div className="reply-author">{replyTo.n || 'сообщение'}</div>
+                <div className="reply-text">{replyTo.x || (replyTo.a?.length ? 'вложение' : '')}</div>
+              </div>
+              <button className="icon" onClick={() => setReplyTo(null)}>✕</button>
+            </div>
+          )}
 
           {recording ? (
             <div className="rec-bar">
@@ -951,6 +1042,21 @@ export default function App() {
             )}
 
             <button className="link" onClick={() => setModal(null)}>Закрыть</button>
+          </div>
+        </div>
+      )}
+
+      {sheet && (
+        <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setSheet(null) }}>
+          <div className="sheet">
+            <div className="react-row">
+              {['👍', '❤️', '😂', '🔥', '😮', '😢'].map((e) => (
+                <button key={e} className="react-btn" onClick={() => { react(sheet, e); setSheet(null) }}>{e}</button>
+              ))}
+            </div>
+            <button className="btn ghost wide" onClick={() => { setReplyTo(sheet); setSheet(null) }}>Ответить</button>
+            <button className="btn ghost wide" onClick={() => { copy(sheet.x || 'Сообщение'); setSheet(null) }}>Копировать текст</button>
+            <button className="link" onClick={() => setSheet(null)}>Отмена</button>
           </div>
         </div>
       )}

@@ -323,3 +323,45 @@ button { cursor: pointer; }
   width: 40px; height: 40px; border-radius: 50%; border: none;
   background: rgba(255, 255, 255, .14); color: #fff; font-size: 16px;
 }
+
+/* replies */
+.quote {
+  border-left: 3px solid rgba(255, 255, 255, .5);
+  background: rgba(255, 255, 255, .08);
+  border-radius: 8px;
+  padding: 4px 8px;
+  margin-bottom: 2px;
+  cursor: pointer;
+  max-width: 100%;
+}
+.quote-author { font-size: 12px; font-weight: 700; color: #9ec1ff; }
+.msg.own .quote-author { color: #dbe7ff; }
+.quote-text { font-size: 12.5px; color: rgba(255, 255, 255, .75); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+.reply-bar {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 12px; border-top: 1px solid #1b1e25; background: #15171c;
+}
+.reply-info { flex: 1; min-width: 0; border-left: 3px solid var(--accent); padding-left: 10px; }
+.reply-author { font-size: 12.5px; font-weight: 700; color: #9ec1ff; }
+.reply-text { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* reactions */
+.reactions { display: flex; gap: 4px; margin-top: 3px; flex-wrap: wrap; }
+.react {
+  background: var(--panel2); border: 1px solid #2b303a; border-radius: 12px;
+  color: var(--text); font-size: 13px; padding: 2px 8px;
+}
+.react.mine { border-color: var(--accent); background: rgba(59, 130, 246, .2); }
+.react-row { display: flex; justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+.react-btn { background: var(--panel2); border: none; border-radius: 12px; font-size: 22px; padding: 8px 0; flex: 1; }
+
+/* albums */
+.attachments.grid { display: grid; grid-template-columns: 1fr 1fr; gap: 3px; }
+.attachments.grid .media.photo img { height: 150px; width: 100%; object-fit: cover; }
+
+/* voice speed */
+.voice-rate {
+  background: rgba(255, 255, 255, .14); border: none; color: #fff;
+  border-radius: 10px; font-size: 11.5px; padding: 3px 7px; font-weight: 600;
+}
