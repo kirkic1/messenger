@@ -3,6 +3,9 @@ name: Windows App
 on:
   push:
     branches: [main]
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/windows.yml'
   workflow_dispatch:
 
 permissions:
@@ -22,19 +25,32 @@ jobs:
         working-directory: desktop
         run: npm install --no-audit --no-fund
 
-      - name: Build portable exe
+      - name: Build exe and zip
         working-directory: desktop
         run: npm run dist
 
-      - name: Check artifact
+      - name: Normalize artifacts
         shell: pwsh
-        run: Get-ChildItem desktop/dist
+        run: |
+          Get-ChildItem desktop/dist
+          $zip = Get-ChildItem desktop/dist -Filter *.zip | Select-Object -First 1
+          if ($zip) { Copy-Item $zip.FullName desktop/dist/Messenger-win.zip -Force }
+          $hash = (Get-FileHash desktop/dist/Messenger.exe -Algorithm SHA256).Hash
+          "$hash  Messenger.exe" | Set-Content desktop/dist/Messenger.exe.sha256
+          Get-ChildItem desktop/dist
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: win-latest
           name: Messenger for Windows
-          body: Портативная версия для Windows. Просто запустить.
-          files: desktop/dist/Messenger.exe
+          body: |
+            Портативная версия для Windows.
+
+            Рекомендуется Messenger-win.zip — распаковать и запустить Messenger.exe.
+            Messenger.exe — один файл без установки.
+          files: |
+            desktop/dist/Messenger.exe
+            desktop/dist/Messenger-win.zip
+            desktop/dist/Messenger.exe.sha256
           make_latest: true
