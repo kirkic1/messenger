@@ -475,6 +475,24 @@ button { cursor: pointer; }
 .call-btn.decline { background: #dc2626; }
 .call-btn.ghost { background: var(--panel2); }
 
+/* video notes */
+.videonote {
+  width: 200px; height: 200px; border-radius: 50%; overflow: hidden;
+  position: relative; background: #000;
+}
+.videonote video { width: 100%; height: 100%; object-fit: cover; }
+.videonote.big { width: 260px; height: 260px; }
+.vn-play {
+  position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, .28); color: #fff; font-size: 32px;
+}
+.vn-time {
+  position: absolute; bottom: 10px; right: 14px; font-size: 11px; color: #fff;
+  background: rgba(0, 0, 0, .45); padding: 1px 6px; border-radius: 8px;
+}
+.call-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+.call-card { position: relative; z-index: 2; }
+
 /* scroll to bottom */
 .scroll-down {
   position: absolute; right: 16px; bottom: calc(86px + env(safe-area-inset-bottom));

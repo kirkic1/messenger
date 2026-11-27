@@ -188,6 +188,31 @@ function PendingItem({ p, onRemove }) {
   )
 }
 
+function VideoNote({ at, sk }) {
+  const [url, setUrl] = useState('')
+  const [playing, setPlaying] = useState(false)
+  const ref = useRef(null)
+  useEffect(() => {
+    if (!sk) return
+    let dead = false
+    mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
+    return () => { dead = true }
+  }, [sk, at.path])
+  const toggle = () => {
+    const v = ref.current
+    if (!v) return
+    if (playing) { v.pause(); setPlaying(false) }
+    else { v.play().then(() => setPlaying(true)).catch(() => {}) }
+  }
+  return (
+    <div className="videonote" onClick={toggle}>
+      {url ? <video ref={ref} src={url} playsInline loop onEnded={() => setPlaying(false)} /> : <div className="media-load">…</div>}
+      {!playing && <span className="vn-play">▶</span>}
+      {at.dur ? <span className="vn-time">{mmss(at.dur)}</span> : null}
+    </div>
+  )
+}
+
 function MediaItem({ at, sk, onPhoto }) {
   const [url, setUrl] = useState('')
   const [err, setErr] = useState(false)
@@ -228,6 +253,8 @@ function MediaItem({ at, sk, onPhoto }) {
       </div>
     )
   }
+
+  if (at.kind === 'videonote') return <VideoNote at={at} sk={sk} />
 
   if (at.kind === 'voice') return <Voice at={at} sk={sk} />
 
@@ -295,6 +322,10 @@ export default function App() {
   const [call, setCall] = useState(null)
   const [incoming, setIncoming] = useState(null)
   const [callSec, setCallSec] = useState(0)
+  const [vnote, setVnote] = useState(null)
+  const [vnoteSec, setVnoteSec] = useState(0)
+  const [profileUser, setProfileUser] = useState(null)
+  const [remoteStream, setRemoteStream] = useState(null)
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -314,6 +345,12 @@ export default function App() {
   const remoteAudioRef = useRef(null)
   const callTimerRef = useRef(null)
   const callHandlerRef = useRef(null)
+  const vnoteStreamRef = useRef(null)
+  const vnoteRecRef = useRef(null)
+  const vnoteTimerRef = useRef(null)
+  const groupAvRef = useRef(null)
+  const remoteStreamRef = useRef(null)
+  const callRef = useRef(null)
   const avatarRef = useRef(null)
   const stickerRef = useRef(null)
   const inputRef = useRef(null)
@@ -325,6 +362,7 @@ export default function App() {
   const pub = db.sk ? getPublicKey(hexToBytes(db.sk)) : null
   const active = db.chats.find((c) => c.id === activeId) || null
   const chatsKey = db.chats.map((c) => c.id).join('|')
+  callRef.current = call
 
   useEffect(() => { save(db) }, [db])
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 2500); return () => clearTimeout(t) }, [toast])
@@ -380,6 +418,7 @@ export default function App() {
         return { ...s, avatars, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
       })
       if (payload.rd) return
+      if (payload.gav) setDb((s) => ({ ...s, chats: s.chats.map((c) => (c.id === chatId ? { ...c, avatar: payload.gav } : c)) }))
       if (ev.pubkey !== pub && activeRef.current !== chatId && (payload.x || payload.a?.length)) {
         const c = dbRef.current.chats.find((x) => x.id === chatId)
         flash(`${payload.n || 'Сообщение'}${c ? ' · ' + c.name : ''}: ${(payload.x || 'вложение').slice(0, 50)}`)
@@ -427,7 +466,9 @@ export default function App() {
             if (s.msgs[ev.id]) return s
             let chats = s.chats
             if (!chats.some((c) => c.id === chatId)) {
-              chats = [{ id: chatId, type: 'dm', peer: ev.pubkey, name: p.n || short(ev.pubkey), ts: Date.now() }, ...chats]
+              chats = [{ id: chatId, type: 'dm', peer: ev.pubkey, name: p.n || short(ev.pubkey), auto: true, ts: Date.now() }, ...chats]
+            } else if (p.n) {
+              chats = chats.map((c) => (c.id === chatId && c.auto !== false ? { ...c, name: p.n } : c))
             }
             const unread = { ...(s.unread || {}) }
             if (activeRef.current !== chatId && !p.re && !p.del && !p.ed && !p.pin && !p.ty && !p.rd) unread[chatId] = (unread[chatId] || 0) + 1
@@ -451,8 +492,8 @@ export default function App() {
           setDb((s) => {
             if (s.msgs[ev.id]) return s
             const chats = s.chats.some((c) => c.id === chatId)
-              ? s.chats
-              : [{ id: chatId, type: 'dm', peer, name: p.n || short(peer), ts: Date.now() }, ...s.chats]
+              ? s.chats.map((c) => (c.id === chatId && c.auto !== false && p.n ? { ...c, name: p.n } : c))
+              : [{ id: chatId, type: 'dm', peer, name: p.n || short(peer), auto: true, ts: Date.now() }, ...s.chats]
             return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd } } }
           })
         } catch {}
@@ -622,10 +663,9 @@ export default function App() {
     })
     pc.onicecandidate = (e) => { if (e.candidate) sendSignal(peer, { t: 'ice', c: e.candidate }) }
     pc.ontrack = (e) => {
-      const audio = remoteAudioRef.current || new Audio()
-      remoteAudioRef.current = audio
-      audio.srcObject = e.streams[0]
-      audio.play().catch(() => {})
+      if (!remoteStreamRef.current) remoteStreamRef.current = new MediaStream()
+      remoteStreamRef.current.addTrack(e.track)
+      setRemoteStream(remoteStreamRef.current)
     }
     return pc
   }
@@ -640,32 +680,37 @@ export default function App() {
       remoteAudioRef.current.srcObject = null
       remoteAudioRef.current = null
     }
+    remoteStreamRef.current = null
+    setRemoteStream(null)
     clearInterval(callTimerRef.current)
     setCall(null)
     setIncoming(null)
     setCallSec(0)
   }
 
-  async function startCall() {
-    if (!active || !isDm(active)) return
+  async function startCall(video = false, peerArg, nameArg) {
+    const peer = peerArg || (active && isDm(active) ? active.peer : '')
+    const name = nameArg || (active ? active.name : '')
+    if (!peer) return
     if (call || incoming) return flash('Уже идёт звонок')
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: video ? { facingMode: 'user' } : false })
       localStreamRef.current = stream
-      const pc = makePc(active.peer)
+      const pc = makePc(peer)
       pcRef.current = pc
       stream.getTracks().forEach((t) => pc.addTrack(t, stream))
       const offer = await pc.createOffer()
       await pc.setLocalDescription(offer)
-      await sendSignal(active.peer, { t: 'offer', sdp: offer.sdp })
-      setCall({ peer: active.peer, name: active.name, state: 'outgoing', muted: false })
-    } catch { flash('Нет доступа к микрофону') }
+      await sendSignal(peer, { t: 'offer', sdp: offer.sdp, video })
+      setCall({ peer, name, state: 'outgoing', muted: false, video })
+    } catch { flash('Нет доступа к камере/микрофону') }
   }
 
   async function handleCallSignal(peer, sig, name) {
     try {
       if (sig.t === 'offer') {
-        setIncoming({ peer, name: name || short(peer), sdp: sig.sdp })
+        if (callRef.current) { sendSignal(peer, { t: 'decline' }); return }
+        setIncoming({ peer, name: name || short(peer), sdp: sig.sdp, video: !!sig.video })
         beep()
         return
       }
@@ -690,7 +735,7 @@ export default function App() {
     const inc = incoming
     if (!inc) return
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: inc.video ? { facingMode: 'user' } : false })
       localStreamRef.current = stream
       const pc = makePc(inc.peer)
       pcRef.current = pc
@@ -700,7 +745,7 @@ export default function App() {
       await pc.setLocalDescription(answer)
       await sendSignal(inc.peer, { t: 'answer', sdp: answer.sdp })
       setIncoming(null)
-      setCall({ peer: inc.peer, name: inc.name, state: 'active', muted: false, startedAt: Date.now() })
+      setCall({ peer: inc.peer, name: inc.name, state: 'active', muted: false, video: inc.video, startedAt: Date.now() })
     } catch {
       flash('Не удалось принять звонок')
       setIncoming(null)
@@ -754,6 +799,7 @@ export default function App() {
       ts: Date.now(),
       i: randomId(6),
       x: m.x || '',
+      ...(m.st ? { st: m.st } : {}),
       ...(m.a?.length ? { a: m.a } : {}),
       fwd: m.fwd || { n: m.n || '' }
     }, target)
@@ -967,6 +1013,7 @@ export default function App() {
       ts: Date.now(),
       i: randomId(6),
       ...(db.avatar ? { av: db.avatar } : {}),
+      ...(active && active.type !== 'dm' && active.avatar ? { gav: active.avatar } : {}),
       ...(reply ? { r: reply } : {}),
       ...(attachments?.length ? { a: attachments } : {})
     })
@@ -1122,6 +1169,83 @@ export default function App() {
     }))
     setPending([])
     await send(text, atts)
+  }
+
+  async function startVnote() {
+    setAttachOpen(false)
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: true })
+      vnoteStreamRef.current = stream
+      const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
+        ? 'video/webm;codecs=vp9,opus'
+        : MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : ''
+      const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+      const chunks = []
+      const started = Date.now()
+      let cancelled = false
+      mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
+      mr.onstop = () => {
+        stream.getTracks().forEach((t) => t.stop())
+        clearInterval(vnoteTimerRef.current)
+        setVnoteSec(0)
+        vnoteStreamRef.current = null
+        if (cancelled) { setVnote(null); return }
+        const blob = new Blob(chunks, { type: mr.mimeType || 'video/webm' })
+        const dur = Math.max(1, Math.round((Date.now() - started) / 1000))
+        setVnote({ blob, url: URL.createObjectURL(blob), dur })
+      }
+      mr.start(250)
+      vnoteRecRef.current = { mr, cancel: () => { cancelled = true } }
+      setVnote({ state: 'rec' })
+      vnoteTimerRef.current = setInterval(() => setVnoteSec(Math.floor((Date.now() - started) / 1000)), 500)
+    } catch { flash('Нет доступа к камере') }
+  }
+
+  function stopVnote() { vnoteRecRef.current?.mr?.stop() }
+  function cancelVnote() {
+    if (vnoteRecRef.current) vnoteRecRef.current.cancel()
+    vnoteRecRef.current?.mr?.stop()
+    clearInterval(vnoteTimerRef.current)
+    setVnote(null)
+  }
+
+  async function sendVnote() {
+    const blob = vnote?.blob
+    const dur = vnote?.dur || 0
+    if (!blob) return
+    setVnote(null)
+    setBusy('Отправка кружка…')
+    try {
+      const up = await uploadEncrypted(blob, db.sk)
+      storeBlob(up.path, blob)
+      setBusy('')
+      await send('', [{ kind: 'videonote', ...up, name: 'videonote', mime: blob.type || 'video/webm', size: blob.size, dur }])
+    } catch {
+      setBusy('')
+      flash('Не удалось отправить кружок')
+    }
+  }
+
+  function openUser(pubkey, name) {
+    const info = peerInfo.get(pubkey) || {}
+    setProfileUser({ pub: pubkey, name: info.name || name || short(pubkey), username: info.username || '' })
+    setModal('user')
+  }
+
+  async function onPickGroupAvatar(e) {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f || !active) return
+    setBusy('Загрузка аватара…')
+    try {
+      const { blob } = await compressImage(f, 320, 0.8)
+      const up = await uploadEncrypted(blob, db.sk)
+      storeBlob(up.path, blob)
+      setDb((s) => ({ ...s, chats: s.chats.map((c) => (c.id === active.id ? { ...c, avatar: up } : c)) }))
+      await sendRaw({ n: db.name || '', u: db.username || '', ts: Date.now(), i: randomId(6), gav: up })
+      flash('Аватар обновлён')
+    } catch { flash('Не удалось') }
+    setBusy('')
   }
 
   async function startRec() {
@@ -1281,6 +1405,13 @@ export default function App() {
   const sortedChats = db.chats.filter((c) => !c.archived).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || baseSort(a, b))
   const archivedChats = db.chats.filter((c) => c.archived).sort(baseSort)
 
+  const peerInfo = new Map()
+  for (const m of Object.values(db.msgs)) {
+    if (!m.pub || m.pub === pub) continue
+    const prev = peerInfo.get(m.pub) || {}
+    peerInfo.set(m.pub, { name: m.n || prev.name || short(m.pub), username: m.u || prev.username || '' })
+  }
+
   const renderChat = (c) => {
     const last = lastOf(c)
     const u = (db.unread || {})[c.id] || 0
@@ -1295,7 +1426,7 @@ export default function App() {
         onTouchMove={() => clearTimeout(lpRef.current)}
         onClick={() => { if (suppressClickRef.current) { suppressClickRef.current = false; return } openChat(c.id) }}
       >
-        <Avatar av={isDm(c) ? db.avatars[c.peer] : null} name={c.name} sk={db.sk} />
+        <Avatar av={isDm(c) ? db.avatars[c.peer] : c.avatar} name={c.name} sk={db.sk} />
         <div className="chat-meta">
           <div className="chat-name">
             {c.pinned ? '📌 ' : ''}{c.name}
@@ -1422,14 +1553,15 @@ export default function App() {
         <>
           <header className="top">
             <button className="icon" onClick={() => { setView('list'); setActiveId(null); setDraft('') }}>←</button>
-            <div className="chat-title">
+            <div className="chat-title" onClick={() => { if (isDm(active)) openUser(active.peer, active.name); else { setChatName(active.name); setModal(active.type === 'saved' ? 'chatsaved' : 'chat') } }}>
               <div className="chat-title-name">{active.name}</div>
               <div className="muted small">
                 {typers.length ? `${typers[0][1].n} печатает…` : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (online ? 'личный чат · на связи' : 'личный чат · подключение…') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
               </div>
             </div>
             <button className="icon" onClick={() => { setSearchQuery(''); setModal('search') }}>🔍</button>
-            {isDm(active) && <button className="icon" onClick={startCall} title="Позвонить">📞</button>}
+            {isDm(active) && <button className="icon" onClick={() => startCall(false)} title="Позвонить">📞</button>}
+            {isDm(active) && <button className="icon" onClick={() => startCall(true)} title="Видеозвонок">📹</button>}
             <button className="icon" onClick={() => { setChatName(active.name); setModal(isDm(active) ? 'chatdm' : active.type === 'saved' ? 'chatsaved' : 'chat') }}>⋯</button>
           </header>
 
@@ -1456,7 +1588,7 @@ export default function App() {
               const prev = messages[i - 1]
               const grouped = prev && prev.pub === m.pub && (m.at - prev.at) < 5 * 60 * 1000
               const newDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString()
-              const isSticker = m.st || (m.a?.length === 1 && m.a[0]?.kind === 'sticker')
+              const isSticker = m.st || (m.a?.length === 1 && (m.a[0]?.kind === 'sticker' || m.a[0]?.kind === 'videonote'))
               return (
                 <div key={m.id} id={'m-' + m.id}>
                   {newDay && <div className="day">{dayLabel(m.at)}</div>}
@@ -1566,6 +1698,7 @@ export default function App() {
               <button onClick={() => photoRef.current?.click()}>🖼 Фото и видео</button>
               <button onClick={() => fileRef.current?.click()}>📎 Файл</button>
               <button onClick={startRec}>🎙 Голосовое</button>
+              <button onClick={startVnote}>🎥 Видео кружок</button>
               <button onClick={() => { setAttachOpen(false); setStickerOpen(true) }}>😀 Стикеры</button>
               <button onClick={() => stickerRef.current?.click()}>🖼 Стикер из фото</button>
             </div>
@@ -1574,6 +1707,7 @@ export default function App() {
           <input ref={photoRef} type="file" accept="image/*,video/*" multiple hidden onChange={onPickPhotos} />
           <input ref={fileRef} type="file" multiple hidden onChange={onPickFiles} />
           <input ref={stickerRef} type="file" accept="image/*" hidden onChange={onPickSticker} />
+          <input ref={groupAvRef} type="file" accept="image/*" hidden onChange={onPickGroupAvatar} />
             </>
           )}
         </>
@@ -1639,6 +1773,21 @@ export default function App() {
                   </div>
                 )}
                 <p className="muted small">Поиск идёт несколько секунд: запрос уходит на несколько серверов.</p>
+              </>
+            )}
+
+            {modal === 'user' && profileUser && (
+              <>
+                <div className="profile-row">
+                  <Avatar av={db.avatars[profileUser.pub]} name={profileUser.name} size={72} sk={db.sk} />
+                  <div>
+                    <div className="profile-name">{profileUser.name}</div>
+                    <div className="muted small">{profileUser.username ? '@' + profileUser.username : short(profileUser.pub)}</div>
+                  </div>
+                </div>
+                <button className="btn wide" onClick={() => { startDm(profileUser.pub, profileUser.name); setModal(null) }}>Написать</button>
+                <button className="btn ghost wide" onClick={() => { startDm(profileUser.pub, profileUser.name); startCall(false, profileUser.pub, profileUser.name); setModal(null) }}>Позвонить</button>
+                <button className="btn ghost wide" onClick={() => { startDm(profileUser.pub, profileUser.name); startCall(true, profileUser.pub, profileUser.name); setModal(null) }}>Видеозвонок</button>
               </>
             )}
 
@@ -1714,6 +1863,7 @@ export default function App() {
               <>
                 <h3>{active.name}</h3>
                 <div className="member-count">{members.length} участник(ов)</div>
+                <button className="btn ghost wide" onClick={() => groupAvRef.current?.click()}>Сменить аватар группы</button>
                 <label className="label">Ссылка-приглашение</label>
                 <div className="copy-row">
                   <input className="field mono small" readOnly value={inviteLink(active)} onFocus={(e) => e.target.select()} />
@@ -1836,14 +1986,43 @@ export default function App() {
 
       {call && (
         <div className="call-overlay">
+          {call.video && remoteStream && (
+            <video className="call-video" ref={(el) => { if (el) el.srcObject = remoteStream }} autoPlay playsInline />
+          )}
           <div className="call-card">
-            <Avatar av={db.avatars[call.peer]} name={call.name} size={84} sk={db.sk} />
+            {!(call.video && remoteStream) && <Avatar av={db.avatars[call.peer]} name={call.name} size={84} sk={db.sk} />}
             <h3>{call.name}</h3>
             <p className="muted">{call.state === 'outgoing' ? 'вызов…' : mmss(callSec)}</p>
             <div className="call-actions">
               <button className="call-btn ghost" onClick={toggleMute}>{call.muted ? '🔇' : '🎙'}</button>
               <button className="call-btn decline" onClick={endCall}>✕</button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {vnote && (
+        <div className="call-overlay">
+          <div className="call-card">
+            <div className="videonote big">
+              {vnote.blob ? (
+                <video src={vnote.url} controls autoPlay playsInline />
+              ) : (
+                <video ref={(el) => { if (el && vnoteStreamRef.current) el.srcObject = vnoteStreamRef.current }} autoPlay muted playsInline />
+              )}
+            </div>
+            <p className="muted">{vnote.blob ? `Кружок · ${mmss(vnote.dur || 0)}` : `Запись · ${mmss(vnoteSec)}`}</p>
+            {vnote.blob ? (
+              <div className="call-actions">
+                <button className="call-btn decline" onClick={() => setVnote(null)}>✕</button>
+                <button className="call-btn accept" onClick={sendVnote}>➤</button>
+              </div>
+            ) : (
+              <div className="call-actions">
+                <button className="call-btn decline" onClick={cancelVnote}>✕</button>
+                <button className="call-btn accept" onClick={stopVnote}>■</button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -1882,6 +2061,7 @@ export default function App() {
               ))}
             </div>
             <button className="btn ghost wide" onClick={() => { setReplyTo(sheet); setSheet(null) }}>Ответить</button>
+            {sheet.pub !== pub && <button className="btn ghost wide" onClick={() => { openUser(sheet.pub, sheet.n); setSheet(null) }}>Профиль</button>}
             <button className="btn ghost wide" onClick={() => { setForwarding(sheet); setSheet(null); setModal('forward') }}>Переслать</button>
             {sheet.a?.[0]?.kind === 'photo' && (
               <button className="btn ghost wide" onClick={() => { sendRaw({ n: db.name || '', u: db.username || '', ts: Date.now(), i: randomId(6), a: [{ ...sheet.a[0], kind: 'sticker' }] }); setSheet(null) }}>Сделать стикером</button>
