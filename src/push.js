@@ -30,6 +30,7 @@ export function nip98Header(url, method, skHex) {
 
 export async function registerFcmToken(skHex, token) {
   try {
+    localStorage.setItem('ms.fcmToken', token)
     const target = WORKER + '/push/fcm/register'
     const res = await fetch(target, {
       method: 'POST',
@@ -39,6 +40,45 @@ export async function registerFcmToken(skHex, token) {
     return res.ok
   } catch {
     return false
+  }
+}
+
+export async function pushStatus(skHex) {
+  try {
+    const target = WORKER + '/push/me'
+    const res = await fetch(target, { headers: { Authorization: authHeader(target, 'GET', skHex) } })
+    if (!res.ok) return { web: 0, fcm: 0 }
+    return await res.json()
+  } catch {
+    return { web: 0, fcm: 0 }
+  }
+}
+
+export async function unsubscribePush(skHex) {
+  try {
+    const reg = await navigator.serviceWorker?.ready
+    const sub = await reg?.pushManager.getSubscription()
+    if (sub) {
+      const target = WORKER + '/push/unsubscribe'
+      await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: authHeader(target, 'POST', skHex) },
+        body: JSON.stringify({ endpoint: sub.endpoint })
+      }).catch(() => {})
+      await sub.unsubscribe().catch(() => {})
+    }
+  } catch {}
+  const token = localStorage.getItem('ms.fcmToken')
+  if (token) {
+    try {
+      const target = WORKER + '/push/fcm/unregister'
+      await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: authHeader(target, 'POST', skHex) },
+        body: JSON.stringify({ token })
+      })
+      localStorage.removeItem('ms.fcmToken')
+    } catch {}
   }
 }
 

@@ -195,6 +195,36 @@ export default {
       })
     }
 
+    if (request.method === 'GET' && url.pathname === '/push/me') {
+      const web = await env.PUSH_KV.get('sub:' + pub, 'json').catch(() => null)
+      const fcm = await env.PUSH_KV.get('fcm:' + pub, 'json').catch(() => null)
+      return json({ web: Array.isArray(web) ? web.length : 0, fcm: Array.isArray(fcm) ? fcm.length : 0 })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/push/unsubscribe') {
+      let body = null
+      try { body = await request.json() } catch {}
+      const endpoint = body && body.endpoint
+      const key = 'sub:' + pub
+      const prev = await env.PUSH_KV.get(key, 'json')
+      const list = Array.isArray(prev) ? prev : []
+      const next = endpoint ? list.filter((s) => s.endpoint !== endpoint) : []
+      await env.PUSH_KV.put(key, JSON.stringify(next))
+      return json({ ok: true })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/push/fcm/unregister') {
+      let body = null
+      try { body = await request.json() } catch {}
+      const token = body && body.token
+      const key = 'fcm:' + pub
+      const prev = await env.PUSH_KV.get(key, 'json')
+      const list = Array.isArray(prev) ? prev : []
+      const next = token ? list.filter((t) => t !== token) : []
+      await env.PUSH_KV.put(key, JSON.stringify(next))
+      return json({ ok: true })
+    }
+
     const token = env.YANDEX_TOKEN
     if (!token) return json({ error: 'storage not configured' }, 500)
 

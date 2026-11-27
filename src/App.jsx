@@ -5,7 +5,7 @@ import { pool, publish, RELAYS } from './nostr'
 import { b64u, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
 import { compressImage, humanSize, mediaUrl, prime, renderEdited, storeBlob, uploadEncrypted } from './media'
-import { registerPush, registerFcmToken, sendPush } from './push'
+import { registerPush, registerFcmToken, sendPush, pushStatus, unsubscribePush } from './push'
 import { Capacitor } from '@capacitor/core'
 
 const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭', '😡', '🥳', '🔥', '❤️', '👍', '👎', '🎉', '🐱', '🐶', '🦊', '🐻', '🍕', '☕', '⚽', '🎮', '💯', '🤝', '🙏', '💪', '✨', '💩', '🤡']
@@ -711,6 +711,15 @@ export default function App() {
     } catch {}
   }
 
+  async function checkPushStatus() {
+    try {
+      if (!db.sk) return
+      const perm = typeof Notification !== 'undefined' ? Notification.permission : 'нет'
+      const s = await pushStatus(db.sk)
+      flash(`Разрешение: ${perm} · сайт: ${s.web || 0} · Android: ${s.fcm || 0}`)
+    } catch { flash('Не удалось проверить') }
+  }
+
   async function enableNotifications() {
     try {
       if (!('Notification' in window)) return flash('Уведомления не поддерживаются')
@@ -900,7 +909,7 @@ export default function App() {
       const offer = await pc.createOffer()
       await pc.setLocalDescription(offer)
       await sendSignal(peer, { t: 'offer', sdp: offer.sdp, video })
-      sendPush(db.sk, [peer], { title: video ? 'Видеозвонок' : 'Входящий звонок', body: db.name || 'Звонок', chatId: 'call-' + peer, tag: 'call' })
+      sendPush(db.sk, [peer], { title: video ? 'Видеозвонок' : 'Входящий звонок', body: db.name || 'Звонок', chatId: dmId(peer), tag: 'call' })
       setCall({ peer, name, state: 'outgoing', muted: false, video, facing: 'user' })
     } catch { flash('Нет доступа к камере/микрофону') }
   }
@@ -1723,12 +1732,7 @@ export default function App() {
 
   function logout() {
     if (!confirm('Выйти и удалить данные на этом устройстве? Без ключа доступ не восстановить.')) return
-    try {
-      navigator.serviceWorker?.ready
-        .then((reg) => reg.pushManager.getSubscription())
-        .then((s) => { if (s) s.unsubscribe() })
-        .catch(() => {})
-    } catch {}
+    try { unsubscribePush(db.sk).catch(() => {}) } catch {}
     clear()
     setDb({ sk: null, name: '', chats: [], msgs: {}, outbox: [], unread: {} })
     setView('list'); setActiveId(null); setModal(null)
@@ -2296,6 +2300,9 @@ export default function App() {
                   </button>
                   <button className="settings-row" onClick={enableNotifications}>
                     <span>Системные уведомления</span><span className="settings-value">{typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'вкл' : 'включить'}</span>
+                  </button>
+                  <button className="settings-row" onClick={checkPushStatus}>
+                    <span>Проверить уведомления</span><span className="settings-arrow">›</span>
                   </button>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, transcribe: s.transcribe === false }))}>
                     <span>Расшифровка голосовых</span><span className="settings-value">{db.transcribe === false ? 'выкл' : 'вкл'}</span>
