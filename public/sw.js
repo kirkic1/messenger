@@ -13,15 +13,19 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('push', (e) => {
   let d = {}
   try { d = e.data ? e.data.json() : {} } catch {}
-  e.waitUntil(
-    self.registration.showNotification(d.title || 'Новое сообщение', {
+  e.waitUntil((async () => {
+    try {
+      const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+      if (clients.some((c) => c.visibilityState === 'visible')) return
+    } catch {}
+    await self.registration.showNotification(d.title || 'Новое сообщение', {
       body: d.body || '',
       tag: d.tag || 'msg',
       data: { chatId: d.chatId || '' },
       icon: './icon.svg',
       badge: './icon.svg'
     })
-  )
+  })())
 })
 
 self.addEventListener('notificationclick', (e) => {

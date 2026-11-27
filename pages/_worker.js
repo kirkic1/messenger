@@ -185,6 +185,16 @@ export default {
       return json({ ok: true })
     }
 
+    if (request.method === 'GET' && url.pathname === '/push/status') {
+      const fcmAccess = env.FCM_SERVICE_ACCOUNT ? !!(await getFcmAccessToken(env)) : false
+      return json({
+        kv: !!env.PUSH_KV,
+        vapid: !!(env.VAPID_PUBLIC && env.VAPID_PRIVATE && env.VAPID_SUBJECT),
+        fcm: !!env.FCM_SERVICE_ACCOUNT,
+        fcmAccess
+      })
+    }
+
     const token = env.YANDEX_TOKEN
     if (!token) return json({ error: 'storage not configured' }, 500)
 

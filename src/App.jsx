@@ -367,6 +367,7 @@ export default function App() {
   const [presence, setPresence] = useState({})
   const [editor, setEditor] = useState(null)
   const [loadingOlder, setLoadingOlder] = useState(false)
+  const [, setPresenceTick] = useState(0)
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -600,6 +601,12 @@ export default function App() {
     }, 15000)
     return () => clearInterval(iv)
   }, [])
+
+  useEffect(() => {
+    if (!activeId) return
+    const iv = setInterval(() => setPresenceTick((x) => x + 1), 30000)
+    return () => clearInterval(iv)
+  }, [activeId])
 
   useEffect(() => {
     if (!activeId || !db.sk) return
@@ -1343,6 +1350,9 @@ export default function App() {
     if (until <= 0) return
     olderRef.current = true
     setLoadingOlder(true)
+    const el = messagesRef.current
+    const prevHeight = el ? el.scrollHeight : 0
+    const prevTop = el ? el.scrollTop : 0
     const filters = isDm(chat)
       ? [{ kinds: [4], authors: [chat.peer], '#p': [pub], until, limit: 200 }, { kinds: [4], authors: [pub], '#p': [chat.peer], until, limit: 200 }]
       : [{ kinds: [1], '#t': [chat.id], until, limit: 200 }]
@@ -1357,6 +1367,10 @@ export default function App() {
     }
     olderRef.current = false
     setLoadingOlder(false)
+    setTimeout(() => {
+      const node = messagesRef.current
+      if (node && prevHeight) node.scrollTop = node.scrollHeight - prevHeight + prevTop
+    }, 100)
   }
 
   async function retryMsg(m) {
@@ -1709,6 +1723,12 @@ export default function App() {
 
   function logout() {
     if (!confirm('Выйти и удалить данные на этом устройстве? Без ключа доступ не восстановить.')) return
+    try {
+      navigator.serviceWorker?.ready
+        .then((reg) => reg.pushManager.getSubscription())
+        .then((s) => { if (s) s.unsubscribe() })
+        .catch(() => {})
+    } catch {}
     clear()
     setDb({ sk: null, name: '', chats: [], msgs: {}, outbox: [], unread: {} })
     setView('list'); setActiveId(null); setModal(null)
@@ -2092,7 +2112,7 @@ export default function App() {
           ) : (
             <form className="composer" onSubmit={(e) => { e.preventDefault(); submit() }}>
               <button type="button" className="icon attach-btn" onClick={() => setAttachOpen((v) => !v)}>＋</button>
-              <textarea ref={inputRef} className="field composer-input" rows={1} placeholder="Сообщение" value={draft} onChange={(e) => { setDraft(e.target.value); sendTyping(); saveDraft(e.target.value) }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }} maxLength={4000} />
+              <textarea ref={inputRef} className="field composer-input" rows={1} placeholder="Сообщение" value={draft} onChange={(e) => { setDraft(e.target.value); sendTyping(); saveDraft(e.target.value) }} onKeyDown={(e) => { if (e.nativeEvent && e.nativeEvent.isComposing) return; if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }} maxLength={4000} />
               {draft.trim() || pending.length ? (
                 pending.some((p) => p.status === 'uploading') ? (
                   <button className="send" type="button" disabled><span className="spinner" /></button>
