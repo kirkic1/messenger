@@ -68,6 +68,7 @@ const normalize = (d) => {
     name: d.name || '',
     username: d.username || '',
     login: d.login || '',
+    recovery: d.recovery || '',
     chats: (d.chats || []).map((c) => ({ type: 'group', ...c })),
     msgs: d.msgs || {},
     outbox: d.outbox || [],
@@ -346,6 +347,8 @@ export default function App() {
   const [passInput, setPassInput] = useState('')
   const [accountMode, setAccountMode] = useState('login')
   const [newPass, setNewPass] = useState('')
+  const [recCodeInput, setRecCodeInput] = useState('')
+  const [recoveryCode, setRecoveryCode] = useState('')
   const [searchInput, setSearchInput] = useState('')
   const [searchResult, setSearchResult] = useState(null)
   const [searching, setSearching] = useState(false)
@@ -426,16 +429,20 @@ export default function App() {
     syncTimerRef.current = setTimeout(async () => {
       try {
         const blob = await seal(accountKeyRef.current, { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats })
+        let rblob = ''
+        if (db.recovery) {
+          try { rblob = await seal(await deriveRecoveryKey(db.recovery, db.login), { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats }) } catch {}
+        }
         const target = WORKER + '/auth/put'
         await fetch(target, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
-          body: JSON.stringify({ login: db.login, salt: accountSaltRef.current, blob })
+          body: JSON.stringify({ login: db.login, salt: accountSaltRef.current, blob, rblob })
         })
       } catch {}
     }, 1500)
     return () => clearTimeout(syncTimerRef.current)
-  }, [db.sk, db.login, db.name, db.username, db.avatar, chatsKey])
+  }, [db.sk, db.login, db.name, db.username, db.avatar, db.recovery, chatsKey])
 
   useEffect(() => {
     const a = ACCENTS.find((x) => x.id === (db.accent || 'blue')) || ACCENTS[0]
@@ -1183,20 +1190,25 @@ export default function App() {
       const pubHex = getPublicKey(hexToBytes(sk))
       const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
       const key = await deriveAccountKey(password, salt)
-      const blob = await seal(key, { sk, name, username: uname, avatar: null, chats: [] })
+      const accData = { sk, name, username: uname, avatar: null, chats: [] }
+      const blob = await seal(key, accData)
+      const recCode = b64u(crypto.getRandomValues(new Uint8Array(32)))
+      const rblob = await seal(await deriveRecoveryKey(recCode, login), accData)
       const target = WORKER + '/auth/register'
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', sk) },
-        body: JSON.stringify({ login, salt, blob, pub: pubHex })
+        body: JSON.stringify({ login, salt, blob, rblob, pub: pubHex })
       })
       if (res.status === 409) { setBusy(''); return flash('Логин занят') }
       if (!res.ok) throw new Error('register')
       accountKeyRef.current = key
       accountSaltRef.current = salt
-      setDb((s) => ({ ...s, sk, name, username: uname, login }))
+      setDb((s) => ({ ...s, sk, name, username: uname, login, recovery: recCode }))
       publishDirectory(hexToBytes(sk), uname, name, null)
+      setRecoveryCode(recCode)
       setBusy('')
+      setModal('recovery')
       flash('Аккаунт создан')
     } catch {
       setBusy('')
@@ -1231,6 +1243,58 @@ export default function App() {
     }
   }
 
+  async function deriveRecoveryKey(code, login) {
+    const enc = new TextEncoder()
+    const base = await crypto.subtle.importKey('raw', enc.encode(code), 'PBKDF2', false, ['deriveKey'])
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: enc.encode('messenger-recovery:' + login), iterations: 200000, hash: 'SHA-256' },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+    )
+  }
+
+  async function recoverAccount() {
+    const login = loginInput.trim().toLowerCase()
+    const code = recCodeInput.trim()
+    if (!/^[a-z0-9_]{3,24}$/.test(login)) return flash('Введи логин')
+    if (code.length < 20) return flash('Введи код восстановления')
+    if (newPass.length < 8) return flash('Новый пароль — минимум 8 символов')
+    setBusy('Восстанавливаем…')
+    try {
+      const g = await fetch(WORKER + '/auth/recover', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login }) })
+      if (!g.ok) { setBusy(''); return flash('Аккаунт не найден') }
+      const data = await g.json()
+      if (!data.rblob) { setBusy(''); return flash('У аккаунта нет кода восстановления') }
+      const recKey = await deriveRecoveryKey(code, login)
+      let acc = null
+      try { acc = await open(recKey, data.rblob) } catch { acc = null }
+      if (!acc || !acc.sk) { setBusy(''); return flash('Неверный код восстановления') }
+      const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
+      const key = await deriveAccountKey(newPass, salt)
+      const blob = await seal(key, { ...acc })
+      const newCode = b64u(crypto.getRandomValues(new Uint8Array(32)))
+      const rblob = await seal(await deriveRecoveryKey(newCode, login), { ...acc })
+      const target = WORKER + '/auth/put'
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', acc.sk) },
+        body: JSON.stringify({ login, salt, blob, rblob })
+      })
+      if (!res.ok) throw new Error('put')
+      accountKeyRef.current = key
+      accountSaltRef.current = salt
+      setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: newCode }))
+      setRecoveryCode(newCode)
+      setRecCodeInput('')
+      setNewPass('')
+      setBusy('')
+      setModal('recovery')
+      flash('Пароль восстановлен')
+    } catch {
+      setBusy('')
+      flash('Не удалось восстановить пароль')
+    }
+  }
+
   async function bindAccount() {
     if (!db.sk) return
     const login = loginInput.trim().toLowerCase()
@@ -1240,20 +1304,25 @@ export default function App() {
     try {
       const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
       const key = await deriveAccountKey(passInput, salt)
-      const blob = await seal(key, { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats })
+      const accData = { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats }
+      const blob = await seal(key, accData)
+      const recCode = b64u(crypto.getRandomValues(new Uint8Array(32)))
+      const rblob = await seal(await deriveRecoveryKey(recCode, login), accData)
       const target = WORKER + '/auth/register'
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
-        body: JSON.stringify({ login, salt, blob, pub })
+        body: JSON.stringify({ login, salt, blob, rblob, pub })
       })
       if (res.status === 409) { setBusy(''); return flash('Этот логин уже занят') }
       if (!res.ok) throw new Error('bind')
       accountKeyRef.current = key
       accountSaltRef.current = salt
-      setDb((s) => ({ ...s, login }))
-      setModal(null)
-      flash('Логин привязан — теперь можно входить с других устройств')
+      setDb((s) => ({ ...s, login, recovery: recCode }))
+      setRecoveryCode(recCode)
+      setBusy('')
+      setModal('recovery')
+      flash('Логин привязан')
     } catch {
       flash('Не удалось привязать логин')
     }
@@ -2018,6 +2087,15 @@ export default function App() {
             <button className="link" onClick={() => setAuthMode('create')}>Создать новый аккаунт</button>
             <button className="link" onClick={() => setAuthMode('account')}>Войти по логину и паролю</button>
           </>
+        ) : authMode === 'recover' ? (
+          <>
+            <input className="field" placeholder="Логин" value={loginInput} onChange={(e) => setLoginInput(e.target.value)} autoCapitalize="none" />
+            <input className="field mono" placeholder="Код восстановления" value={recCodeInput} onChange={(e) => setRecCodeInput(e.target.value)} />
+            <input className="field" type="password" placeholder="Новый пароль (минимум 8 символов)" value={newPass} onChange={(e) => setNewPass(e.target.value)} />
+            <button className="btn wide" onClick={recoverAccount}>Восстановить пароль</button>
+            <button className="link" onClick={() => setAuthMode('account')}>Назад ко входу</button>
+            <p className="muted small">Нужен код восстановления, который показывался при регистрации. Без него аккаунт не восстановить.</p>
+          </>
         ) : (
           <>
             <input className="field" placeholder="Логин" value={loginInput} onChange={(e) => setLoginInput(e.target.value)} autoCapitalize="none" autoCorrect="off" />
@@ -2035,6 +2113,7 @@ export default function App() {
               {accountMode === 'register' ? 'У меня уже есть аккаунт' : 'Создать новый аккаунт'}
             </button>
             <button className="link" onClick={() => setAuthMode('create')}>Другие способы входа</button>
+            {accountMode === 'login' && <button className="link" onClick={() => setAuthMode('recover')}>Забыли пароль?</button>}
             <p className="muted small">Один аккаунт на всех устройствах: логин и пароль восстанавливают ключ и чаты. Пароль не хранится — восстановить его нельзя.</p>
           </>
         )}
@@ -2441,6 +2520,19 @@ export default function App() {
                   <button className="btn small ghost" onClick={renameChat}>ОК</button>
                 </div>
                 <button className="btn danger wide" onClick={leaveChat}>Удалить чат</button>
+              </>
+            )}
+
+            {modal === 'recovery' && (
+              <>
+                <h3>Код восстановления</h3>
+                <p className="muted small">Сохрани этот код. С ним можно восстановить пароль, если забудешь.</p>
+                <div className="copy-row">
+                  <input className="field mono small" readOnly value={recoveryCode} onFocus={(e) => e.target.select()} />
+                  <button className="btn small" onClick={() => copy(recoveryCode)}>Копировать</button>
+                </div>
+                <p className="muted small">Код хранится только на этом устройстве. Сервер видит лишь зашифрованную копию аккаунта.</p>
+                <button className="btn wide" onClick={() => { setRecoveryCode(''); setModal(null) }}>Я сохранил</button>
               </>
             )}
 

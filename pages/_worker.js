@@ -97,6 +97,21 @@ export default {
       return json({ salt: rec.salt, blob: rec.blob })
     }
 
+    if (request.method === 'POST' && url.pathname === '/auth/recover') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
+      const rlKey = 'rc:' + login
+      const attempts = parseInt((await env.PUSH_KV.get(rlKey)) || '0', 10)
+      if (attempts > 40) return json({ error: 'too many attempts' }, 429)
+      await env.PUSH_KV.put(rlKey, String(attempts + 1), { expirationTtl: 600 })
+      const rec = await env.PUSH_KV.get('acct:' + login, 'json')
+      if (!rec) return json({ error: 'not found' }, 404)
+      return json({ rblob: rec.rblob || '' })
+    }
+
     const pub = checkAuth(request, url)
     if (!pub) return json({ error: 'unauthorized' }, 401)
 
@@ -110,7 +125,7 @@ export default {
       const key = 'acct:' + login
       const exists = await env.PUSH_KV.get(key)
       if (exists) return json({ error: 'login taken' }, 409)
-      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, pub, updatedAt: Date.now() }))
+      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || '', pub, updatedAt: Date.now() }))
       return json({ ok: true })
     }
 
@@ -125,7 +140,7 @@ export default {
       const rec = await env.PUSH_KV.get(key, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
       if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
-      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, pub, updatedAt: Date.now() }))
+      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || rec.rblob || '', pub, updatedAt: Date.now() }))
       return json({ ok: true })
     }
 
