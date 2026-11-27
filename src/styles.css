@@ -100,6 +100,7 @@ button { cursor: pointer; }
 }
 .ava.dm { background: linear-gradient(135deg, #0ea5e9, #22c55e); }
 .ava.small { width: 34px; height: 34px; font-size: 14px; }
+.ava-img { border-radius: 50%; object-fit: cover; display: block; flex: 0 0 auto; }
 .section-title { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); padding: 10px 12px 6px; }
 .day {
   text-align: center; margin: 18px 0 6px; font-size: 11.5px; color: var(--muted);

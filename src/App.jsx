@@ -40,7 +40,9 @@ const normalize = (d) => {
     msgs: d.msgs || {},
     outbox: d.outbox || [],
     unread: d.unread || {},
-    hidden: d.hidden || []
+    hidden: d.hidden || [],
+    avatars: d.avatars || {},
+    avatar: d.avatar || null
   }
 }
 
@@ -120,6 +122,18 @@ function Voice({ at, sk }) {
       <button className="voice-rate" onClick={() => setRate((r) => (r === 1 ? 1.5 : r === 1.5 ? 2 : 1))}>{rate}×</button>
     </div>
   )
+}
+
+function Avatar({ av, name, size = 48, sk }) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    if (!av?.path || !sk) { setUrl(''); return }
+    let dead = false
+    mediaUrl(av, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
+    return () => { dead = true }
+  }, [av?.path, sk])
+  if (url) return <img className="ava-img" style={{ width: size, height: size }} src={url} alt="" />
+  return <div className="ava" style={{ width: size, height: size, fontSize: Math.round(size / 2.7) }}>{initials(name)}</div>
 }
 
 function PendingItem({ p, onRemove }) {
@@ -219,7 +233,7 @@ function MediaItem({ at, sk, onPhoto }) {
 }
 
 export default function App() {
-  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [] })
+  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], avatars: {}, avatar: null })
   const [view, setView] = useState('list')
   const [activeId, setActiveId] = useState(null)
   const [modal, setModal] = useState(null)
@@ -246,6 +260,7 @@ export default function App() {
   const [editing, setEditing] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
   const [listQuery, setListQuery] = useState('')
+  const [typing, setTyping] = useState({})
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -255,6 +270,9 @@ export default function App() {
   const keyCache = useRef(new Map())
   const endRef = useRef(null)
   const lpRef = useRef(null)
+  const typingSentRef = useRef(0)
+  const readSentRef = useRef(0)
+  const avatarRef = useRef(null)
   const photoRef = useRef(null)
   const fileRef = useRef(null)
   const recRef = useRef(null)
@@ -292,12 +310,19 @@ export default function App() {
     const closers = []
 
     const store = (chatId, ev, payload) => {
+      if (payload.ty) {
+        setTyping((t) => ({ ...t, [ev.pubkey]: { n: payload.n || 'Кто-то', until: Date.now() + 6000 } }))
+        return
+      }
       setDb((s) => {
         if (s.msgs[ev.id]) return s
         const unread = { ...(s.unread || {}) }
-        if (ev.pubkey !== pub && activeRef.current !== chatId && !payload.re && !payload.del && !payload.ed && !payload.pin && !payload.ty) unread[chatId] = (unread[chatId] || 0) + 1
-        return { ...s, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
+        if (ev.pubkey !== pub && activeRef.current !== chatId && !payload.re && !payload.del && !payload.ed && !payload.pin && !payload.ty && !payload.rd) unread[chatId] = (unread[chatId] || 0) + 1
+        const avatars = payload.av ? { ...(s.avatars || {}), [ev.pubkey]: payload.av } : s.avatars
+        return { ...s, avatars, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
       })
+      if (payload.rd) return
+      if (ev.pubkey !== pub && activeRef.current === chatId) sendRead()
     }
 
     if (groups.length) {
@@ -312,7 +337,7 @@ export default function App() {
             if (!key) { key = await importKey(chat.key); keyCache.current.set(chat.id, key) }
             const p = await open(key, ev.content)
             if (!p || (p.g && p.g !== chat.id)) return
-            store(chat.id, ev, { n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e })
+            store(chat.id, ev, { n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, ty: p.ty, rd: p.rd, av: p.av })
           } catch {}
         }
       }))
@@ -329,6 +354,10 @@ export default function App() {
             return
           }
           const chatId = dmId(ev.pubkey)
+          if (p.ty) {
+            setTyping((t) => ({ ...t, [ev.pubkey]: { n: p.n || 'Кто-то', until: Date.now() + 6000 } }))
+            return
+          }
           setDb((s) => {
             if (s.msgs[ev.id]) return s
             let chats = s.chats
@@ -336,9 +365,11 @@ export default function App() {
               chats = [{ id: chatId, type: 'dm', peer: ev.pubkey, name: p.n || short(ev.pubkey), ts: Date.now() }, ...chats]
             }
             const unread = { ...(s.unread || {}) }
-            if (activeRef.current !== chatId && !p.re && !p.del && !p.ed && !p.pin && !p.ty) unread[chatId] = (unread[chatId] || 0) + 1
-            return { ...s, chats, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e } } }
+            if (activeRef.current !== chatId && !p.re && !p.del && !p.ed && !p.pin && !p.ty && !p.rd) unread[chatId] = (unread[chatId] || 0) + 1
+            const avatars = p.av ? { ...(s.avatars || {}), [ev.pubkey]: p.av } : s.avatars
+            return { ...s, chats, unread, avatars, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, av: p.av } } }
           })
+          if (!p.rd && activeRef.current === chatId) sendRead()
         } catch {}
       }
     }))
@@ -350,14 +381,14 @@ export default function App() {
         if (!peer) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, peer, ev.content))
-          if (p.inv) return
+          if (p.inv || p.ty) return
           const chatId = dmId(peer)
           setDb((s) => {
             if (s.msgs[ev.id]) return s
             const chats = s.chats.some((c) => c.id === chatId)
               ? s.chats
               : [{ id: chatId, type: 'dm', peer, name: p.n || short(peer), ts: Date.now() }, ...s.chats]
-            return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e } } }
+            return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd } } }
           })
         } catch {}
       }
@@ -385,15 +416,33 @@ export default function App() {
     return () => clearInterval(iv)
   }, [])
 
+  useEffect(() => {
+    const iv = setInterval(() => {
+      setTyping((t) => {
+        const now = Date.now()
+        const entries = Object.entries(t).filter(([, v]) => v.until > now)
+        if (entries.length === Object.keys(t).length) return t
+        return Object.fromEntries(entries)
+      })
+    }, 2500)
+    return () => clearInterval(iv)
+  }, [])
+
+  useEffect(() => {
+    if (!activeId || !db.sk) return
+    const t = setTimeout(() => sendRead(), 400)
+    return () => clearTimeout(t)
+  }, [activeId])
+
   function flash(msg) { setToast(msg) }
 
-  function publishDirectory(skBytes, uname, name) {
+  function publishDirectory(skBytes, uname, name, av) {
     try {
       const ev = finalizeEvent({
         kind: 1,
         created_at: Math.floor(Date.now() / 1000),
         tags: [['t', 'msuser:' + uname]],
-        content: JSON.stringify({ u: uname, n: name })
+        content: JSON.stringify({ u: uname, n: name, ...(av ? { av } : {}) })
       }, skBytes)
       publish(ev).catch(() => {})
     } catch {}
@@ -419,7 +468,7 @@ export default function App() {
         sub.close()
         found.sort((a, b) => b.at - a.at)
         const best = found.find((x) => x.u)
-        resolve(best ? { pub: best.pub, name: best.n || u, username: u } : null)
+        resolve(best ? { pub: best.pub, name: best.n || u, username: u, av: best.av } : null)
       }, 4500)
     })
   }
@@ -447,7 +496,7 @@ export default function App() {
       if (found && found.pub !== pub) return flash('Юзернейм занят')
     }
     setDb((s) => ({ ...s, username: u }))
-    publishDirectory(hexToBytes(db.sk), u, n || db.name)
+    publishDirectory(hexToBytes(db.sk), u, n || db.name, db.avatar)
     flash('Профиль сохранён')
   }
   async function copy(text) {
@@ -540,13 +589,19 @@ export default function App() {
     if (!active || !db.sk) return
     const sk = hexToBytes(db.sk)
     let ev
+    const serialized = { ...payload }
+    let tags
     if (isDm(active)) {
-      const content = await nip04Encrypt(db.sk, active.peer, JSON.stringify(payload))
-      ev = finalizeEvent({ kind: 4, created_at: Math.floor(Date.now() / 1000), tags: [['p', active.peer]], content }, sk)
+      const content = await nip04Encrypt(db.sk, active.peer, JSON.stringify(serialized))
+      tags = [['p', active.peer]]
+      if (payload.ty) tags.push(['expiration', String(Math.floor(Date.now() / 1000) + 20)])
+      ev = finalizeEvent({ kind: 4, created_at: Math.floor(Date.now() / 1000), tags, content }, sk)
     } else {
       const key = await importKey(active.key)
-      const content = await seal(key, { ...payload, g: active.id })
-      ev = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [['t', active.id]], content }, sk)
+      const content = await seal(key, { ...serialized, g: active.id })
+      tags = [['t', active.id]]
+      if (payload.ty) tags.push(['expiration', String(Math.floor(Date.now() / 1000) + 20)])
+      ev = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags, content }, sk)
     }
     setDb((s) => ({ ...s, msgs: { ...s.msgs, [ev.id]: { ...payload, id: ev.id, pub, chatId: active.id, at: Date.now(), sent: false } } }))
     try {
@@ -570,9 +625,44 @@ export default function App() {
       x: text,
       ts: Date.now(),
       i: randomId(6),
+      ...(db.avatar ? { av: db.avatar } : {}),
       ...(reply ? { r: reply } : {}),
       ...(attachments?.length ? { a: attachments } : {})
     })
+  }
+
+  function sendTyping() {
+    if (!active || !db.sk) return
+    const now = Date.now()
+    if (now - typingSentRef.current < 4000) return
+    typingSentRef.current = now
+    sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: now, i: randomId(6), ty: 1 })
+  }
+
+  function sendRead() {
+    if (!active || !db.sk) return
+    const now = Date.now()
+    if (now - readSentRef.current < 5000) return
+    readSentRef.current = now
+    sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: now, i: randomId(6), rd: now })
+  }
+
+  async function onPickAvatar(e) {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    setBusy('Загрузка аватара…')
+    try {
+      const { blob } = await compressImage(f, 320, 0.8)
+      const up = await uploadEncrypted(blob, db.sk)
+      storeBlob(up.path, blob)
+      setDb((s) => ({ ...s, avatar: up }))
+      publishDirectory(hexToBytes(db.sk), db.username, db.name, up)
+      flash('Аватар обновлён')
+    } catch {
+      flash('Не удалось загрузить аватар')
+    }
+    setBusy('')
   }
 
   async function react(msg, emoji) {
@@ -805,7 +895,7 @@ export default function App() {
     if (m.pin) pinEvents.push(m)
   }
   const pinnedId = pinEvents.sort((a, b) => (b.at || 0) - (a.at || 0))[0]?.pin || ''
-  const isControl = (m) => m.re || m.del || m.ed || m.pin || m.ty
+  const isControl = (m) => m.re || m.del || m.ed || m.pin || m.ty || m.rd
   const messages = chatMsgs
     .filter((m) => !isControl(m) && !deleted.has(m.id) && !hidden.has(m.id))
     .map((m) => (edits[m.id] ? { ...m, x: edits[m.id].x, edited: true } : m))
@@ -833,6 +923,9 @@ export default function App() {
   for (const m of messages) if (m.pub) memberMap.set(m.pub, m.n || (m.pub === pub ? db.name : short(m.pub)))
   if (pub) memberMap.set(pub, db.name || 'Я')
   const members = [...memberMap.entries()]
+  let readAt = 0
+  for (const m of chatMsgs) if (m.rd && m.pub !== pub) readAt = Math.max(readAt, m.rd)
+  const typers = Object.entries(typing).filter(([p, v]) => p !== pub && v.until > Date.now())
   const contactMap = new Map()
   for (const c of db.chats) if (c.type === 'dm' && c.peer) contactMap.set(c.peer, c.name)
   for (const m of Object.values(db.msgs)) if (m.pub && m.pub !== pub && !m.re && m.n) contactMap.set(m.pub, m.n)
@@ -909,7 +1002,7 @@ export default function App() {
                   const u = (db.unread || {})[c.id] || 0
                   return (
                     <button key={c.id} className={`chat-row ${u ? 'has-unread' : ''}`} onClick={() => openChat(c.id)}>
-                      <div className={`ava ${isDm(c) ? 'dm' : ''}`}>{initials(c.name)}</div>
+                      <Avatar av={isDm(c) ? db.avatars[c.peer] : null} name={c.name} sk={db.sk} />
                       <div className="chat-meta">
                         <div className="chat-name">{c.name}{isDm(c) ? <span className="tag">личный</span> : c.type === 'channel' ? <span className="tag">канал</span> : null}</div>
                         <div className="chat-preview">{last ? `${!isDm(c) && last.n ? last.n + ': ' : ''}${last.x || (last.a?.length ? '📎 Вложение' : '')}` : 'Нет сообщений'}</div>
@@ -938,7 +1031,7 @@ export default function App() {
             <div className="chat-title">
               <div className="chat-title-name">{active.name}</div>
               <div className="muted small">
-                {active.type === 'channel' ? 'канал' : isDm(active) ? (online ? 'личный чат · на связи' : 'личный чат · подключение…') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
+                {typers.length ? `${typers[0][1].n} печатает…` : active.type === 'channel' ? 'канал' : isDm(active) ? (online ? 'личный чат · на связи' : 'личный чат · подключение…') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
               </div>
             </div>
             <button className="icon" onClick={() => { setSearchQuery(''); setModal('search') }}>🔍</button>
@@ -992,7 +1085,7 @@ export default function App() {
                         </div>
                       )}
                       {m.x ? <span className="text">{m.x}</span> : null}
-                      <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? ' ✓' : ' ⏳') : ''}</span>
+                      <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (readAt >= m.at ? ' ✓✓' : ' ✓') : ' ⏳') : ''}</span>
                     </div>
                     {reactions[m.id] && (
                       <div className="reactions">
@@ -1053,7 +1146,7 @@ export default function App() {
           ) : (
             <form className="composer" onSubmit={(e) => { e.preventDefault(); submit() }}>
               <button type="button" className="icon attach-btn" onClick={() => setAttachOpen((v) => !v)}>＋</button>
-              <input className="field" placeholder="Сообщение" value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={4000} />
+              <input className="field" placeholder="Сообщение" value={draft} onChange={(e) => { setDraft(e.target.value); sendTyping() }} maxLength={4000} />
               {draft.trim() || pending.length ? (
                 pending.some((p) => p.status === 'uploading') ? (
                   <button className="send" type="button" disabled><span className="spinner" /></button>
@@ -1080,6 +1173,8 @@ export default function App() {
           )}
         </>
       )}
+
+      <input ref={avatarRef} type="file" accept="image/*" hidden onChange={onPickAvatar} />
 
       {modal && (
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setModal(null) }}>
@@ -1129,7 +1224,7 @@ export default function App() {
                 {searchResult === 'none' && <p className="muted small">Никого не нашёл. Проверь написание — или попроси ссылку-приглашение в группу.</p>}
                 {searchResult && searchResult !== 'none' && (
                   <div className="member-row">
-                    <div className="ava small">{initials(searchResult.name)}</div>
+                    <Avatar av={searchResult.av} name={searchResult.name} size={34} sk={db.sk} />
                     <div className="member-name">
                       {searchResult.name}
                       <div className="muted small">@{searchResult.username}</div>
@@ -1185,7 +1280,7 @@ export default function App() {
                 <div className="members">
                   {members.map(([p, n]) => (
                     <div key={p} className="member-row">
-                      <div className="ava small">{initials(n)}</div>
+                      <Avatar av={db.avatars[p]} name={n} size={34} sk={db.sk} />
                       <div className="member-name">{n}{p === pub ? ' (ты)' : ''}</div>
                       {p !== pub && <button className="btn tiny ghost" onClick={() => startDm(p, n)}>Написать</button>}
                     </div>
@@ -1196,7 +1291,7 @@ export default function App() {
                 <div className="members">
                   {contacts.filter(([p]) => !memberMap.has(p)).map(([p, n]) => (
                     <div key={p} className="member-row">
-                      <div className="ava small">{initials(n)}</div>
+                      <Avatar av={db.avatars[p]} name={n} size={34} sk={db.sk} />
                       <div className="member-name">{n}</div>
                       <button className="btn tiny" onClick={() => inviteMember(p, active)}>Пригласить</button>
                     </div>
@@ -1232,12 +1327,13 @@ export default function App() {
               <>
                 <h3>Профиль</h3>
                 <div className="profile-row">
-                  <div className="ava big">{initials(db.name)}</div>
+                  <Avatar av={db.avatar} name={db.name} size={64} sk={db.sk} />
                   <div>
                     <div className="profile-name">{db.name || 'Без имени'}</div>
                     <div className="muted small">{db.username ? '@' + db.username : 'без юзернейма'}</div>
                   </div>
                 </div>
+                <button className="btn ghost wide" onClick={() => avatarRef.current?.click()}>Сменить аватар</button>
                 <label className="label">Имя</label>
                 <input className="field" placeholder={db.name} value={nameInput} onChange={(e) => setNameInput(e.target.value)} maxLength={32} />
                 <label className="label">@username</label>
