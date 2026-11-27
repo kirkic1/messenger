@@ -568,6 +568,12 @@ export default function App() {
     return () => navigator.serviceWorker.removeEventListener('message', onMsg)
   }, [])
 
+  function persistDraft(v) {
+    const id = activeRef.current
+    if (!id) return
+    setDb((s) => ({ ...s, drafts: { ...(s.drafts || {}), [id]: v } }))
+  }
+
   function saveDraft(v) {
     clearTimeout(draftTimer.current)
     draftTimer.current = setTimeout(() => {
@@ -602,7 +608,7 @@ export default function App() {
 
   function showNotify(chatId, payload) {
     try {
-      if (document.visibilityState === 'visible') return
+      if (activeRef.current === chatId && document.visibilityState === 'visible') return
       if (!('Notification' in window) || Notification.permission !== 'granted') return
       const chat = dbRef.current.chats.find((c) => c.id === chatId)
       if (!chat || chat.muted || dbRef.current.notify === false) return
@@ -617,6 +623,15 @@ export default function App() {
 
   function setChatFlag(chat, key) {
     setDb((s) => ({ ...s, chats: s.chats.map((c) => (c.id === chat.id ? { ...c, [key]: !c[key] } : c)) }))
+    setSheetChat(null)
+  }
+
+  function clearHistory(chat) {
+    if (!confirm('Очистить историю на этом устройстве? У других участников сообщения останутся.')) return
+    setDb((s) => ({
+      ...s,
+      msgs: Object.fromEntries(Object.entries(s.msgs).filter(([, m]) => m.chatId !== chat.id))
+    }))
     setSheetChat(null)
   }
 
@@ -668,6 +683,11 @@ export default function App() {
     const pc = new RTCPeerConnection({
       iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }]
     })
+    pc.onconnectionstatechange = () => {
+      const st = pc.connectionState
+      if (st === 'connected') setCall((c) => (c ? { ...c, state: 'active', startedAt: c.startedAt || Date.now() } : c))
+      if (st === 'failed') { flash('Соединение потеряно'); cleanupCall() }
+    }
     pc.onicecandidate = (e) => { if (e.candidate) sendSignal(peer, { t: 'ice', c: e.candidate }) }
     pc.ontrack = (e) => {
       if (!remoteStreamRef.current) remoteStreamRef.current = new MediaStream()
@@ -1019,6 +1039,7 @@ export default function App() {
     const text = (textArg ?? draft).trim()
     if ((!text && !attachments?.length) || !active || !db.sk) return
     setDraft('')
+    navigator.vibrate?.(8)
     const reply = replyTo ? { id: replyTo.id, n: replyTo.n || '', x: (replyTo.x || (replyTo.st ? 'стикер' : replyTo.a?.length ? 'вложение' : '')).slice(0, 120), k: replyTo.a?.[0]?.kind || '' } : null
     setReplyTo(null)
     clearDraft(active.id)
@@ -1376,7 +1397,7 @@ export default function App() {
     if (m.pin) pinEvents.push(m)
   }
   const pinnedId = pinEvents.sort((a, b) => (b.at || 0) - (a.at || 0))[0]?.pin || ''
-  const isControl = (m) => m.re || m.del || m.ed || m.pin || m.ty || m.rd
+  const isControl = (m) => m.re || m.del || m.ed || m.pin || m.ty || m.rd || m.gav
   const messages = chatMsgs
     .filter((m) => !isControl(m) && !deleted.has(m.id) && !hidden.has(m.id))
     .map((m) => (edits[m.id] ? { ...m, x: edits[m.id].x, edited: true } : m))
@@ -1414,7 +1435,8 @@ export default function App() {
 
   const lastOf = (chat) => {
     const hiddenIds = new Set(db.hidden || [])
-    const list = Object.values(db.msgs).filter((m) => m.chatId === chat.id && !m.re && !m.del && !m.ed && !m.pin && !m.ty && !hiddenIds.has(m.id))
+    const deleted = new Set(Object.values(db.msgs).filter((m) => m.chatId === chat.id && m.del).map((m) => m.del))
+    const list = Object.values(db.msgs).filter((m) => m.chatId === chat.id && !m.re && !m.del && !m.ed && !m.pin && !m.ty && !m.gav && !deleted.has(m.id) && !hiddenIds.has(m.id))
     return list.sort((a, b) => (a.at || 0) - (b.at || 0))[list.length - 1]
   }
   const baseSort = (a, b) => (lastOf(b)?.at || b.ts || 0) - (lastOf(a)?.at || a.ts || 0)
@@ -1535,8 +1557,15 @@ export default function App() {
 
                 {listQuery.trim().length > 1 && (() => {
                   const q = listQuery.trim().toLowerCase()
+                  const deletedIds = new Set(Object.values(db.msgs).filter((m) => m.del).map((m) => m.del))
+                  const editsMap = {}
+                  for (const m of Object.values(db.msgs)) {
+                    if (m.ed && (!editsMap[m.ed] || (m.at || 0) >= editsMap[m.ed].at)) editsMap[m.ed] = { x: m.x, at: m.at || 0 }
+                  }
                   const found = Object.values(db.msgs)
-                    .filter((m) => !m.re && !m.del && !m.ed && !m.pin && !m.ty && !m.rd && (m.x || '').toLowerCase().includes(q))
+                    .filter((m) => !m.re && !m.del && !m.ed && !m.pin && !m.ty && !m.rd && !m.gav && !deletedIds.has(m.id) && !(db.hidden || []).includes(m.id))
+                    .map((m) => (editsMap[m.id] ? { ...m, x: editsMap[m.id].x } : m))
+                    .filter((m) => (m.x || '').toLowerCase().includes(q))
                     .sort((a, b) => (b.at || 0) - (a.at || 0))
                     .slice(0, 30)
                   if (!found.length) return null
@@ -1568,11 +1597,14 @@ export default function App() {
       {view === 'chat' && active && (
         <>
           <header className="top">
-            <button className="icon" onClick={() => { setView('list'); setActiveId(null); setDraft(''); setPending([]); setReplyTo(null); setEditing(null) }}>←</button>
+            <button className="icon" onClick={() => { persistDraft(draft); setView('list'); setActiveId(null); setDraft(''); setPending([]); setReplyTo(null); setEditing(null) }}>←</button>
             <div className="chat-title" onClick={() => { if (isDm(active)) openUser(active.peer, active.name); else { setChatName(active.name); setModal(active.type === 'saved' ? 'chatsaved' : 'chat') } }}>
-              <div className="chat-title-name">{active.name}</div>
-              <div className="muted small">
+              <Avatar av={isDm(active) ? db.avatars[active.peer] : active.avatar} name={active.name} size={34} sk={db.sk} />
+              <div className="chat-title-text">
+                <div className="chat-title-name">{active.name}</div>
+                <div className="muted small">
                 {typers.length ? `${typers[0][1].n} печатает…` : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (online ? 'личный чат · на связи' : 'личный чат · подключение…') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
+              </div>
               </div>
             </div>
             {isDm(active) && <button className="icon" onClick={() => startCall(false)} title="Позвонить">📞</button>}
@@ -2076,8 +2108,12 @@ export default function App() {
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setSheetChat(null) }}>
           <div className="sheet">
             <h3>{sheetChat.name}</h3>
+            <button className="btn ghost wide" onClick={() => { if (isDm(sheetChat)) { openUser(sheetChat.peer, sheetChat.name) } else { setChatName(sheetChat.name); setModal(sheetChat.type === 'saved' ? 'chatsaved' : 'chat') } setSheetChat(null) }}>
+              {isDm(sheetChat) ? 'Профиль' : 'Информация о чате'}
+            </button>
             <button className="btn ghost wide" onClick={() => setChatFlag(sheetChat, 'pinned')}>{sheetChat.pinned ? 'Открепить' : 'Закрепить'}</button>
             <button className="btn ghost wide" onClick={() => setChatFlag(sheetChat, 'muted')}>{sheetChat.muted ? 'Включить звук' : 'Без звука'}</button>
+            <button className="btn ghost wide" onClick={() => clearHistory(sheetChat)}>Очистить историю</button>
             <button className="btn ghost wide" onClick={() => setChatFlag(sheetChat, 'archived')}>{sheetChat.archived ? 'Вернуть из архива' : 'В архив'}</button>
             <button className="btn danger wide" onClick={() => deleteChat(sheetChat)}>Удалить чат</button>
             <button className="link" onClick={() => setSheetChat(null)}>Отмена</button>
