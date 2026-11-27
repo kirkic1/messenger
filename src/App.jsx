@@ -1176,7 +1176,7 @@ export default function App() {
     }
   }
 
-  function createAccount() {
+  async function createAccount() {
     const name = nameInput.trim()
     const uname = unameInput.trim().replace(/^@/, '').toLowerCase()
     if (!name) return flash('Введи имя')
