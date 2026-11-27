@@ -435,6 +435,18 @@ button { cursor: pointer; }
 /* forward picker rows */
 .fwd-row { width: 100%; background: transparent; border: none; color: inherit; text-align: left; }
 
+/* stickers */
+.sticker { font-size: 64px; line-height: 1.1; padding: 2px 6px; }
+.bubble.sticker-bubble,
+.msg.own .bubble.sticker-bubble { background: transparent; padding: 0; }
+.sticker-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
+.sticker-btn { background: var(--panel2); border: none; border-radius: 12px; font-size: 26px; padding: 8px 0; }
+.sticker-btn:active { background: #262a33; }
+
+/* drafts */
+.draft { color: #ff9b9b; }
+.archive-toggle { display: block; margin: 10px auto; }
+
 /* scroll to bottom */
 .scroll-down {
   position: absolute; right: 16px; bottom: calc(86px + env(safe-area-inset-bottom));

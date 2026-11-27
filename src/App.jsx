@@ -6,6 +6,8 @@ import { genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
 import { compressImage, humanSize, mediaUrl, prime, storeBlob, uploadEncrypted } from './media'
 
+const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭', '😡', '🥳', '🔥', '❤️', '👍', '👎', '🎉', '🐱', '🐶', '🦊', '🐻', '🍕', '☕', '⚽', '🎮', '💯', '🤝', '🙏', '💪', '✨', '💩', '🤡']
+
 const hexToBytes = (h) => Uint8Array.from(h.match(/.{2}/g).map((b) => parseInt(b, 16)))
 const bytesToHex = (b) => Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join('')
 const initials = (n) => (n || '?').trim().slice(0, 1).toUpperCase()
@@ -43,7 +45,9 @@ const normalize = (d) => {
     hidden: d.hidden || [],
     avatars: d.avatars || {},
     avatar: d.avatar || null,
-    sound: d.sound !== false
+    sound: d.sound !== false,
+    notify: d.notify !== false,
+    drafts: d.drafts || {}
   }
 }
 
@@ -246,7 +250,7 @@ function MediaItem({ at, sk, onPhoto }) {
 }
 
 export default function App() {
-  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], avatars: {}, avatar: null, sound: true })
+  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], avatars: {}, avatar: null, sound: true, notify: true, drafts: {} })
   const [view, setView] = useState('list')
   const [activeId, setActiveId] = useState(null)
   const [modal, setModal] = useState(null)
@@ -277,6 +281,9 @@ export default function App() {
   const [atBottom, setAtBottom] = useState(true)
   const [forwarding, setForwarding] = useState(null)
   const [netOnline, setNetOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine)
+  const [sheetChat, setSheetChat] = useState(null)
+  const [archiveOpen, setArchiveOpen] = useState(false)
+  const [stickerOpen, setStickerOpen] = useState(false)
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -289,6 +296,8 @@ export default function App() {
   const typingSentRef = useRef(0)
   const readSentRef = useRef(0)
   const audioCtxRef = useRef(null)
+  const suppressClickRef = useRef(false)
+  const draftTimer = useRef(null)
   const avatarRef = useRef(null)
   const inputRef = useRef(null)
   const messagesRef = useRef(null)
@@ -359,6 +368,7 @@ export default function App() {
         flash(`${payload.n || 'Сообщение'}${c ? ' · ' + c.name : ''}: ${(payload.x || 'вложение').slice(0, 50)}`)
         beep()
       }
+      if (ev.pubkey !== pub) showNotify(chatId, payload)
       if (ev.pubkey !== pub && activeRef.current === chatId) sendRead()
     }
 
@@ -478,6 +488,82 @@ export default function App() {
     window.addEventListener('offline', off)
     return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off) }
   }, [])
+
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return
+    const onMsg = (e) => { if (e.data?.openChat) { openChat(e.data.openChat) } }
+    navigator.serviceWorker.addEventListener('message', onMsg)
+    return () => navigator.serviceWorker.removeEventListener('message', onMsg)
+  }, [])
+
+  function saveDraft(v) {
+    clearTimeout(draftTimer.current)
+    draftTimer.current = setTimeout(() => {
+      const id = activeRef.current
+      if (!id) return
+      setDb((s) => ({ ...s, drafts: { ...(s.drafts || {}), [id]: v } }))
+    }, 500)
+  }
+
+  function clearDraft(id) {
+    setDb((s) => {
+      const drafts = { ...(s.drafts || {}) }
+      delete drafts[id]
+      return { ...s, drafts }
+    })
+  }
+
+  async function enableNotifications() {
+    try {
+      if (!('Notification' in window)) return flash('Уведомления не поддерживаются')
+      const p = await Notification.requestPermission()
+      if (p === 'granted') {
+        setDb((s) => ({ ...s, notify: true }))
+        if (navigator.serviceWorker?.ready) {
+          const reg = await navigator.serviceWorker.ready
+          reg.showNotification('Уведомления включены', { body: 'Теперь ты узнаешь о новых сообщениях', icon: 'icon.svg' })
+        }
+        flash('Уведомления включены')
+      } else flash('Разрешение не выдано')
+    } catch { flash('Не удалось включить') }
+  }
+
+  function showNotify(chatId, payload) {
+    try {
+      if (document.visibilityState === 'visible') return
+      if (!('Notification' in window) || Notification.permission !== 'granted') return
+      const chat = dbRef.current.chats.find((c) => c.id === chatId)
+      if (!chat || chat.muted || dbRef.current.notify === false) return
+      const body = (payload.x || (payload.a?.length ? 'вложение' : '')).slice(0, 120)
+      navigator.serviceWorker?.ready.then((reg) => {
+        reg.showNotification(`${payload.n || 'Сообщение'}${chat.name ? ' · ' + chat.name : ''}`, {
+          body, tag: chatId, icon: 'icon.svg', data: { chatId }
+        })
+      }).catch(() => {})
+    } catch {}
+  }
+
+  function setChatFlag(chat, key) {
+    setDb((s) => ({ ...s, chats: s.chats.map((c) => (c.id === chat.id ? { ...c, [key]: !c[key] } : c)) }))
+    setSheetChat(null)
+  }
+
+  function deleteChat(chat) {
+    if (!confirm('Удалить чат с этого устройства? Сообщения останутся у других участников.')) return
+    setDb((s) => {
+      const msgs = Object.fromEntries(Object.entries(s.msgs).filter(([, m]) => m.chatId !== chat.id))
+      const drafts = { ...(s.drafts || {}) }
+      delete drafts[chat.id]
+      return { ...s, chats: s.chats.filter((c) => c.id !== chat.id), msgs, drafts }
+    })
+    setSheetChat(null)
+    if (activeId === chat.id) { setActiveId(null); setView('list') }
+  }
+
+  async function sendSticker(emoji) {
+    setStickerOpen(false)
+    await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), st: emoji })
+  }
 
   function beep() {
     try {
@@ -670,6 +756,7 @@ export default function App() {
   function openChat(id) {
     setActiveId(id)
     setView('chat')
+    setDraft((dbRef.current.drafts || {})[id] || '')
     setDb((s) => ({ ...s, unread: { ...(s.unread || {}), [id]: 0 } }))
   }
 
@@ -712,6 +799,7 @@ export default function App() {
     setDraft('')
     const reply = replyTo ? { id: replyTo.id, n: replyTo.n || '', x: (replyTo.x || '').slice(0, 120), k: replyTo.a?.[0]?.kind || '' } : null
     setReplyTo(null)
+    clearDraft(active.id)
     await sendRaw({
       n: db.name || 'Без имени',
       u: db.username || '',
@@ -1029,7 +1117,44 @@ export default function App() {
     const list = Object.values(db.msgs).filter((m) => m.chatId === chat.id && !m.re && !m.del && !m.ed && !m.pin && !m.ty && !hiddenIds.has(m.id))
     return list.sort((a, b) => (a.at || 0) - (b.at || 0))[list.length - 1]
   }
-  const sortedChats = [...db.chats].sort((a, b) => (lastOf(a)?.at || a.ts || 0) - (lastOf(b)?.at || b.ts || 0)).reverse()
+  const baseSort = (a, b) => (lastOf(b)?.at || b.ts || 0) - (lastOf(a)?.at || a.ts || 0)
+  const sortedChats = db.chats.filter((c) => !c.archived).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || baseSort(a, b))
+  const archivedChats = db.chats.filter((c) => c.archived).sort(baseSort)
+
+  const renderChat = (c) => {
+    const last = lastOf(c)
+    const u = (db.unread || {})[c.id] || 0
+    const draftText = (db.drafts || {})[c.id]
+    return (
+      <button
+        key={c.id}
+        className={`chat-row ${u ? 'has-unread' : ''}`}
+        onContextMenu={(e) => { e.preventDefault(); setSheetChat(c) }}
+        onTouchStart={() => { suppressClickRef.current = false; clearTimeout(lpRef.current); lpRef.current = setTimeout(() => { suppressClickRef.current = true; setSheetChat(c); navigator.vibrate?.(12) }, 450) }}
+        onTouchEnd={() => clearTimeout(lpRef.current)}
+        onTouchMove={() => clearTimeout(lpRef.current)}
+        onClick={() => { if (suppressClickRef.current) { suppressClickRef.current = false; return } openChat(c.id) }}
+      >
+        <Avatar av={isDm(c) ? db.avatars[c.peer] : null} name={c.name} sk={db.sk} />
+        <div className="chat-meta">
+          <div className="chat-name">
+            {c.pinned ? '📌 ' : ''}{c.name}
+            {isDm(c) ? <span className="tag">личный</span> : c.type === 'channel' ? <span className="tag">канал</span> : c.type === 'saved' ? <span className="tag">избранное</span> : null}
+            {c.muted ? <span className="tag">🔕</span> : null}
+          </div>
+          <div className="chat-preview">
+            {draftText ? <span className="draft">Черновик: {draftText}</span>
+              : last ? `${!isDm(c) && last.n ? last.n + ': ' : ''}${last.x || (last.a?.length ? '📎 Вложение' : last.st || '')}`
+                : 'Нет сообщений'}
+          </div>
+        </div>
+        <div className="chat-side">
+          <div className="chat-time">{last ? fmtTime(last.at) : ''}</div>
+          {u > 0 && <span className="badge">{u}</span>}
+        </div>
+      </button>
+    )
+  }
 
   if (!pub) {
     return (
@@ -1092,23 +1217,37 @@ export default function App() {
               <>
                 <div className="section-title">Чаты</div>
                 <input className="field list-search" placeholder="Поиск чатов" value={listQuery} onChange={(e) => setListQuery(e.target.value)} />
-                {sortedChats.filter((c) => !listQuery.trim() || c.name.toLowerCase().includes(listQuery.trim().toLowerCase())).map((c) => {
-                  const last = lastOf(c)
-                  const u = (db.unread || {})[c.id] || 0
+                {sortedChats.filter((c) => !listQuery.trim() || c.name.toLowerCase().includes(listQuery.trim().toLowerCase())).map(renderChat)}
+
+                {archivedChats.length > 0 && (
+                  <>
+                    <button className="link archive-toggle" onClick={() => setArchiveOpen((v) => !v)}>Архив ({archivedChats.length}) {archiveOpen ? '▲' : '▼'}</button>
+                    {archiveOpen && archivedChats.map(renderChat)}
+                  </>
+                )}
+
+                {listQuery.trim().length > 1 && (() => {
+                  const q = listQuery.trim().toLowerCase()
+                  const found = Object.values(db.msgs)
+                    .filter((m) => !m.re && !m.del && !m.ed && !m.pin && !m.ty && !m.rd && (m.x || '').toLowerCase().includes(q))
+                    .sort((a, b) => (b.at || 0) - (a.at || 0))
+                    .slice(0, 30)
+                  if (!found.length) return null
                   return (
-                    <button key={c.id} className={`chat-row ${u ? 'has-unread' : ''}`} onClick={() => openChat(c.id)}>
-                      <Avatar av={isDm(c) ? db.avatars[c.peer] : null} name={c.name} sk={db.sk} />
-                      <div className="chat-meta">
-                        <div className="chat-name">{c.name}{isDm(c) ? <span className="tag">личный</span> : c.type === 'channel' ? <span className="tag">канал</span> : null}</div>
-                        <div className="chat-preview">{last ? `${!isDm(c) && last.n ? last.n + ': ' : ''}${last.x || (last.a?.length ? '📎 Вложение' : '')}` : 'Нет сообщений'}</div>
-                      </div>
-                      <div className="chat-side">
-                        <div className="chat-time">{last ? fmtTime(last.at) : ''}</div>
-                        {u > 0 && <span className="badge">{u}</span>}
-                      </div>
-                    </button>
+                    <>
+                      <div className="section-title">Сообщения</div>
+                      {found.map((m) => {
+                        const c = db.chats.find((x) => x.id === m.chatId)
+                        return (
+                          <button key={m.id} className="search-item" onClick={() => { openChat(m.chatId); setTimeout(() => document.getElementById('m-' + m.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 400) }}>
+                            <div className="muted small">{c ? c.name : 'чат'} · {m.n || ''}</div>
+                            <div>{m.x}</div>
+                          </button>
+                        )
+                      })}
+                    </>
                   )
-                })}
+                })()}
               </>
             )}
           </main>
@@ -1167,7 +1306,8 @@ export default function App() {
                     onTouchMove={() => clearTimeout(lpRef.current)}
                   >
                     {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
-                    <div className={`bubble ${m.a?.length ? 'has-media' : ''}`}>
+                    <div className={`bubble ${m.a?.length ? 'has-media' : ''} ${m.st ? 'sticker-bubble' : ''}`}>
+                      {m.st ? <div className="sticker">{m.st}</div> : null}
                       {m.r && (
                         <div className="quote" onClick={() => document.getElementById('m-' + m.r.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>
                           <div className="quote-author">{m.r.n || 'сообщение'}</div>
@@ -1246,7 +1386,7 @@ export default function App() {
           ) : (
             <form className="composer" onSubmit={(e) => { e.preventDefault(); submit() }}>
               <button type="button" className="icon attach-btn" onClick={() => setAttachOpen((v) => !v)}>＋</button>
-              <textarea ref={inputRef} className="field composer-input" rows={1} placeholder="Сообщение" value={draft} onChange={(e) => { setDraft(e.target.value); sendTyping() }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }} maxLength={4000} />
+              <textarea ref={inputRef} className="field composer-input" rows={1} placeholder="Сообщение" value={draft} onChange={(e) => { setDraft(e.target.value); sendTyping(); saveDraft(e.target.value) }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }} maxLength={4000} />
               {draft.trim() || pending.length ? (
                 pending.some((p) => p.status === 'uploading') ? (
                   <button className="send" type="button" disabled><span className="spinner" /></button>
@@ -1264,6 +1404,7 @@ export default function App() {
               <button onClick={() => photoRef.current?.click()}>🖼 Фото и видео</button>
               <button onClick={() => fileRef.current?.click()}>📎 Файл</button>
               <button onClick={startRec}>🎙 Голосовое</button>
+              <button onClick={() => { setAttachOpen(false); setStickerOpen(true) }}>😀 Стикеры</button>
             </div>
           )}
 
@@ -1490,11 +1631,39 @@ export default function App() {
                 <button className="btn ghost wide" onClick={() => setDb((s) => ({ ...s, sound: s.sound === false }))}>
                   Звук уведомлений: {db.sound === false ? 'выкл' : 'вкл'}
                 </button>
+                <button className="btn ghost wide" onClick={enableNotifications}>
+                  Уведомления: {typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'включены' : 'включить'}
+                </button>
                 <button className="btn danger wide" onClick={logout}>Выйти на этом устройстве</button>
               </>
             )}
 
             <button className="link" onClick={() => setModal(null)}>Закрыть</button>
+          </div>
+        </div>
+      )}
+
+      {stickerOpen && (
+        <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setStickerOpen(false) }}>
+          <div className="sheet">
+            <h3>Стикеры</h3>
+            <div className="sticker-grid">
+              {STICKERS.map((e) => <button key={e} className="sticker-btn" onClick={() => sendSticker(e)}>{e}</button>)}
+            </div>
+            <button className="link" onClick={() => setStickerOpen(false)}>Закрыть</button>
+          </div>
+        </div>
+      )}
+
+      {sheetChat && (
+        <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setSheetChat(null) }}>
+          <div className="sheet">
+            <h3>{sheetChat.name}</h3>
+            <button className="btn ghost wide" onClick={() => setChatFlag(sheetChat, 'pinned')}>{sheetChat.pinned ? 'Открепить' : 'Закрепить'}</button>
+            <button className="btn ghost wide" onClick={() => setChatFlag(sheetChat, 'muted')}>{sheetChat.muted ? 'Включить звук' : 'Без звука'}</button>
+            <button className="btn ghost wide" onClick={() => setChatFlag(sheetChat, 'archived')}>{sheetChat.archived ? 'Вернуть из архива' : 'В архив'}</button>
+            <button className="btn danger wide" onClick={() => deleteChat(sheetChat)}>Удалить чат</button>
+            <button className="link" onClick={() => setSheetChat(null)}>Отмена</button>
           </div>
         </div>
       )}

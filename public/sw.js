@@ -1,4 +1,4 @@
-const CACHE = 'messenger-v2'
+const CACHE = 'messenger-v3'
 
 self.addEventListener('install', () => {
   self.skipWaiting()
@@ -7,6 +7,23 @@ self.addEventListener('install', () => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())
+  )
+})
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close()
+  const chatId = e.notification.data && e.notification.data.chatId
+  e.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      for (const client of list) {
+        if ('focus' in client) {
+          client.focus()
+          if (chatId) client.postMessage({ openChat: chatId })
+          return
+        }
+      }
+      if (self.clients.openWindow) return self.clients.openWindow('./')
+    })
   )
 })
 
