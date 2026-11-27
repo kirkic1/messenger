@@ -17,10 +17,7 @@
     "directories": { "output": "dist" },
     "files": ["main.js", "package.json"],
     "win": {
-      "target": [
-        { "target": "portable", "arch": ["x64"] },
-        { "target": "zip", "arch": ["x64"] }
-      ]
+      "target": ["portable", "zip"]
     },
     "portable": { "artifactName": "Messenger.exe" }
   }
