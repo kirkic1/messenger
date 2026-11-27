@@ -4,7 +4,7 @@ import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/ni
 import { pool, publish, RELAYS } from './nostr'
 import { genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
-import { compressImage, humanSize, mediaUrl, uploadEncrypted } from './media'
+import { compressImage, humanSize, mediaUrl, prime, storeBlob, uploadEncrypted } from './media'
 
 const hexToBytes = (h) => Uint8Array.from(h.match(/.{2}/g).map((b) => parseInt(b, 16)))
 const bytesToHex = (b) => Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join('')
@@ -207,6 +207,7 @@ export default function App() {
   const [viewer, setViewer] = useState('')
   const [sheet, setSheet] = useState(null)
   const [replyTo, setReplyTo] = useState(null)
+  const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
   dbRef.current = db
@@ -524,17 +525,37 @@ export default function App() {
     await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), re: msg.id, e: emoji || '' })
   }
 
-  async function sendBlob(kind, blob, name, extra = {}, caption = '') {
-    if (!active) return
-    setBusy('Загрузка…')
+  function removePending(id) {
+    setPending((list) => list.filter((p) => p.id !== id))
+  }
+
+  async function addPending(kind, file, extra = {}) {
+    const id = randomId(6)
+    let blob = file
+    let w = extra.w
+    let h = extra.h
+    if (kind === 'photo') {
+      const c = await compressImage(file)
+      blob = c.blob
+      w = c.w
+      h = c.h
+    }
+    const url = URL.createObjectURL(blob)
+    const item = {
+      id, kind,
+      name: file.name || extra.name || 'файл',
+      mime: blob.type || file.type || 'application/octet-stream',
+      size: blob.size, w, h, dur: extra.dur, wv: extra.wv,
+      url, status: 'uploading', path: '', k: ''
+    }
+    setPending((list) => [...list, item])
     try {
       const up = await uploadEncrypted(blob, db.sk)
-      const att = [{ kind, ...up, name, mime: blob.type || 'application/octet-stream', size: blob.size, ...extra }]
-      setBusy('')
-      await send(caption, att)
-    } catch (e) {
-      setBusy('')
-      flash('Не удалось отправить: ' + (e.message || 'ошибка'))
+      prime(up.path, url)
+      storeBlob(up.path, blob)
+      setPending((list) => list.map((p) => (p.id === id ? { ...p, ...up, status: 'ready' } : p)))
+    } catch {
+      setPending((list) => list.map((p) => (p.id === id ? { ...p, status: 'error' } : p)))
     }
   }
 
@@ -542,42 +563,39 @@ export default function App() {
     const files = [...(e.target.files || [])]
     e.target.value = ''
     setAttachOpen(false)
-    const caption = draft.trim()
-    if (caption) setDraft('')
-    const photos = files.filter((f) => f.type.startsWith('image/'))
-    const others = files.filter((f) => !f.type.startsWith('image/'))
-
-    if (photos.length) {
-      const atts = []
-      for (const f of photos) {
-        setBusy('Обработка фото…')
-        const { blob, w, h } = await compressImage(f)
-        const up = await uploadEncrypted(blob, db.sk)
-        atts.push({ kind: 'photo', ...up, name: f.name, mime: blob.type || 'image/jpeg', size: blob.size, w, h })
-      }
-      setBusy('')
-      await send(caption, atts)
-    }
-
-    for (const f of others) {
+    await Promise.all(files.map(async (f) => {
+      if (f.type.startsWith('image/')) return addPending('photo', f)
       if (f.type.startsWith('video/')) {
-        if (f.size > 40 * 1024 * 1024) { flash('Видео больше 40 МБ — не отправить'); continue }
-        await sendBlob('video', f, f.name)
-      } else {
-        if (f.size > 50 * 1024 * 1024) { flash('Файл больше 50 МБ'); continue }
-        await sendBlob('file', f, f.name)
+        if (f.size > 40 * 1024 * 1024) return flash('Видео больше 40 МБ')
+        return addPending('video', f)
       }
-    }
+      if (f.size > 50 * 1024 * 1024) return flash('Файл больше 50 МБ')
+      return addPending('file', f)
+    }))
   }
 
   async function onPickFiles(e) {
     const files = [...(e.target.files || [])]
     e.target.value = ''
     setAttachOpen(false)
-    for (const f of files) {
-      if (f.size > 50 * 1024 * 1024) { flash('Файл больше 50 МБ'); continue }
-      await sendBlob('file', f, f.name, {})
-    }
+    await Promise.all(files.map((f) => {
+      if (f.size > 50 * 1024 * 1024) return flash('Файл больше 50 МБ')
+      return addPending('file', f)
+    }))
+  }
+
+  async function submit() {
+    const text = draft.trim()
+    if (!text && !pending.length) return
+    if (pending.some((p) => p.status === 'uploading')) return flash('Вложение ещё загружается…')
+    if (pending.some((p) => p.status === 'error')) return flash('Убери вложение с ошибкой')
+    if (!pending.length) { await send(); return }
+    const atts = pending.filter((p) => p.path).map((p) => ({
+      kind: p.kind, path: p.path, k: p.k, name: p.name, mime: p.mime,
+      size: p.size, w: p.w, h: p.h, dur: p.dur, wv: p.wv
+    }))
+    setPending([])
+    await send(text, atts)
   }
 
   async function startRec() {
@@ -626,7 +644,7 @@ export default function App() {
         if (blob.size < 800) { flash('Слишком коротко'); return }
         const mx = Math.max(0.02, ...wv)
         const bars = wv.filter((_, i) => i % 2 === 0).slice(0, 40).map((v) => Math.max(0.08, Math.min(1, v / mx)))
-        await sendBlob('voice', blob, `Голосовое ${mmss(dur)}`, { dur, wv: bars })
+        await addPending('voice', blob, { dur, wv: bars, name: `Голосовое ${mmss(dur)}` })
       }
       mr.start(250)
       recRef.current = { mr, started, cancel: () => { cancelled = true } }
@@ -862,6 +880,22 @@ export default function App() {
             <div ref={endRef} />
           </main>
 
+          {pending.length > 0 && (
+            <div className="pending">
+              {pending.map((p) => (
+                <div key={p.id} className="pending-item">
+                  {p.kind === 'photo' ? <img src={p.url} alt="" /> :
+                    p.kind === 'voice' ? <div className="p-voice">🎤 {mmss(Math.round(p.dur || 0))}</div> :
+                      p.kind === 'video' ? <div className="p-file">🎬 {p.name}</div> :
+                        <div className="p-file">📄 {p.name}</div>}
+                  {p.status === 'uploading' && <span className="p-status"><span className="spinner" /></span>}
+                  {p.status === 'error' && <span className="p-status err">!</span>}
+                  <button className="p-del" onClick={() => removePending(p.id)}>✕</button>
+                </div>
+              ))}
+            </div>
+          )}
+
           {replyTo && (
             <div className="reply-bar">
               <div className="reply-info">
@@ -877,15 +911,19 @@ export default function App() {
               <span className="rec-dot" />
               <span className="rec-time">{mmss(recSec)}</span>
               <span className="muted small">запись…</span>
-              <button className="btn small danger" onClick={stopRec}>Отправить</button>
+              <button className="btn small danger" onClick={stopRec}>Готово</button>
               <button className="btn small ghost" onClick={cancelRec}>Отмена</button>
             </div>
           ) : (
-            <form className="composer" onSubmit={(e) => { e.preventDefault(); send() }}>
+            <form className="composer" onSubmit={(e) => { e.preventDefault(); submit() }}>
               <button type="button" className="icon attach-btn" onClick={() => setAttachOpen((v) => !v)}>＋</button>
               <input className="field" placeholder="Сообщение" value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={4000} />
-              {draft.trim() ? (
-                <button className="send" type="submit">➤</button>
+              {draft.trim() || pending.length ? (
+                pending.some((p) => p.status === 'uploading') ? (
+                  <button className="send" type="button" disabled><span className="spinner" /></button>
+                ) : (
+                  <button className="send" type="submit">➤</button>
+                )
               ) : (
                 <button className="send mic" type="button" onClick={startRec} title="Голосовое">🎤</button>
               )}

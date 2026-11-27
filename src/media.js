@@ -3,6 +3,26 @@ import { b64u, b64uDec } from './crypto.js'
 
 const WORKER = 'https://ms-storage.pages.dev'
 const cache = new Map()
+const CACHE_NAME = 'ms-media-v1'
+const cacheKey = (p) => 'https://ms-media.local/' + encodeURIComponent(p)
+
+export function prime(path, url) { cache.set(path, Promise.resolve(url)) }
+
+export async function storeBlob(path, blob) {
+  try {
+    const c = await caches.open(CACHE_NAME)
+    await c.put(cacheKey(path), new Response(blob))
+  } catch {}
+}
+
+async function fromDiskCache(path) {
+  try {
+    const c = await caches.open(CACHE_NAME)
+    const r = await c.match(cacheKey(path))
+    if (r) return URL.createObjectURL(await r.blob())
+  } catch {}
+  return ''
+}
 
 const hex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n))).map((x) => x.toString(16).padStart(2, '0')).join('')
 const hexToBytes = (h) => Uint8Array.from(h.match(/.{2}/g).map((b) => parseInt(b, 16)))
@@ -40,6 +60,8 @@ export async function uploadEncrypted(blob, skHex) {
 export async function mediaUrl(at, skHex) {
   if (cache.has(at.path)) return cache.get(at.path)
   const job = (async () => {
+    const local = await fromDiskCache(at.path)
+    if (local) return local
     const target = WORKER + '/file'
     const res = await fetch(target + '?path=' + encodeURIComponent(at.path), {
       headers: { Authorization: authHeader(target, 'GET', skHex) }
@@ -50,14 +72,16 @@ export async function mediaUrl(at, skHex) {
     const ct = buf.subarray(12)
     const key = await crypto.subtle.importKey('raw', b64uDec(at.k), 'AES-GCM', false, ['decrypt'])
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct)
-    return URL.createObjectURL(new Blob([pt], { type: at.mime || 'application/octet-stream' }))
+    const blob = new Blob([pt], { type: at.mime || 'application/octet-stream' })
+    storeBlob(at.path, blob)
+    return URL.createObjectURL(blob)
   })()
   cache.set(at.path, job)
   job.catch(() => cache.delete(at.path))
   return job
 }
 
-export async function compressImage(file, max = 1600, quality = 0.82) {
+export async function compressImage(file, max = 1280, quality = 0.72) {
   if (!file.type.startsWith('image/') || /gif/i.test(file.type)) return { blob: file }
   let bmp
   try { bmp = await createImageBitmap(file) } catch { return { blob: file } }
