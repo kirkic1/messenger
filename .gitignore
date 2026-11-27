@@ -7,4 +7,6 @@ android/
 .gradle/
 worker/node_modules/
 pages/node_modules/
+desktop/node_modules/
+desktop/dist/
 .wrangler/

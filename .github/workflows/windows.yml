@@ -1,0 +1,40 @@
+name: Windows App
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install deps
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build portable exe
+        working-directory: desktop
+        run: npm run dist
+
+      - name: Check artifact
+        shell: pwsh
+        run: Get-ChildItem desktop/dist
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: win-latest
+          name: Messenger for Windows
+          body: Портативная версия для Windows. Просто запустить.
+          files: desktop/dist/Messenger.exe
+          make_latest: true

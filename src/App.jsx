@@ -705,11 +705,15 @@ export default function App() {
       const chat = dbRef.current.chats.find((c) => c.id === chatId)
       if (!chat || chat.muted || dbRef.current.notify === false) return
       const body = (payload.x || (payload.a?.length ? 'вложение' : '')).slice(0, 120)
-      navigator.serviceWorker?.ready.then((reg) => {
-        reg.showNotification(`${payload.n || 'Сообщение'}${chat.name ? ' · ' + chat.name : ''}`, {
-          body, tag: chatId, icon: 'icon.svg', data: { chatId }
-        })
-      }).catch(() => {})
+      const title = `${payload.n || 'Сообщение'}${chat.name ? ' · ' + chat.name : ''}`
+      const opts = { body, tag: chatId, icon: 'icon.svg', data: { chatId } }
+      if (navigator.serviceWorker && navigator.serviceWorker.controller) {
+        navigator.serviceWorker.ready
+          .then((reg) => reg.showNotification(title, opts))
+          .catch(() => { try { new Notification(title, opts) } catch {} })
+      } else {
+        try { new Notification(title, opts) } catch {}
+      }
     } catch {}
   }
 
