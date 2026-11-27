@@ -1486,6 +1486,7 @@ export default function App() {
                   <div><span className="muted small">Сообщений</span><b>{Object.keys(db.msgs).length}</b></div>
                   <div><span className="muted small">В очереди</span><b>{(db.outbox || []).length}</b></div>
                 </div>
+                <p className="muted small center">версия: {typeof __BUILD_TIME__ !== 'undefined' ? new Date(__BUILD_TIME__).toLocaleString('ru-RU') : '—'}</p>
                 <button className="btn ghost wide" onClick={() => setDb((s) => ({ ...s, sound: s.sound === false }))}>
                   Звук уведомлений: {db.sound === false ? 'выкл' : 'вкл'}
                 </button>

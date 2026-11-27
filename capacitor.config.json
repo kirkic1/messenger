@@ -3,7 +3,8 @@
   "appName": "Мессенджер",
   "webDir": "build-app",
   "server": {
-    "androidScheme": "https"
+    "url": "https://kirkic1.github.io/messenger/",
+    "cleartext": false
   },
   "android": {
     "allowMixedContent": false,
