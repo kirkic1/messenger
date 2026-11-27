@@ -1135,7 +1135,7 @@ export default function App() {
     else copy(link)
   }
 
-  async async function deriveKeyFromPhone(phone, password) {
+  async function deriveKeyFromPhone(phone, password) {
     const enc = new TextEncoder()
     const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits'])
     const salt = enc.encode('messenger-phone:' + phone)
