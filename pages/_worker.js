@@ -82,8 +82,52 @@ export default {
     const url = new URL(request.url)
     if (request.method === 'OPTIONS') return new Response(null, { headers: CORS })
 
+    if (request.method === 'POST' && url.pathname === '/auth/get') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
+      const rlKey = 'rl:' + login
+      const attempts = parseInt((await env.PUSH_KV.get(rlKey)) || '0', 10)
+      if (attempts > 40) return json({ error: 'too many attempts' }, 429)
+      await env.PUSH_KV.put(rlKey, String(attempts + 1), { expirationTtl: 600 })
+      const rec = await env.PUSH_KV.get('acct:' + login, 'json')
+      if (!rec) return json({ error: 'not found' }, 404)
+      return json({ salt: rec.salt, blob: rec.blob })
+    }
+
     const pub = checkAuth(request, url)
     if (!pub) return json({ error: 'unauthorized' }, 401)
+
+    if (request.method === 'POST' && url.pathname === '/auth/register') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
+      if (!body || !body.salt || !body.blob) return json({ error: 'bad data' }, 400)
+      const key = 'acct:' + login
+      const exists = await env.PUSH_KV.get(key)
+      if (exists) return json({ error: 'login taken' }, 409)
+      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, pub, updatedAt: Date.now() }))
+      return json({ ok: true })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/auth/put') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
+      if (!body || !body.salt || !body.blob) return json({ error: 'bad data' }, 400)
+      const key = 'acct:' + login
+      const rec = await env.PUSH_KV.get(key, 'json')
+      if (!rec) return json({ error: 'not found' }, 404)
+      if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
+      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, pub, updatedAt: Date.now() }))
+      return json({ ok: true })
+    }
 
     if (request.method === 'POST' && url.pathname === '/push/subscribe') {
       if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)

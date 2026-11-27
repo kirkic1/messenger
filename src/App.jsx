@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react'
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools'
 import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/nip04'
 import { pool, publish, RELAYS } from './nostr'
-import { b64u, genGroupKey, importKey, open, randomId, seal } from './crypto'
+import { b64u, b64uDec, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
 import { compressImage, humanSize, mediaUrl, prime, renderEdited, storeBlob, uploadEncrypted } from './media'
-import { registerPush, registerFcmToken, sendPush, pushStatus, unsubscribePush } from './push'
+import { registerPush, registerFcmToken, sendPush, pushStatus, unsubscribePush, nip98Header, WORKER } from './push'
 import { Capacitor } from '@capacitor/core'
 
 const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭', '😡', '🥳', '🔥', '❤️', '👍', '👎', '🎉', '🐱', '🐶', '🦊', '🐻', '🍕', '☕', '⚽', '🎮', '💯', '🤝', '🙏', '💪', '✨', '💩', '🤡']
@@ -67,6 +67,7 @@ const normalize = (d) => {
     sk: d.sk || null,
     name: d.name || '',
     username: d.username || '',
+    login: d.login || '',
     chats: (d.chats || []).map((c) => ({ type: 'group', ...c })),
     msgs: d.msgs || {},
     outbox: d.outbox || [],
@@ -323,7 +324,7 @@ function MediaItem({ at, sk, onPhoto }) {
 }
 
 export default function App() {
-  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], avatars: {}, avatar: null, sound: true, notify: true, drafts: {} })
+  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], avatars: {}, avatar: null, sound: true, notify: true, drafts: {} })
   const [view, setView] = useState('list')
   const [activeId, setActiveId] = useState(null)
   const [modal, setModal] = useState(null)
@@ -341,9 +342,10 @@ export default function App() {
   const [recording, setRecording] = useState(false)
   const [recSec, setRecSec] = useState(0)
   const [unameInput, setUnameInput] = useState('')
-  const [phoneInput, setPhoneInput] = useState('')
+  const [loginInput, setLoginInput] = useState('')
   const [passInput, setPassInput] = useState('')
-  const [phoneMode, setPhoneMode] = useState('login')
+  const [accountMode, setAccountMode] = useState('login')
+  const [newPass, setNewPass] = useState('')
   const [searchInput, setSearchInput] = useState('')
   const [searchResult, setSearchResult] = useState(null)
   const [searching, setSearching] = useState(false)
@@ -401,6 +403,9 @@ export default function App() {
   const lastTapRef = useRef({ id: '', t: 0 })
   const attemptsRef = useRef({})
   const olderRef = useRef(false)
+  const accountKeyRef = useRef(null)
+  const accountSaltRef = useRef('')
+  const syncTimerRef = useRef(null)
   const avatarRef = useRef(null)
   const stickerRef = useRef(null)
   const inputRef = useRef(null)
@@ -415,6 +420,23 @@ export default function App() {
   callRef.current = call
 
   useEffect(() => { save(db) }, [db])
+  useEffect(() => {
+    if (!db.sk || !db.login || !accountKeyRef.current) return
+    clearTimeout(syncTimerRef.current)
+    syncTimerRef.current = setTimeout(async () => {
+      try {
+        const blob = await seal(accountKeyRef.current, { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats })
+        const target = WORKER + '/auth/put'
+        await fetch(target, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
+          body: JSON.stringify({ login: db.login, salt: accountSaltRef.current, blob })
+        })
+      } catch {}
+    }, 1500)
+    return () => clearTimeout(syncTimerRef.current)
+  }, [db.sk, db.login, db.name, db.username, db.avatar, chatsKey])
+
   useEffect(() => {
     const a = ACCENTS.find((x) => x.id === (db.accent || 'blue')) || ACCENTS[0]
     document.documentElement.style.setProperty('--accent', a.a)
@@ -1135,45 +1157,133 @@ export default function App() {
     else copy(link)
   }
 
-  async function deriveKeyFromPhone(phone, password) {
+  async function deriveAccountKey(password, saltB64) {
     const enc = new TextEncoder()
-    const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits'])
-    const salt = enc.encode('messenger-phone:' + phone)
-    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' }, base, 256)
-    return bytesToHex(new Uint8Array(bits))
+    const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey'])
+    return crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: b64uDec(saltB64), iterations: 600000, hash: 'SHA-256' },
+      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+    )
   }
 
-  function normalizePhone(v) {
-    return String(v).replace(/\D/g, '')
-  }
-
-  async function phoneAuth(mode) {
-    const phone = normalizePhone(phoneInput)
+  async function accountRegister() {
+    const login = loginInput.trim().toLowerCase()
     const password = passInput
-    if (phone.length < 10) return flash('Введи номер телефона')
+    const name = nameInput.trim()
+    const uname = unameInput.trim().replace(/^@/, '').toLowerCase()
+    if (!/^[a-z0-9_]{3,24}$/.test(login)) return flash('Логин: 3–24 символа, латиница/цифры/_')
     if (password.length < 8) return flash('Пароль — минимум 8 символов')
-    setBusy('Проверяем…')
+    if (!name) return flash('Введи имя')
+    if (!/^[a-z0-9_]{3,20}$/.test(uname)) return flash('Юзернейм: 3–20 символов, a-z, 0-9, _')
+    setBusy('Создаём аккаунт…')
     try {
-      const sk = await deriveKeyFromPhone(phone, password)
-      if (mode === 'register') {
-        const name = nameInput.trim()
-        const uname = unameInput.trim().replace(/^@/, '').toLowerCase()
-        if (!name) { setBusy(''); return flash('Введи имя') }
-        if (!/^[a-z0-9_]{3,20}$/.test(uname)) { setBusy(''); return flash('Юзернейм: 3–20 символов, a-z, 0-9, _') }
-        const found = await findUser(uname)
-        if (found) { setBusy(''); return flash('Этот юзернейм уже занят') }
-        setDb((s) => ({ ...s, sk, name, username: uname, phone }))
-        publishDirectory(hexToBytes(sk), uname, name, db.avatar)
-        flash('Аккаунт создан')
-      } else {
-        setDb((s) => ({ ...s, sk, phone, name: s.name || '' }))
-        flash('Вход выполнен')
-      }
+      const found = await findUser(uname)
+      if (found) { setBusy(''); return flash('Юзернейм занят') }
+      const sk = bytesToHex(generateSecretKey())
+      const pubHex = getPublicKey(hexToBytes(sk))
+      const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
+      const key = await deriveAccountKey(password, salt)
+      const blob = await seal(key, { sk, name, username: uname, avatar: null, chats: [] })
+      const target = WORKER + '/auth/register'
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', sk) },
+        body: JSON.stringify({ login, salt, blob, pub: pubHex })
+      })
+      if (res.status === 409) { setBusy(''); return flash('Логин занят') }
+      if (!res.ok) throw new Error('register')
+      accountKeyRef.current = key
+      accountSaltRef.current = salt
+      setDb((s) => ({ ...s, sk, name, username: uname, login }))
+      publishDirectory(hexToBytes(sk), uname, name, null)
       setBusy('')
+      flash('Аккаунт создан')
     } catch {
       setBusy('')
-      flash('Не удалось войти')
+      flash('Не удалось создать аккаунт')
     }
+  }
+
+  async function accountLogin() {
+    const login = loginInput.trim().toLowerCase()
+    if (!/^[a-z0-9_]{3,24}$/.test(login)) return flash('Неверный логин')
+    if (!passInput) return flash('Введи пароль')
+    setBusy('Вход…')
+    try {
+      const target = WORKER + '/auth/get'
+      const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login }) })
+      if (res.status === 404) { setBusy(''); return flash('Аккаунт не найден') }
+      if (res.status === 429) { setBusy(''); return flash('Слишком много попыток, подожди 10 минут') }
+      if (!res.ok) throw new Error('get')
+      const data = await res.json()
+      const key = await deriveAccountKey(passInput, data.salt)
+      let acc = null
+      try { acc = await open(key, data.blob) } catch { acc = null }
+      if (!acc || !acc.sk) { setBusy(''); return flash('Неверный пароль') }
+      accountKeyRef.current = key
+      accountSaltRef.current = data.salt
+      setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login }))
+      setBusy('')
+      flash('Вход выполнен')
+    } catch {
+      setBusy('')
+      flash('Ошибка входа')
+    }
+  }
+
+  async function bindAccount() {
+    if (!db.sk) return
+    const login = loginInput.trim().toLowerCase()
+    if (!/^[a-z0-9_]{3,24}$/.test(login)) return flash('Логин: 3–24 символа, латиница/цифры/_')
+    if (passInput.length < 8) return flash('Пароль — минимум 8 символов')
+    setBusy('Привязываем…')
+    try {
+      const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
+      const key = await deriveAccountKey(passInput, salt)
+      const blob = await seal(key, { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats })
+      const target = WORKER + '/auth/register'
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
+        body: JSON.stringify({ login, salt, blob, pub })
+      })
+      if (res.status === 409) { setBusy(''); return flash('Этот логин уже занят') }
+      if (!res.ok) throw new Error('bind')
+      accountKeyRef.current = key
+      accountSaltRef.current = salt
+      setDb((s) => ({ ...s, login }))
+      setModal(null)
+      flash('Логин привязан — теперь можно входить с других устройств')
+    } catch {
+      flash('Не удалось привязать логин')
+    }
+    setBusy('')
+  }
+
+  async function changePassword() {
+    if (!db.sk || !db.login) { setModal(null); return flash('Доступно только для входа по логину') }
+    if (newPass.length < 8) return flash('Пароль — минимум 8 символов')
+    setBusy('Меняем пароль…')
+    try {
+      const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
+      const key = await deriveAccountKey(newPass, salt)
+      const blob = await seal(key, { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats })
+      const target = WORKER + '/auth/put'
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
+        body: JSON.stringify({ login: db.login, salt, blob })
+      })
+      if (!res.ok) throw new Error('put')
+      accountKeyRef.current = key
+      accountSaltRef.current = salt
+      setNewPass('')
+      setModal(null)
+      flash('Пароль изменён')
+    } catch {
+      flash('Не удалось изменить пароль')
+    }
+    setBusy('')
   }
 
   async function createAccount() {
@@ -1778,7 +1888,9 @@ export default function App() {
     if (!confirm('Выйти и удалить данные на этом устройстве? Без ключа доступ не восстановить.')) return
     try { unsubscribePush(db.sk).catch(() => {}) } catch {}
     clear()
-    setDb({ sk: null, name: '', chats: [], msgs: {}, outbox: [], unread: {} })
+    accountKeyRef.current = null
+    accountSaltRef.current = ''
+    setDb({ sk: null, name: '', username: '', login: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], avatars: {}, avatar: null, drafts: {} })
     setView('list'); setActiveId(null); setModal(null)
   }
 
@@ -1897,33 +2009,33 @@ export default function App() {
             <p className="muted small">Юзернейм — чтобы тебя могли найти по @имени. Латиница, цифры, _</p>
             <button className="btn wide" onClick={createAccount}>Создать аккаунт</button>
             <button className="link" onClick={() => setAuthMode('login')}>У меня уже есть ключ</button>
-            <button className="link" onClick={() => setAuthMode('phone')}>Войти по номеру телефона</button>
+            <button className="link" onClick={() => setAuthMode('account')}>Войти по логину и паролю</button>
           </>
         ) : authMode === 'login' ? (
           <>
             <textarea className="field mono" rows={3} placeholder="nsec1..." value={nsecInput} onChange={(e) => setNsecInput(e.target.value)} />
             <button className="btn wide" onClick={loginWithKey}>Войти по ключу</button>
             <button className="link" onClick={() => setAuthMode('create')}>Создать новый аккаунт</button>
-            <button className="link" onClick={() => setAuthMode('phone')}>Войти по номеру телефона</button>
+            <button className="link" onClick={() => setAuthMode('account')}>Войти по логину и паролю</button>
           </>
         ) : (
           <>
-            <input className="field" placeholder="Номер телефона" inputMode="tel" value={phoneInput} onChange={(e) => setPhoneInput(e.target.value)} />
+            <input className="field" placeholder="Логин" value={loginInput} onChange={(e) => setLoginInput(e.target.value)} autoCapitalize="none" autoCorrect="off" />
             <input className="field" type="password" placeholder="Пароль (минимум 8 символов)" value={passInput} onChange={(e) => setPassInput(e.target.value)} />
-            {phoneMode === 'register' && (
+            {accountMode === 'register' && (
               <>
                 <input className="field" placeholder="Твоё имя" value={nameInput} onChange={(e) => setNameInput(e.target.value)} maxLength={32} />
                 <input className="field" placeholder="@username" value={unameInput} onChange={(e) => setUnameInput(e.target.value)} maxLength={21} />
               </>
             )}
-            <button className="btn wide" onClick={() => phoneAuth(phoneMode)}>
-              {phoneMode === 'register' ? 'Создать аккаунт' : 'Войти'}
+            <button className="btn wide" onClick={accountMode === 'register' ? accountRegister : accountLogin}>
+              {accountMode === 'register' ? 'Создать аккаунт' : 'Войти'}
             </button>
-            <button className="link" onClick={() => setPhoneMode(phoneMode === 'register' ? 'login' : 'register')}>
-              {phoneMode === 'register' ? 'У меня уже есть аккаунт' : 'Создать новый аккаунт'}
+            <button className="link" onClick={() => setAccountMode(accountMode === 'register' ? 'login' : 'register')}>
+              {accountMode === 'register' ? 'У меня уже есть аккаунт' : 'Создать новый аккаунт'}
             </button>
             <button className="link" onClick={() => setAuthMode('create')}>Другие способы входа</button>
-            <p className="muted small">Пароль превращается в ключ шифрования на устройстве. Мы не храним пароль, поэтому восстановить его нельзя.</p>
+            <p className="muted small">Один аккаунт на всех устройствах: логин и пароль восстанавливают ключ и чаты. Пароль не хранится — восстановить его нельзя.</p>
           </>
         )}
         <div className="foot muted small">Никаких серверов и регистраций. Только ключ.</div>
@@ -2332,6 +2444,26 @@ export default function App() {
               </>
             )}
 
+            {modal === 'bind' && (
+              <>
+                <h3>Привязать логин</h3>
+                <p className="muted small">Текущий аккаунт и чаты будут сохранены в зашифрованном виде и станут доступны на других устройствах по логину и паролю.</p>
+                <input className="field" placeholder="Логин" value={loginInput} onChange={(e) => setLoginInput(e.target.value)} autoCapitalize="none" />
+                <input className="field" type="password" placeholder="Пароль (минимум 8 символов)" value={passInput} onChange={(e) => setPassInput(e.target.value)} />
+                <button className="btn wide" onClick={bindAccount}>Привязать</button>
+                <p className="muted small">Пароль не хранится на сервере. Восстановить его нельзя.</p>
+              </>
+            )}
+
+            {modal === 'password' && (
+              <>
+                <h3>Сменить пароль</h3>
+                <input className="field" type="password" placeholder="Новый пароль (минимум 8 символов)" value={newPass} onChange={(e) => setNewPass(e.target.value)} />
+                <button className="btn wide" onClick={changePassword}>Сохранить</button>
+                <p className="muted small">Аккаунт перешифруется новым паролем. На других устройствах для нового входа понадобится новый пароль.</p>
+              </>
+            )}
+
             {modal === 'settings' && (
               <>
                 <h3>Настройки</h3>
@@ -2340,6 +2472,19 @@ export default function App() {
                   <button className="settings-row" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>
                     <span>Имя, аватар, @username</span><span className="settings-arrow">›</span>
                   </button>
+                </div>
+                <div className="settings-group">
+                  <div className="settings-title">Аккаунт</div>
+                  <div className="settings-row"><span>Логин</span><span className="settings-value">{db.login || 'не задан'}</span></div>
+                  {!db.login ? (
+                    <button className="settings-row" onClick={() => { setLoginInput(''); setPassInput(''); setModal('bind') }}>
+                      <span>Привязать логин и пароль</span><span className="settings-arrow">›</span>
+                    </button>
+                  ) : (
+                    <button className="settings-row" onClick={() => { setNewPass(''); setModal('password') }}>
+                      <span>Сменить пароль</span><span className="settings-arrow">›</span>
+                    </button>
+                  )}
                 </div>
                 <div className="settings-group">
                   <div className="settings-title">Оформление</div>
