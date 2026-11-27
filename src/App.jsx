@@ -42,7 +42,8 @@ const normalize = (d) => {
     unread: d.unread || {},
     hidden: d.hidden || [],
     avatars: d.avatars || {},
-    avatar: d.avatar || null
+    avatar: d.avatar || null,
+    sound: d.sound !== false
   }
 }
 
@@ -121,6 +122,18 @@ function Voice({ at, sk }) {
       <span className="voice-time">{mmss(shown)}</span>
       <button className="voice-rate" onClick={() => setRate((r) => (r === 1 ? 1.5 : r === 1.5 ? 2 : 1))}>{rate}×</button>
     </div>
+  )
+}
+
+function TextWithLinks({ text }) {
+  if (!text) return null
+  const parts = String(text).split(/(https?:\/\/[^\s]+)/g)
+  return (
+    <span className="text">
+      {parts.map((p, i) => (/^https?:\/\//.test(p)
+        ? <a key={i} href={p} target="_blank" rel="noopener noreferrer">{p}</a>
+        : p))}
+    </span>
   )
 }
 
@@ -233,7 +246,7 @@ function MediaItem({ at, sk, onPhoto }) {
 }
 
 export default function App() {
-  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], avatars: {}, avatar: null })
+  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], avatars: {}, avatar: null, sound: true })
   const [view, setView] = useState('list')
   const [activeId, setActiveId] = useState(null)
   const [modal, setModal] = useState(null)
@@ -262,6 +275,8 @@ export default function App() {
   const [listQuery, setListQuery] = useState('')
   const [typing, setTyping] = useState({})
   const [atBottom, setAtBottom] = useState(true)
+  const [forwarding, setForwarding] = useState(null)
+  const [netOnline, setNetOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine)
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -273,6 +288,7 @@ export default function App() {
   const lpRef = useRef(null)
   const typingSentRef = useRef(0)
   const readSentRef = useRef(0)
+  const audioCtxRef = useRef(null)
   const avatarRef = useRef(null)
   const inputRef = useRef(null)
   const messagesRef = useRef(null)
@@ -341,6 +357,7 @@ export default function App() {
       if (ev.pubkey !== pub && activeRef.current !== chatId && (payload.x || payload.a?.length)) {
         const c = dbRef.current.chats.find((x) => x.id === chatId)
         flash(`${payload.n || 'Сообщение'}${c ? ' · ' + c.name : ''}: ${(payload.x || 'вложение').slice(0, 50)}`)
+        beep()
       }
       if (ev.pubkey !== pub && activeRef.current === chatId) sendRead()
     }
@@ -453,6 +470,61 @@ export default function App() {
     const t = setTimeout(() => sendRead(), 400)
     return () => clearTimeout(t)
   }, [activeId])
+
+  useEffect(() => {
+    const on = () => setNetOnline(true)
+    const off = () => setNetOnline(false)
+    window.addEventListener('online', on)
+    window.addEventListener('offline', off)
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off) }
+  }, [])
+
+  function beep() {
+    try {
+      if (dbRef.current.sound === false) return
+      const ac = audioCtxRef.current || (audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)())
+      if (ac.state === 'suspended') ac.resume().catch(() => {})
+      const o = ac.createOscillator()
+      const g = ac.createGain()
+      o.type = 'sine'
+      o.frequency.value = 920
+      g.gain.setValueAtTime(0.0001, ac.currentTime)
+      g.gain.exponentialRampToValueAtTime(0.07, ac.currentTime + 0.01)
+      g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.18)
+      o.connect(g)
+      g.connect(ac.destination)
+      o.start()
+      o.stop(ac.currentTime + 0.2)
+      navigator.vibrate?.(25)
+    } catch {}
+  }
+
+  async function forwardMsg(target) {
+    const m = forwarding
+    if (!m || !target) return
+    await sendRaw({
+      n: db.name || '',
+      u: db.username || '',
+      ts: Date.now(),
+      i: randomId(6),
+      x: m.x || '',
+      ...(m.a?.length ? { a: m.a } : {}),
+      fwd: m.fwd || { n: m.n || '' }
+    }, target)
+    setForwarding(null)
+    flash('Переслано в «' + target.name + '»')
+  }
+
+  function openSaved() {
+    let chat = db.chats.find((c) => c.type === 'saved')
+    if (!chat) {
+      chat = { id: 'saved', key: genGroupKey(), name: 'Избранное', type: 'saved', ts: Date.now() }
+      setDb((s) => ({ ...s, chats: [chat, ...s.chats] }))
+    }
+    setActiveId(chat.id)
+    setView('chat')
+    setModal(null)
+  }
 
   function flash(msg) { setToast(msg) }
 
@@ -605,25 +677,26 @@ export default function App() {
     return `${location.origin}${location.pathname}#j=${chat.id}.${chat.key}`
   }
 
-  async function sendRaw(payload) {
-    if (!active || !db.sk) return
+  async function sendRaw(payload, chatArg) {
+    const chat = chatArg || active
+    if (!chat || !db.sk) return
     const sk = hexToBytes(db.sk)
     let ev
     const serialized = { ...payload }
     let tags
-    if (isDm(active)) {
-      const content = await nip04Encrypt(db.sk, active.peer, JSON.stringify(serialized))
-      tags = [['p', active.peer]]
+    if (isDm(chat)) {
+      const content = await nip04Encrypt(db.sk, chat.peer, JSON.stringify(serialized))
+      tags = [['p', chat.peer]]
       if (payload.ty) tags.push(['expiration', String(Math.floor(Date.now() / 1000) + 20)])
       ev = finalizeEvent({ kind: 4, created_at: Math.floor(Date.now() / 1000), tags, content }, sk)
     } else {
-      const key = await importKey(active.key)
-      const content = await seal(key, { ...serialized, g: active.id })
-      tags = [['t', active.id]]
+      const key = await importKey(chat.key)
+      const content = await seal(key, { ...serialized, g: chat.id })
+      tags = [['t', chat.id]]
       if (payload.ty) tags.push(['expiration', String(Math.floor(Date.now() / 1000) + 20)])
       ev = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags, content }, sk)
     }
-    setDb((s) => ({ ...s, msgs: { ...s.msgs, [ev.id]: { ...payload, id: ev.id, pub, chatId: active.id, at: Date.now(), sent: false } } }))
+    setDb((s) => ({ ...s, msgs: { ...s.msgs, [ev.id]: { ...payload, id: ev.id, pub, chatId: chat.id, at: Date.now(), sent: false } } }))
     try {
       const ok = await publish(ev)
       if (ok > 0) setDb((s) => (s.msgs[ev.id] ? { ...s, msgs: { ...s.msgs, [ev.id]: { ...s.msgs[ev.id], sent: true } } } : s))
@@ -986,6 +1059,7 @@ export default function App() {
 
   return (
     <div className="app">
+      {!netOnline && <div className="offline-bar">Нет сети — сообщения отправятся, когда связь вернётся</div>}
       {view === 'list' && (
         <>
           <header className="top">
@@ -1009,6 +1083,7 @@ export default function App() {
                 <div className="row-buttons">
                   <button className="btn" onClick={() => setModal('find')}>Написать</button>
                   <button className="btn ghost" onClick={() => setModal('create')}>Создать группу</button>
+                  <button className="btn ghost" onClick={openSaved}>Избранное</button>
                 </div>
               </div>
             )}
@@ -1051,11 +1126,11 @@ export default function App() {
             <div className="chat-title">
               <div className="chat-title-name">{active.name}</div>
               <div className="muted small">
-                {typers.length ? `${typers[0][1].n} печатает…` : active.type === 'channel' ? 'канал' : isDm(active) ? (online ? 'личный чат · на связи' : 'личный чат · подключение…') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
+                {typers.length ? `${typers[0][1].n} печатает…` : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (online ? 'личный чат · на связи' : 'личный чат · подключение…') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
               </div>
             </div>
             <button className="icon" onClick={() => { setSearchQuery(''); setModal('search') }}>🔍</button>
-            <button className="icon" onClick={() => { setChatName(active.name); setModal(isDm(active) ? 'chatdm' : 'chat') }}>⋯</button>
+            <button className="icon" onClick={() => { setChatName(active.name); setModal(isDm(active) ? 'chatdm' : active.type === 'saved' ? 'chatsaved' : 'chat') }}>⋯</button>
           </header>
 
           {pinnedMsg && (
@@ -1104,7 +1179,8 @@ export default function App() {
                           {m.a.map((at, k) => <MediaItem key={k} at={at} sk={db.sk} onPhoto={setViewer} />)}
                         </div>
                       )}
-                      {m.x ? <span className="text">{m.x}</span> : null}
+                      {m.fwd ? <div className="fwd">Переслано от {m.fwd.n || 'пользователя'}</div> : null}
+                      {m.x ? <TextWithLinks text={m.x} /> : null}
                       <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (readAt >= m.at ? ' ✓✓' : ' ✓') : ' ⏳') : ''}</span>
                     </div>
                     {reactions[m.id] && (
@@ -1234,6 +1310,7 @@ export default function App() {
                 <button className="btn ghost wide" onClick={() => { setChatName(''); setModal('create') }}>Создать группу</button>
                 <button className="btn ghost wide" onClick={() => { setChatName(''); setModal('createChannel') }}>Создать канал</button>
                 <button className="btn ghost wide" onClick={() => setModal('join')}>Присоединиться по ссылке</button>
+                <button className="btn ghost wide" onClick={openSaved}>⭐ Избранное</button>
               </>
             )}
 
@@ -1257,6 +1334,34 @@ export default function App() {
                   </div>
                 )}
                 <p className="muted small">Поиск идёт несколько секунд: запрос уходит на несколько серверов.</p>
+              </>
+            )}
+
+            {modal === 'forward' && (
+              <>
+                <h3>Переслать в…</h3>
+                <div className="members">
+                  {db.chats.filter((c) => c.id !== activeId).map((c) => (
+                    <button key={c.id} className="member-row fwd-row" onClick={() => { forwardMsg(c); setModal(null) }}>
+                      <Avatar av={isDm(c) ? db.avatars[c.peer] : null} name={c.name} size={34} sk={db.sk} />
+                      <span className="member-name">{c.name}</span>
+                    </button>
+                  ))}
+                  {db.chats.filter((c) => c.id !== activeId).length === 0 && <p className="muted small">Нет других чатов.</p>}
+                </div>
+              </>
+            )}
+
+            {modal === 'chatsaved' && active && (
+              <>
+                <h3>{active.name}</h3>
+                <div className="member-count">личные сохранённые сообщения — видишь только ты</div>
+                <label className="label">Переименовать</label>
+                <div className="copy-row">
+                  <input className="field" value={chatName} onChange={(e) => setChatName(e.target.value)} maxLength={48} />
+                  <button className="btn small ghost" onClick={renameChat}>ОК</button>
+                </div>
+                <button className="btn danger wide" onClick={leaveChat}>Удалить чат</button>
               </>
             )}
 
@@ -1381,6 +1486,9 @@ export default function App() {
                   <div><span className="muted small">Сообщений</span><b>{Object.keys(db.msgs).length}</b></div>
                   <div><span className="muted small">В очереди</span><b>{(db.outbox || []).length}</b></div>
                 </div>
+                <button className="btn ghost wide" onClick={() => setDb((s) => ({ ...s, sound: s.sound === false }))}>
+                  Звук уведомлений: {db.sound === false ? 'выкл' : 'вкл'}
+                </button>
                 <button className="btn danger wide" onClick={logout}>Выйти на этом устройстве</button>
               </>
             )}
@@ -1399,6 +1507,7 @@ export default function App() {
               ))}
             </div>
             <button className="btn ghost wide" onClick={() => { setReplyTo(sheet); setSheet(null) }}>Ответить</button>
+            <button className="btn ghost wide" onClick={() => { setForwarding(sheet); setSheet(null); setModal('forward') }}>Переслать</button>
             {sheet.pub === pub && sheet.x ? (
               <button className="btn ghost wide" onClick={() => { setEditing(sheet); setDraft(sheet.x || ''); setSheet(null) }}>Изменить</button>
             ) : null}
