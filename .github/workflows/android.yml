@@ -46,18 +46,24 @@ jobs:
           done
 
       - name: Build APK
+        env:
+          KEYSTORE_PASSWORD: Msngr2026Key
         run: |
           cd android
           chmod +x gradlew
           for i in 1 2 3; do
-            if ./gradlew assembleDebug --no-daemon; then exit 0; fi
+            if ./gradlew assembleRelease --no-daemon \
+              -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/android-signing/release.keystore" \
+              -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
+              -Pandroid.injected.signing.key.alias="messenger" \
+              -Pandroid.injected.signing.key.password="$KEYSTORE_PASSWORD"; then exit 0; fi
             echo "gradle failed, retry $i"
             sleep 30
           done
           exit 1
 
       - name: Collect APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk messenger.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk messenger.apk
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
