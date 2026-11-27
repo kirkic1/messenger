@@ -1,0 +1,8 @@
+{
+  "name": "ms-storage-pages",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "nostr-tools": "^2.26.1"
+  }
+}

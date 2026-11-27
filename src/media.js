@@ -1,29 +1,21 @@
-import { b64u, b64uDec } from './crypto'
+import { finalizeEvent } from 'nostr-tools'
+import { b64u, b64uDec } from './crypto.js'
 
-const API = 'https://cloud-api.yandex.net/v1/disk'
-const TOKEN_KEY = 'ms.diskToken'
-const FOLDER = 'app:/ms'
+const WORKER = 'https://ms-storage.pages.dev'
 const cache = new Map()
 
-export const getDiskToken = () => {
-  if (typeof localStorage === 'undefined') return ''
-  return localStorage.getItem(TOKEN_KEY) || import.meta.env.VITE_DISK_TOKEN || ''
-}
-export const setDiskToken = (t) => {
-  if (!t) localStorage.removeItem(TOKEN_KEY)
-  else localStorage.setItem(TOKEN_KEY, t.trim())
-}
-
-const auth = (token) => ({ Authorization: 'OAuth ' + token })
 const hex = (n) => Array.from(crypto.getRandomValues(new Uint8Array(n))).map((x) => x.toString(16).padStart(2, '0')).join('')
+const hexToBytes = (h) => Uint8Array.from(h.match(/.{2}/g).map((b) => parseInt(b, 16)))
 
-async function ensureFolder(token) {
-  await fetch(`${API}/resources?path=${encodeURIComponent(FOLDER)}`, { method: 'PUT', headers: auth(token) }).catch(() => {})
+function authHeader(url, method, skHex) {
+  const ev = finalizeEvent(
+    { kind: 27235, created_at: Math.floor(Date.now() / 1000), tags: [['u', url], ['method', method]], content: '' },
+    hexToBytes(skHex)
+  )
+  return 'Nostr ' + btoa(JSON.stringify(ev))
 }
 
-export async function uploadEncrypted(blob, token) {
-  await ensureFolder(token)
-
+export async function uploadEncrypted(blob, skHex) {
   const keyBytes = crypto.getRandomValues(new Uint8Array(32))
   const key = await crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, ['encrypt'])
   const iv = crypto.getRandomValues(new Uint8Array(12))
@@ -34,24 +26,26 @@ export async function uploadEncrypted(blob, token) {
   out.set(iv, 0)
   out.set(ct, iv.length)
 
-  const name = `${FOLDER}/${hex(16)}.bin`
-  const r = await fetch(`${API}/resources/upload?path=${encodeURIComponent(name)}&overwrite=true`, { headers: auth(token) })
-  if (!r.ok) throw new Error('upload-url:' + r.status)
-  const { href } = await r.json()
-  const put = await fetch(href, { method: 'PUT', body: out })
-  if (!put.ok) throw new Error('upload:' + put.status)
-
-  return { path: name, k: b64u(keyBytes) }
+  const target = WORKER + '/upload'
+  const res = await fetch(target + '?name=' + hex(16) + '.bin', {
+    method: 'POST',
+    headers: { Authorization: authHeader(target, 'POST', skHex) },
+    body: out
+  })
+  if (!res.ok) throw new Error('upload:' + res.status)
+  const { path } = await res.json()
+  return { path, k: b64u(keyBytes) }
 }
 
-export async function mediaUrl(at, token) {
+export async function mediaUrl(at, skHex) {
   if (cache.has(at.path)) return cache.get(at.path)
   const job = (async () => {
-    const r = await fetch(`${API}/resources/download?path=${encodeURIComponent(at.path)}`, { headers: auth(token) })
-    if (!r.ok) throw new Error('dl-url:' + r.status)
-    const { href } = await r.json()
-    const file = await fetch(href)
-    const buf = new Uint8Array(await file.arrayBuffer())
+    const target = WORKER + '/file'
+    const res = await fetch(target + '?path=' + encodeURIComponent(at.path), {
+      headers: { Authorization: authHeader(target, 'GET', skHex) }
+    })
+    if (!res.ok) throw new Error('download:' + res.status)
+    const buf = new Uint8Array(await res.arrayBuffer())
     const iv = buf.subarray(0, 12)
     const ct = buf.subarray(12)
     const key = await crypto.subtle.importKey('raw', b64uDec(at.k), 'AES-GCM', false, ['decrypt'])

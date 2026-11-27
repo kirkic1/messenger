@@ -4,7 +4,7 @@ import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/ni
 import { pool, publish, RELAYS } from './nostr'
 import { genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
-import { compressImage, getDiskToken, humanSize, mediaUrl, setDiskToken, uploadEncrypted } from './media'
+import { compressImage, humanSize, mediaUrl, uploadEncrypted } from './media'
 
 const hexToBytes = (h) => Uint8Array.from(h.match(/.{2}/g).map((b) => parseInt(b, 16)))
 const bytesToHex = (b) => Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join('')
@@ -26,8 +26,8 @@ const dayLabel = (ts) => {
 }
 
 const parseInvite = (s) => {
-  const m = String(s).match(/j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)(?:&s=([A-Za-z0-9_-]+))?/) || String(s).match(/^([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)$/)
-  return m ? { id: m[1], key: m[2], storage: m[3] || '' } : null
+  const m = String(s).match(/j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)/) || String(s).match(/^([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)$/)
+  return m ? { id: m[1], key: m[2] } : null
 }
 
 const normalize = (d) => {
@@ -43,18 +43,18 @@ const normalize = (d) => {
   }
 }
 
-function MediaItem({ at, token }) {
+function MediaItem({ at, sk }) {
   const [url, setUrl] = useState('')
   const [err, setErr] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const need = at.kind === 'photo' || at.kind === 'voice' || (at.kind === 'video' && expanded) || (at.kind === 'file' && expanded)
 
   useEffect(() => {
-    if (!need || !token || url) return
+    if (!need || !sk || url) return
     let dead = false
-    mediaUrl(at, token).then((u) => { if (!dead) setUrl(u) }).catch(() => { if (!dead) setErr(true) })
+    mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => { if (!dead) setErr(true) })
     return () => { dead = true }
-  }, [need, token, at.path, url])
+  }, [need, sk, at.path, url])
 
   useEffect(() => {
     if (at.kind === 'file' && expanded && url) {
@@ -125,7 +125,6 @@ export default function App() {
   const [joinInput, setJoinInput] = useState('')
   const [chatName, setChatName] = useState('')
   const [showKey, setShowKey] = useState(false)
-  const [diskToken, setTokenState] = useState(() => getDiskToken())
   const [attachOpen, setAttachOpen] = useState(false)
   const [busy, setBusy] = useState('')
   const [recording, setRecording] = useState(false)
@@ -157,14 +156,11 @@ export default function App() {
   useEffect(() => {
     const sm = location.hash.match(/^#s=([A-Za-z0-9_-]+)$/)
     if (sm) {
-      setDiskToken(sm[1]); setTokenState(sm[1])
       history.replaceState(null, '', location.pathname + location.search)
-      flash('Хранилище подключено')
       return
     }
-    const m = location.hash.match(/^#j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)(?:&s=([A-Za-z0-9_-]+))?$/)
+    const m = location.hash.match(/^#j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)$/)
     if (!m) return
-    if (m[3]) { setDiskToken(m[3]); setTokenState(m[3]) }
     const chat = { id: m[1], key: m[2], name: 'Чат', type: 'group', ts: Date.now() }
     setDb((s) => (s.chats.some((c) => c.id === chat.id) ? s : { ...s, chats: [chat, ...s.chats] }))
     setActiveId(chat.id)
@@ -201,7 +197,6 @@ export default function App() {
             if (!key) { key = await importKey(chat.key); keyCache.current.set(chat.id, key) }
             const p = await open(key, ev.content)
             if (!p || (p.g && p.g !== chat.id)) return
-            adoptToken(p)
             store(chat.id, ev, { n: p.n, x: p.x, a: p.a })
           } catch {}
         }
@@ -213,7 +208,6 @@ export default function App() {
         if (dead || dbRef.current.msgs[ev.id] || ev.pubkey === pub) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, ev.pubkey, ev.content))
-          adoptToken(p)
           const chatId = dmId(ev.pubkey)
           setDb((s) => {
             if (s.msgs[ev.id]) return s
@@ -236,7 +230,6 @@ export default function App() {
         if (!peer) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, peer, ev.content))
-          adoptToken(p)
           const chatId = dmId(peer)
           setDb((s) => {
             if (s.msgs[ev.id]) return s
@@ -272,9 +265,6 @@ export default function App() {
   }, [])
 
   function flash(msg) { setToast(msg) }
-  function adoptToken(p) {
-    if (p && p.s && !getDiskToken()) { setDiskToken(p.s); setTokenState(p.s) }
-  }
 
   function publishDirectory(skBytes, uname, name) {
     try {
@@ -386,7 +376,6 @@ export default function App() {
   function joinByLink() {
     const p = parseInvite(joinInput.trim())
     if (!p) return flash('Ссылка не распознана')
-    if (p.storage) { setDiskToken(p.storage); setTokenState(p.storage) }
     const chat = { id: p.id, key: p.key, name: 'Чат', type: 'group', ts: Date.now() }
     setDb((s) => (s.chats.some((c) => c.id === chat.id) ? s : { ...s, chats: [chat, ...s.chats] }))
     setActiveId(chat.id)
@@ -413,7 +402,7 @@ export default function App() {
   }
 
   function inviteLink(chat) {
-    return `${location.origin}${location.pathname}#j=${chat.id}.${chat.key}${diskToken ? '&s=' + diskToken : ''}`
+    return `${location.origin}${location.pathname}#j=${chat.id}.${chat.key}`
   }
 
   async function send(textArg, attachments) {
@@ -421,7 +410,7 @@ export default function App() {
     if ((!text && !attachments?.length) || !active || !db.sk) return
     setDraft('')
     const sk = hexToBytes(db.sk)
-    const payload = { n: db.name || 'Без имени', u: db.username || '', x: text, ts: Date.now(), i: randomId(6), ...(diskToken ? { s: diskToken } : {}), ...(attachments?.length ? { a: attachments } : {}) }
+    const payload = { n: db.name || 'Без имени', u: db.username || '', x: text, ts: Date.now(), i: randomId(6), ...(attachments?.length ? { a: attachments } : {}) }
     let ev
     if (isDm(active)) {
       const content = await nip04Encrypt(db.sk, active.peer, JSON.stringify(payload))
@@ -443,10 +432,9 @@ export default function App() {
 
   async function sendBlob(kind, blob, name, extra = {}) {
     if (!active) return
-    if (!diskToken) { flash('Добавь ключ хранилища в профиле'); setModal('profile'); return }
     setBusy('Загрузка…')
     try {
-      const up = await uploadEncrypted(blob, diskToken)
+      const up = await uploadEncrypted(blob, db.sk)
       const att = [{ kind, ...up, name, mime: blob.type || 'application/octet-stream', size: blob.size, ...extra }]
       setBusy('')
       await send('', att)
@@ -551,11 +539,6 @@ export default function App() {
     setDb((s) => ({ ...s, name: n }))
     setNameInput('')
     flash('Имя сохранено')
-  }
-
-  function saveToken() {
-    setDiskToken(diskToken)
-    flash(diskToken ? 'Ключ хранилища сохранён' : 'Ключ удалён')
   }
 
   function logout() {
@@ -676,11 +659,6 @@ export default function App() {
           </header>
 
           <main className="messages">
-            {!diskToken && (
-              <div className="banner" onClick={() => setModal('profile')}>
-                Хранилище для фото и файлов не подключено. Нажми, чтобы подключить (нужно один раз).
-              </div>
-            )}
             {messages.length === 0 && (
               <div className="hint">
                 <p>Сообщений пока нет.</p>
@@ -698,7 +676,7 @@ export default function App() {
                   <div className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''}`}>
                     {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
                     <div className="bubble">
-                      {m.a?.length > 0 && <div className="attachments">{m.a.map((at, k) => <MediaItem key={k} at={at} token={diskToken} />)}</div>}
+                      {m.a?.length > 0 && <div className="attachments">{m.a.map((at, k) => <MediaItem key={k} at={at} sk={db.sk} />)}</div>}
                       {m.x ? <span className="text">{m.x}</span> : null}
                       <span className="meta">{fmtTime(m.at)}{own ? (m.sent ? ' ✓' : ' ⏳') : ''}</span>
                     </div>
@@ -853,13 +831,6 @@ export default function App() {
                 <input className="field" placeholder="username" value={unameInput} onChange={(e) => setUnameInput(e.target.value)} maxLength={21} />
                 <p className="muted small">По юзернейму тебя найдут и смогут написать. Латиница, цифры, _</p>
                 <button className="btn wide" onClick={saveProfile}>Сохранить профиль</button>
-
-                <label className="label">Ключ хранилища (Яндекс.Диск) — для фото, видео и файлов</label>
-                <div className="copy-row">
-                  <input className="field mono small" placeholder="y0__..." value={diskToken} onChange={(e) => setTokenState(e.target.value)} />
-                  <button className="btn small" onClick={saveToken}>ОК</button>
-                </div>
-                <p className="muted small">Приходит автоматически по ссылке-приглашению. Нужен для загрузки вложений.</p>
 
                 <label className="label">Ключ доступа (вход на другом устройстве)</label>
                 {showKey ? (

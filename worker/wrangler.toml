@@ -1,0 +1,5 @@
+name = "ms-storage"
+main = "index.js"
+compatibility_date = "2025-11-01"
+
+[vars]

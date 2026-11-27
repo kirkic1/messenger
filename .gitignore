@@ -5,3 +5,6 @@ secrets.txt
 build-app/
 android/
 .gradle/
+worker/node_modules/
+pages/node_modules/
+.wrangler/
