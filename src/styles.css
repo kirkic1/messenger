@@ -265,10 +265,10 @@ button { cursor: pointer; }
 .attach-panel {
   position: absolute; left: 12px; right: 12px; bottom: calc(78px + env(safe-area-inset-bottom));
   background: var(--panel); border: 1px solid #262a33; border-radius: 16px; padding: 8px;
-  display: flex; flex-direction: column; gap: 4px; z-index: 6;
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px; z-index: 6;
   box-shadow: 0 12px 30px rgba(0, 0, 0, .45);
 }
-.attach-panel button { background: transparent; border: none; text-align: left; padding: 12px; border-radius: 10px; }
+.attach-panel button { background: transparent; border: none; text-align: left; padding: 12px; border-radius: 10px; font-size: 13.5px; }
 .attach-panel button:active { background: var(--panel2); }
 
 /* voice recording */

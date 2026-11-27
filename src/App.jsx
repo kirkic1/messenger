@@ -326,6 +326,7 @@ export default function App() {
   const [vnoteSec, setVnoteSec] = useState(0)
   const [profileUser, setProfileUser] = useState(null)
   const [remoteStream, setRemoteStream] = useState(null)
+  const [presence, setPresence] = useState({})
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -352,6 +353,8 @@ export default function App() {
   const remoteStreamRef = useRef(null)
   const callRef = useRef(null)
   const iceQueueRef = useRef([])
+  const touchRef = useRef(null)
+  const lastTapRef = useRef({ id: '', t: 0 })
   const avatarRef = useRef(null)
   const stickerRef = useRef(null)
   const inputRef = useRef(null)
@@ -459,6 +462,7 @@ export default function App() {
           }
           const chatId = dmId(ev.pubkey)
           if (p.call) { callHandlerRef.current?.(ev.pubkey, p.call, p.n); return }
+          if (p.pr) { setPresence((prev) => ({ ...prev, [ev.pubkey]: Date.now() })); return }
           if (p.ty) {
             setTyping((t) => ({ ...t, [ev.pubkey]: { n: p.n || 'Кто-то', until: Date.now() + 6000 } }))
             return
@@ -488,7 +492,7 @@ export default function App() {
         if (!peer) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, peer, ev.content))
-          if (p.inv || p.ty || p.call) return
+          if (p.inv || p.ty || p.call || p.pr) return
           const chatId = dmId(peer)
           setDb((s) => {
             if (s.msgs[ev.id]) return s
@@ -522,6 +526,15 @@ export default function App() {
     }, 15000)
     return () => clearInterval(iv)
   }, [])
+
+  useEffect(() => {
+    if (!activeId || !db.sk) return
+    sendPresence()
+    const iv = setInterval(sendPresence, 60000)
+    const onVis = () => { if (document.visibilityState === 'visible') sendPresence() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { clearInterval(iv); document.removeEventListener('visibilitychange', onVis) }
+  }, [activeId])
 
   useEffect(() => {
     const iv = setInterval(() => {
@@ -667,6 +680,21 @@ export default function App() {
       setBusy('')
       flash('Не удалось сделать стикер')
     }
+  }
+
+  async function sendPresence() {
+    if (!active || !isDm(active) || !db.sk) return
+    try {
+      const payload = { n: db.name || '', ts: Date.now(), pr: 1 }
+      const content = await nip04Encrypt(db.sk, active.peer, JSON.stringify(payload))
+      const ev = finalizeEvent({
+        kind: 4,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [['p', active.peer], ['expiration', String(Math.floor(Date.now() / 1000) + 120)]],
+        content
+      }, hexToBytes(db.sk))
+      publish(ev).catch(() => {})
+    } catch {}
   }
 
   async function sendSignal(peer, obj) {
@@ -1428,6 +1456,7 @@ export default function App() {
   let readAt = 0
   for (const m of chatMsgs) if (m.rd && m.pub !== pub) readAt = Math.max(readAt, m.rd)
   const typers = Object.entries(typing).filter(([p, v]) => p !== pub && v.until > Date.now())
+  const peerOnline = !!(isDm(active) && presence[active.peer] && Date.now() - presence[active.peer] < 90000)
   const contactMap = new Map()
   for (const c of db.chats) if (c.type === 'dm' && c.peer) contactMap.set(c.peer, c.name)
   for (const m of Object.values(db.msgs)) if (m.pub && m.pub !== pub && !m.re && m.n) contactMap.set(m.pub, m.n)
@@ -1603,7 +1632,7 @@ export default function App() {
               <div className="chat-title-text">
                 <div className="chat-title-name">{active.name}</div>
                 <div className="muted small">
-                {typers.length ? `${typers[0][1].n} печатает…` : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (online ? 'личный чат · на связи' : 'личный чат · подключение…') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
+                {typers.length ? `${typers[0][1].n} печатает…` : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (peerOnline ? 'в сети' : 'личный чат') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
               </div>
               </div>
             </div>
@@ -1641,9 +1670,42 @@ export default function App() {
                   <div
                     className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''}`}
                     onContextMenu={(e) => { e.preventDefault(); setSheet(m) }}
-                    onTouchStart={() => { clearTimeout(lpRef.current); lpRef.current = setTimeout(() => { setSheet(m); navigator.vibrate?.(12) }, 450) }}
-                    onTouchEnd={() => clearTimeout(lpRef.current)}
-                    onTouchMove={() => clearTimeout(lpRef.current)}
+                    onDoubleClick={() => { const cur = reactions[m.id]?.['❤️']?.mine; react(m, cur ? '' : '❤️') }}
+                    onTouchStart={(e) => {
+                      const t = e.touches[0]
+                      touchRef.current = { x: t.clientX, y: t.clientY, moved: false, replied: false, m }
+                      clearTimeout(lpRef.current)
+                      lpRef.current = setTimeout(() => {
+                        if (touchRef.current && !touchRef.current.moved) { setSheet(m); navigator.vibrate?.(12) }
+                      }, 450)
+                    }}
+                    onTouchMove={(e) => {
+                      const t = touchRef.current
+                      if (!t) return
+                      const dx = e.touches[0].clientX - t.x
+                      const dy = e.touches[0].clientY - t.y
+                      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) t.moved = true
+                      if (dx > 70 && Math.abs(dy) < 45 && !t.replied) {
+                        t.replied = true
+                        clearTimeout(lpRef.current)
+                        setReplyTo(m)
+                        navigator.vibrate?.(10)
+                      }
+                    }}
+                    onTouchEnd={() => {
+                      clearTimeout(lpRef.current)
+                      const t = touchRef.current
+                      touchRef.current = null
+                      if (!t || t.moved || t.replied) return
+                      const now = Date.now()
+                      if (lastTapRef.current.id === m.id && now - lastTapRef.current.t < 320) {
+                        const cur = reactions[m.id]?.['❤️']?.mine
+                        react(m, cur ? '' : '❤️')
+                        lastTapRef.current = { id: '', t: 0 }
+                      } else {
+                        lastTapRef.current = { id: m.id, t: now }
+                      }
+                    }}
                   >
                     {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
                     <div className={`bubble ${m.a?.length ? 'has-media' : ''} ${isSticker ? 'sticker-bubble' : ''}`}>
