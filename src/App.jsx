@@ -261,6 +261,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('')
   const [listQuery, setListQuery] = useState('')
   const [typing, setTyping] = useState({})
+  const [atBottom, setAtBottom] = useState(true)
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -273,6 +274,8 @@ export default function App() {
   const typingSentRef = useRef(0)
   const readSentRef = useRef(0)
   const avatarRef = useRef(null)
+  const inputRef = useRef(null)
+  const messagesRef = useRef(null)
   const photoRef = useRef(null)
   const fileRef = useRef(null)
   const recRef = useRef(null)
@@ -283,7 +286,20 @@ export default function App() {
 
   useEffect(() => { save(db) }, [db])
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 2500); return () => clearTimeout(t) }, [toast])
-  useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }) }, [activeId, Object.keys(db.msgs).length])
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = Math.min(el.scrollHeight, 120) + 'px'
+  }, [draft])
+  useEffect(() => {
+    setAtBottom(true)
+    const t = setTimeout(() => endRef.current?.scrollIntoView({ block: 'end' }), 60)
+    return () => clearTimeout(t)
+  }, [activeId])
+  useEffect(() => {
+    if (atBottom) endRef.current?.scrollIntoView({ block: 'end' })
+  }, [Object.keys(db.msgs).length, atBottom])
 
   // invite link on open
   useEffect(() => {
@@ -322,6 +338,10 @@ export default function App() {
         return { ...s, avatars, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
       })
       if (payload.rd) return
+      if (ev.pubkey !== pub && activeRef.current !== chatId && (payload.x || payload.a?.length)) {
+        const c = dbRef.current.chats.find((x) => x.id === chatId)
+        flash(`${payload.n || 'Сообщение'}${c ? ' · ' + c.name : ''}: ${(payload.x || 'вложение').slice(0, 50)}`)
+      }
       if (ev.pubkey !== pub && activeRef.current === chatId) sendRead()
     }
 
@@ -1049,7 +1069,7 @@ export default function App() {
             </div>
           )}
 
-          <main className="messages">
+          <main className="messages" ref={messagesRef} onScroll={() => { const el = messagesRef.current; if (!el) return; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 220) }}>
             {messages.length === 0 && (
               <div className="hint">
                 <p>Сообщений пока нет.</p>
@@ -1103,6 +1123,10 @@ export default function App() {
             <div ref={endRef} />
           </main>
 
+          {!atBottom && (
+            <button className="scroll-down" onClick={() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); setAtBottom(true) }}>↓</button>
+          )}
+
           {pending.length > 0 && !(active.type === 'channel' && active.owner !== pub) && (
             <div className="pending">
               {pending.map((p) => (
@@ -1146,7 +1170,7 @@ export default function App() {
           ) : (
             <form className="composer" onSubmit={(e) => { e.preventDefault(); submit() }}>
               <button type="button" className="icon attach-btn" onClick={() => setAttachOpen((v) => !v)}>＋</button>
-              <input className="field" placeholder="Сообщение" value={draft} onChange={(e) => { setDraft(e.target.value); sendTyping() }} maxLength={4000} />
+              <textarea ref={inputRef} className="field composer-input" rows={1} placeholder="Сообщение" value={draft} onChange={(e) => { setDraft(e.target.value); sendTyping() }} onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }} maxLength={4000} />
               {draft.trim() || pending.length ? (
                 pending.some((p) => p.status === 'uploading') ? (
                   <button className="send" type="button" disabled><span className="spinner" /></button>

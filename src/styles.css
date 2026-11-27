@@ -415,6 +415,17 @@ button { cursor: pointer; }
 /* chat list search */
 .list-search { margin: 4px 12px 8px; }
 
+/* composer textarea */
+.composer-input { resize: none; max-height: 120px; line-height: 1.35; padding-top: 11px; padding-bottom: 11px; }
+
+/* scroll to bottom */
+.scroll-down {
+  position: absolute; right: 16px; bottom: calc(86px + env(safe-area-inset-bottom));
+  width: 38px; height: 38px; border-radius: 50%; border: none;
+  background: var(--panel2); color: var(--text); font-size: 18px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, .4); z-index: 5;
+}
+
 /* pending voice */
 .p-voice {
   background: rgba(59, 130, 246, .2); border: 1px solid rgba(59, 130, 246, .5);
