@@ -43,11 +43,82 @@ const normalize = (d) => {
   }
 }
 
-function MediaItem({ at, sk }) {
+const pseudoWave = (seed, n = 28) => {
+  let h = 0
+  for (let i = 0; i < seed.length; i++) h = (h * 31 + seed.charCodeAt(i)) % 100000
+  return Array.from({ length: n }, (_, i) => {
+    h = (h * 1103515245 + 12345) % 2147483648
+    return 0.15 + ((h >> 8) % 100) / 130
+  })
+}
+
+function Voice({ at, sk }) {
+  const [url, setUrl] = useState('')
+  const [playing, setPlaying] = useState(false)
+  const [pos, setPos] = useState(0)
+  const [dur, setDur] = useState(at.dur || 0)
+  const audioRef = useRef(null)
+  const bars = at.wv && at.wv.length ? at.wv : pseudoWave(at.path || 'x')
+
+  useEffect(() => {
+    if (!sk) return
+    let dead = false
+    mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
+    return () => { dead = true }
+  }, [sk, at.path])
+
+  useEffect(() => {
+    const a = audioRef.current
+    if (!a) return
+    const onTime = () => setPos(a.currentTime)
+    const onEnd = () => { setPlaying(false); setPos(0) }
+    const onMeta = () => { if (isFinite(a.duration) && a.duration > 0) setDur(a.duration) }
+    a.addEventListener('timeupdate', onTime)
+    a.addEventListener('ended', onEnd)
+    a.addEventListener('loadedmetadata', onMeta)
+    return () => {
+      a.removeEventListener('timeupdate', onTime)
+      a.removeEventListener('ended', onEnd)
+      a.removeEventListener('loadedmetadata', onMeta)
+    }
+  }, [url])
+
+  const toggle = () => {
+    const a = audioRef.current
+    if (!a || !url) return
+    if (playing) { a.pause(); setPlaying(false) }
+    else { a.play().then(() => setPlaying(true)).catch(() => {}) }
+  }
+  const seek = (e) => {
+    const a = audioRef.current
+    if (!a || !dur) return
+    const r = e.currentTarget.getBoundingClientRect()
+    const x = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
+    a.currentTime = x * dur
+    setPos(a.currentTime)
+  }
+  const pct = dur ? pos / dur : 0
+  const shown = playing || pos > 0 ? Math.floor(pos) : Math.round(dur)
+
+  return (
+    <div className="voice">
+      {url && <audio ref={audioRef} src={url} preload="metadata" />}
+      <button className="voice-play" onClick={toggle} disabled={!url}>{playing ? '❚❚' : '▶'}</button>
+      <div className="voice-bars" onClick={seek}>
+        {bars.map((v, i) => (
+          <span key={i} style={{ height: Math.max(3, Math.round(v * 22)) + 'px', opacity: i / bars.length <= pct ? 1 : 0.35 }} />
+        ))}
+      </div>
+      <span className="voice-time">{mmss(shown)}</span>
+    </div>
+  )
+}
+
+function MediaItem({ at, sk, onPhoto }) {
   const [url, setUrl] = useState('')
   const [err, setErr] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const need = at.kind === 'photo' || at.kind === 'voice' || (at.kind === 'video' && expanded) || (at.kind === 'file' && expanded)
+  const need = at.kind === 'photo' || (at.kind === 'video' && expanded) || (at.kind === 'file' && expanded)
 
   useEffect(() => {
     if (!need || !sk || url) return
@@ -70,20 +141,13 @@ function MediaItem({ at, sk }) {
   if (at.kind === 'photo') {
     return (
       <div className="media photo">
-        {url ? <img src={url} alt="" onClick={() => window.open(url, '_blank')} /> : <div className="media-load">{err ? 'Ошибка' : 'Загрузка…'}</div>}
+        {url ? <img src={url} alt="" onClick={() => onPhoto && onPhoto(url)} /> : <div className="media-load">{err ? 'Ошибка' : 'Загрузка…'}</div>}
         {err && <div className="media-err">не удалось загрузить</div>}
       </div>
     )
   }
 
-  if (at.kind === 'voice') {
-    return (
-      <div className="media voice">
-        {url ? <audio controls src={url} preload="metadata" /> : <div className="media-load">{err ? 'Ошибка' : 'Голосовое…'}</div>}
-        {at.dur ? <span className="muted small">{mmss(at.dur)}</span> : null}
-      </div>
-    )
-  }
+  if (at.kind === 'voice') return <Voice at={at} sk={sk} />
 
   if (at.kind === 'video') {
     return (
@@ -133,6 +197,7 @@ export default function App() {
   const [searchInput, setSearchInput] = useState('')
   const [searchResult, setSearchResult] = useState(null)
   const [searching, setSearching] = useState(false)
+  const [viewer, setViewer] = useState('')
 
   const dbRef = useRef(db)
   dbRef.current = db
@@ -430,14 +495,14 @@ export default function App() {
     }
   }
 
-  async function sendBlob(kind, blob, name, extra = {}) {
+  async function sendBlob(kind, blob, name, extra = {}, caption = '') {
     if (!active) return
     setBusy('Загрузка…')
     try {
       const up = await uploadEncrypted(blob, db.sk)
       const att = [{ kind, ...up, name, mime: blob.type || 'application/octet-stream', size: blob.size, ...extra }]
       setBusy('')
-      await send('', att)
+      await send(caption, att)
     } catch (e) {
       setBusy('')
       flash('Не удалось отправить: ' + (e.message || 'ошибка'))
@@ -448,19 +513,23 @@ export default function App() {
     const files = [...(e.target.files || [])]
     e.target.value = ''
     setAttachOpen(false)
+    const caption = draft.trim()
+    if (caption) setDraft('')
+    let first = true
     for (const f of files) {
       if (f.type.startsWith('image/')) {
         setBusy('Обработка фото…')
         const { blob, w, h } = await compressImage(f)
         setBusy('')
-        await sendBlob('photo', blob, f.name, { w, h })
+        await sendBlob('photo', blob, f.name, { w, h }, first ? caption : '')
       } else if (f.type.startsWith('video/')) {
         if (f.size > 40 * 1024 * 1024) { flash('Видео больше 40 МБ — не отправить'); continue }
-        await sendBlob('video', f, f.name, {})
+        await sendBlob('video', f, f.name, {}, first ? caption : '')
       } else {
         if (f.size > 50 * 1024 * 1024) { flash('Файл больше 50 МБ'); continue }
-        await sendBlob('file', f, f.name, {})
+        await sendBlob('file', f, f.name, {}, first ? caption : '')
       }
+      first = false
     }
   }
 
@@ -477,17 +546,40 @@ export default function App() {
   async function startRec() {
     setAttachOpen(false)
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, sampleRate: 48000, echoCancellation: false, noiseSuppression: true, autoGainControl: true }
+      })
       const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
         : MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : ''
-      const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+      const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 96000 } : { audioBitsPerSecond: 96000 })
       const chunks = []
       const started = Date.now()
       let cancelled = false
+
+      let wv = []
+      let ac = null
+      let wvTimer = null
+      try {
+        ac = new (window.AudioContext || window.webkitAudioContext)()
+        const src = ac.createMediaStreamSource(stream)
+        const analyser = ac.createAnalyser()
+        analyser.fftSize = 512
+        src.connect(analyser)
+        const buf = new Uint8Array(analyser.fftSize)
+        wvTimer = setInterval(() => {
+          analyser.getByteTimeDomainData(buf)
+          let sum = 0
+          for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v }
+          wv.push(Math.sqrt(sum / buf.length))
+        }, 90)
+      } catch {}
+
       mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
       mr.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop())
+        clearInterval(wvTimer)
+        try { ac && ac.close() } catch {}
         clearInterval(recRef.current?.timer)
         setRecording(false)
         setRecSec(0)
@@ -495,7 +587,9 @@ export default function App() {
         const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' })
         const dur = Math.round((Date.now() - started) / 1000)
         if (blob.size < 800) { flash('Слишком коротко'); return }
-        await sendBlob('voice', blob, `Голосовое ${mmss(dur)}`, { dur })
+        const mx = Math.max(0.02, ...wv)
+        const bars = wv.filter((_, i) => i % 2 === 0).slice(0, 40).map((v) => Math.max(0.08, Math.min(1, v / mx)))
+        await sendBlob('voice', blob, `Голосовое ${mmss(dur)}`, { dur, wv: bars })
       }
       mr.start(250)
       recRef.current = { mr, started, cancel: () => { cancelled = true } }
@@ -675,8 +769,8 @@ export default function App() {
                   {newDay && <div className="day">{dayLabel(m.at)}</div>}
                   <div className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''}`}>
                     {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
-                    <div className="bubble">
-                      {m.a?.length > 0 && <div className="attachments">{m.a.map((at, k) => <MediaItem key={k} at={at} sk={db.sk} />)}</div>}
+                    <div className={`bubble ${m.a?.length ? 'has-media' : ''}`}>
+                      {m.a?.length > 0 && <div className="attachments">{m.a.map((at, k) => <MediaItem key={k} at={at} sk={db.sk} onPhoto={setViewer} />)}</div>}
                       {m.x ? <span className="text">{m.x}</span> : null}
                       <span className="meta">{fmtTime(m.at)}{own ? (m.sent ? ' ✓' : ' ⏳') : ''}</span>
                     </div>
@@ -699,7 +793,11 @@ export default function App() {
             <form className="composer" onSubmit={(e) => { e.preventDefault(); send() }}>
               <button type="button" className="icon attach-btn" onClick={() => setAttachOpen((v) => !v)}>＋</button>
               <input className="field" placeholder="Сообщение" value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={4000} />
-              <button className="send" type="submit" disabled={!draft.trim()}>➤</button>
+              {draft.trim() ? (
+                <button className="send" type="submit">➤</button>
+              ) : (
+                <button className="send mic" type="button" onClick={startRec} title="Голосовое">🎤</button>
+              )}
             </form>
           )}
 
@@ -854,6 +952,13 @@ export default function App() {
 
             <button className="link" onClick={() => setModal(null)}>Закрыть</button>
           </div>
+        </div>
+      )}
+
+      {viewer && (
+        <div className="viewer" onClick={() => setViewer('')}>
+          <img src={viewer} alt="" />
+          <button className="viewer-close" onClick={() => setViewer('')}>✕</button>
         </div>
       )}
 
