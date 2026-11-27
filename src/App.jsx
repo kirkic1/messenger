@@ -341,6 +341,9 @@ export default function App() {
   const [recording, setRecording] = useState(false)
   const [recSec, setRecSec] = useState(0)
   const [unameInput, setUnameInput] = useState('')
+  const [phoneInput, setPhoneInput] = useState('')
+  const [passInput, setPassInput] = useState('')
+  const [phoneMode, setPhoneMode] = useState('login')
   const [searchInput, setSearchInput] = useState('')
   const [searchResult, setSearchResult] = useState(null)
   const [searching, setSearching] = useState(false)
@@ -1132,7 +1135,48 @@ export default function App() {
     else copy(link)
   }
 
-  async function createAccount() {
+  async async function deriveKeyFromPhone(phone, password) {
+    const enc = new TextEncoder()
+    const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits'])
+    const salt = enc.encode('messenger-phone:' + phone)
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations: 600000, hash: 'SHA-256' }, base, 256)
+    return bytesToHex(new Uint8Array(bits))
+  }
+
+  function normalizePhone(v) {
+    return String(v).replace(/\D/g, '')
+  }
+
+  async function phoneAuth(mode) {
+    const phone = normalizePhone(phoneInput)
+    const password = passInput
+    if (phone.length < 10) return flash('Введи номер телефона')
+    if (password.length < 8) return flash('Пароль — минимум 8 символов')
+    setBusy('Проверяем…')
+    try {
+      const sk = await deriveKeyFromPhone(phone, password)
+      if (mode === 'register') {
+        const name = nameInput.trim()
+        const uname = unameInput.trim().replace(/^@/, '').toLowerCase()
+        if (!name) { setBusy(''); return flash('Введи имя') }
+        if (!/^[a-z0-9_]{3,20}$/.test(uname)) { setBusy(''); return flash('Юзернейм: 3–20 символов, a-z, 0-9, _') }
+        const found = await findUser(uname)
+        if (found) { setBusy(''); return flash('Этот юзернейм уже занят') }
+        setDb((s) => ({ ...s, sk, name, username: uname, phone }))
+        publishDirectory(hexToBytes(sk), uname, name, db.avatar)
+        flash('Аккаунт создан')
+      } else {
+        setDb((s) => ({ ...s, sk, phone, name: s.name || '' }))
+        flash('Вход выполнен')
+      }
+      setBusy('')
+    } catch {
+      setBusy('')
+      flash('Не удалось войти')
+    }
+  }
+
+  function createAccount() {
     const name = nameInput.trim()
     const uname = unameInput.trim().replace(/^@/, '').toLowerCase()
     if (!name) return flash('Введи имя')
@@ -1853,12 +1897,33 @@ export default function App() {
             <p className="muted small">Юзернейм — чтобы тебя могли найти по @имени. Латиница, цифры, _</p>
             <button className="btn wide" onClick={createAccount}>Создать аккаунт</button>
             <button className="link" onClick={() => setAuthMode('login')}>У меня уже есть ключ</button>
+            <button className="link" onClick={() => setAuthMode('phone')}>Войти по номеру телефона</button>
           </>
-        ) : (
+        ) : authMode === 'login' ? (
           <>
             <textarea className="field mono" rows={3} placeholder="nsec1..." value={nsecInput} onChange={(e) => setNsecInput(e.target.value)} />
             <button className="btn wide" onClick={loginWithKey}>Войти по ключу</button>
             <button className="link" onClick={() => setAuthMode('create')}>Создать новый аккаунт</button>
+            <button className="link" onClick={() => setAuthMode('phone')}>Войти по номеру телефона</button>
+          </>
+        ) : (
+          <>
+            <input className="field" placeholder="Номер телефона" inputMode="tel" value={phoneInput} onChange={(e) => setPhoneInput(e.target.value)} />
+            <input className="field" type="password" placeholder="Пароль (минимум 8 символов)" value={passInput} onChange={(e) => setPassInput(e.target.value)} />
+            {phoneMode === 'register' && (
+              <>
+                <input className="field" placeholder="Твоё имя" value={nameInput} onChange={(e) => setNameInput(e.target.value)} maxLength={32} />
+                <input className="field" placeholder="@username" value={unameInput} onChange={(e) => setUnameInput(e.target.value)} maxLength={21} />
+              </>
+            )}
+            <button className="btn wide" onClick={() => phoneAuth(phoneMode)}>
+              {phoneMode === 'register' ? 'Создать аккаунт' : 'Войти'}
+            </button>
+            <button className="link" onClick={() => setPhoneMode(phoneMode === 'register' ? 'login' : 'register')}>
+              {phoneMode === 'register' ? 'У меня уже есть аккаунт' : 'Создать новый аккаунт'}
+            </button>
+            <button className="link" onClick={() => setAuthMode('create')}>Другие способы входа</button>
+            <p className="muted small">Пароль превращается в ключ шифрования на устройстве. Мы не храним пароль, поэтому восстановить его нельзя.</p>
           </>
         )}
         <div className="foot muted small">Никаких серверов и регистраций. Только ключ.</div>
