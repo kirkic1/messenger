@@ -35,6 +35,7 @@ const normalize = (d) => {
   return {
     sk: d.sk || null,
     name: d.name || '',
+    username: d.username || '',
     chats: (d.chats || []).map((c) => ({ type: 'group', ...c })),
     msgs: d.msgs || {},
     outbox: d.outbox || [],
@@ -111,7 +112,7 @@ function MediaItem({ at, token }) {
 }
 
 export default function App() {
-  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', chats: [], msgs: {}, outbox: [], unread: {} })
+  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', chats: [], msgs: {}, outbox: [], unread: {} })
   const [view, setView] = useState('list')
   const [activeId, setActiveId] = useState(null)
   const [modal, setModal] = useState(null)
@@ -129,6 +130,10 @@ export default function App() {
   const [busy, setBusy] = useState('')
   const [recording, setRecording] = useState(false)
   const [recSec, setRecSec] = useState(0)
+  const [unameInput, setUnameInput] = useState('')
+  const [searchInput, setSearchInput] = useState('')
+  const [searchResult, setSearchResult] = useState(null)
+  const [searching, setSearching] = useState(false)
 
   const dbRef = useRef(db)
   dbRef.current = db
@@ -270,6 +275,70 @@ export default function App() {
   function adoptToken(p) {
     if (p && p.s && !getDiskToken()) { setDiskToken(p.s); setTokenState(p.s) }
   }
+
+  function publishDirectory(skBytes, uname, name) {
+    try {
+      const ev = finalizeEvent({
+        kind: 1,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [['t', 'msuser:' + uname]],
+        content: JSON.stringify({ u: uname, n: name })
+      }, skBytes)
+      publish(ev).catch(() => {})
+    } catch {}
+  }
+
+  function findUser(q) {
+    return new Promise((resolve) => {
+      const u = String(q).replace(/^@/, '').trim().toLowerCase()
+      if (!/^[a-z0-9_]{3,20}$/.test(u)) return resolve(null)
+      const found = []
+      let closed = false
+      const sub = pool.subscribeMany(RELAYS, { kinds: [1], '#t': ['msuser:' + u], limit: 20 }, {
+        onevent: (e) => {
+          try {
+            const c = JSON.parse(e.content)
+            if ((c.u || '').toLowerCase() === u) found.push({ ...c, pub: e.pubkey, at: e.created_at })
+          } catch {}
+        }
+      })
+      setTimeout(() => {
+        if (closed) return
+        closed = true
+        sub.close()
+        found.sort((a, b) => b.at - a.at)
+        const best = found.find((x) => x.u)
+        resolve(best ? { pub: best.pub, name: best.n || u, username: u } : null)
+      }, 4500)
+    })
+  }
+
+  async function doSearch() {
+    const q = searchInput.trim()
+    if (!q) return
+    setSearching(true)
+    setSearchResult(null)
+    const r = await findUser(q)
+    setSearching(false)
+    setSearchResult(r || 'none')
+  }
+
+  async function saveProfile() {
+    const n = nameInput.trim() || db.name
+    const u = unameInput.trim().replace(/^@/, '').toLowerCase()
+    if (n && n !== db.name) setDb((s) => ({ ...s, name: n }))
+    if (!u) return flash('Имя сохранено')
+    if (!/^[a-z0-9_]{3,20}$/.test(u)) return flash('Юзернейм: 3-20 символов, a-z, 0-9, _')
+    if (u !== db.username) {
+      setBusy('Проверка юзернейма…')
+      const found = await findUser(u)
+      setBusy('')
+      if (found && found.pub !== pub) return flash('Юзернейм занят')
+    }
+    setDb((s) => ({ ...s, username: u }))
+    publishDirectory(hexToBytes(db.sk), u, n || db.name)
+    flash('Профиль сохранён')
+  }
   async function copy(text) {
     try { await navigator.clipboard.writeText(text); flash('Скопировано') } catch { flash('Не удалось скопировать') }
   }
@@ -280,11 +349,18 @@ export default function App() {
     else copy(link)
   }
 
-  function createAccount() {
+  async function createAccount() {
     const name = nameInput.trim()
+    const uname = unameInput.trim().replace(/^@/, '').toLowerCase()
     if (!name) return flash('Введи имя')
+    if (!/^[a-z0-9_]{3,20}$/.test(uname)) return flash('Юзернейм: 3–20 символов, a-z, 0–9, _')
+    setBusy('Проверка юзернейма…')
+    const found = await findUser(uname)
+    setBusy('')
+    if (found) return flash('Этот юзернейм уже занят')
     const sk = generateSecretKey()
-    setDb((s) => ({ ...s, sk: bytesToHex(sk), name }))
+    setDb((s) => ({ ...s, sk: bytesToHex(sk), name, username: uname }))
+    publishDirectory(sk, uname, name)
     flash('Аккаунт создан')
   }
 
@@ -345,7 +421,7 @@ export default function App() {
     if ((!text && !attachments?.length) || !active || !db.sk) return
     setDraft('')
     const sk = hexToBytes(db.sk)
-    const payload = { n: db.name || 'Без имени', x: text, ts: Date.now(), i: randomId(6), ...(diskToken ? { s: diskToken } : {}), ...(attachments?.length ? { a: attachments } : {}) }
+    const payload = { n: db.name || 'Без имени', u: db.username || '', x: text, ts: Date.now(), i: randomId(6), ...(diskToken ? { s: diskToken } : {}), ...(attachments?.length ? { a: attachments } : {}) }
     let ev
     if (isDm(active)) {
       const content = await nip04Encrypt(db.sk, active.peer, JSON.stringify(payload))
@@ -510,6 +586,8 @@ export default function App() {
         {authMode === 'create' ? (
           <>
             <input className="field" placeholder="Твоё имя" value={nameInput} onChange={(e) => setNameInput(e.target.value)} maxLength={32} />
+            <input className="field" placeholder="@username" value={unameInput} onChange={(e) => setUnameInput(e.target.value)} maxLength={21} />
+            <p className="muted small">Юзернейм — чтобы тебя могли найти по @имени. Латиница, цифры, _</p>
             <button className="btn wide" onClick={createAccount}>Создать аккаунт</button>
             <button className="link" onClick={() => setAuthMode('login')}>У меня уже есть ключ</button>
           </>
@@ -532,19 +610,24 @@ export default function App() {
           <header className="top">
             <div className="brand"><span className="dot" data-on={online ? '1' : ''} /> Мессенджер</div>
             <div className="top-actions">
-              <button className="avatar-btn" onClick={() => { setNameInput(db.name); setShowKey(false); setModal('profile') }}>{initials(db.name)}</button>
+              <button className="avatar-btn" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>{initials(db.name)}</button>
             </div>
           </header>
 
           <main className="list">
+            {!db.username && (
+              <div className="banner" onClick={() => { setNameInput(db.name); setUnameInput(''); setShowKey(false); setModal('profile') }}>
+                Придумай @username — чтобы друзья могли найти тебя и написать.
+              </div>
+            )}
             {db.chats.length === 0 && (
               <div className="empty">
                 <div className="empty-icon">💬</div>
                 <h2>Пока нет чатов</h2>
-                <p className="muted">Создай группу и пришли ссылку своим — или начни личную переписку.</p>
+                <p className="muted">Найди человека по @username или создай группу.</p>
                 <div className="row-buttons">
-                  <button className="btn" onClick={() => setModal('create')}>Создать чат</button>
-                  <button className="btn ghost" onClick={() => setModal('join')}>Присоединиться</button>
+                  <button className="btn" onClick={() => setModal('find')}>Написать</button>
+                  <button className="btn ghost" onClick={() => setModal('create')}>Создать группу</button>
                 </div>
               </div>
             )}
@@ -574,8 +657,7 @@ export default function App() {
           </main>
 
           <div className="fab-row">
-            <button className="fab" onClick={() => setModal('create')} title="Новый чат">+</button>
-            <button className="fab ghost" onClick={() => setModal('join')} title="Присоединиться">↧</button>
+            <button className="fab" onClick={() => setModal('new')} title="Новое">+</button>
           </div>
         </>
       )}
@@ -659,6 +741,38 @@ export default function App() {
       {modal && (
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setModal(null) }}>
           <div className="sheet">
+            {modal === 'new' && (
+              <>
+                <h3>Новое</h3>
+                <button className="btn wide" onClick={() => { setSearchInput(''); setSearchResult(null); setModal('find') }}>Написать по @username</button>
+                <button className="btn ghost wide" onClick={() => { setChatName(''); setModal('create') }}>Создать группу</button>
+                <button className="btn ghost wide" onClick={() => setModal('join')}>Присоединиться по ссылке</button>
+              </>
+            )}
+
+            {modal === 'find' && (
+              <>
+                <h3>Найти человека</h3>
+                <div className="copy-row">
+                  <input className="field" placeholder="@username" value={searchInput} onChange={(e) => setSearchInput(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') doSearch() }} autoFocus />
+                  <button className="btn small" onClick={doSearch}>Найти</button>
+                </div>
+                {searching && <p className="muted small">Ищу по реле…</p>}
+                {searchResult === 'none' && <p className="muted small">Никого не нашёл. Проверь написание — или попроси ссылку-приглашение в группу.</p>}
+                {searchResult && searchResult !== 'none' && (
+                  <div className="member-row">
+                    <div className="ava small">{initials(searchResult.name)}</div>
+                    <div className="member-name">
+                      {searchResult.name}
+                      <div className="muted small">@{searchResult.username}</div>
+                    </div>
+                    <button className="btn tiny" onClick={() => startDm(searchResult.pub, searchResult.name)}>Написать</button>
+                  </div>
+                )}
+                <p className="muted small">Поиск идёт несколько секунд: запрос уходит на несколько серверов.</p>
+              </>
+            )}
+
             {modal === 'create' && (
               <>
                 <h3>Новый чат</h3>
@@ -730,14 +844,15 @@ export default function App() {
                   <div className="ava big">{initials(db.name)}</div>
                   <div>
                     <div className="profile-name">{db.name || 'Без имени'}</div>
-                    <div className="muted small mono">{short(pub)}</div>
+                    <div className="muted small">{db.username ? '@' + db.username : 'без юзернейма'}</div>
                   </div>
                 </div>
                 <label className="label">Имя</label>
-                <div className="copy-row">
-                  <input className="field" placeholder={db.name} value={nameInput} onChange={(e) => setNameInput(e.target.value)} maxLength={32} />
-                  <button className="btn small" onClick={saveName}>Сохранить</button>
-                </div>
+                <input className="field" placeholder={db.name} value={nameInput} onChange={(e) => setNameInput(e.target.value)} maxLength={32} />
+                <label className="label">@username</label>
+                <input className="field" placeholder="username" value={unameInput} onChange={(e) => setUnameInput(e.target.value)} maxLength={21} />
+                <p className="muted small">По юзернейму тебя найдут и смогут написать. Латиница, цифры, _</p>
+                <button className="btn wide" onClick={saveProfile}>Сохранить профиль</button>
 
                 <label className="label">Ключ хранилища (Яндекс.Диск) — для фото, видео и файлов</label>
                 <div className="copy-row">
