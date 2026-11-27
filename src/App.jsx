@@ -351,6 +351,7 @@ export default function App() {
   const groupAvRef = useRef(null)
   const remoteStreamRef = useRef(null)
   const callRef = useRef(null)
+  const iceQueueRef = useRef([])
   const avatarRef = useRef(null)
   const stickerRef = useRef(null)
   const inputRef = useRef(null)
@@ -549,6 +550,12 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    if (!incoming) return
+    const t = setTimeout(() => { if (incoming) { sendSignal(incoming.peer, { t: 'decline' }); cleanupCall() } }, 45000)
+    return () => clearTimeout(t)
+  }, [incoming?.peer])
+
+  useEffect(() => {
     if (!call || call.state !== 'active') return
     const iv = setInterval(() => setCallSec(Math.floor((Date.now() - (call.startedAt || Date.now())) / 1000)), 1000)
     return () => clearInterval(iv)
@@ -682,6 +689,7 @@ export default function App() {
     }
     remoteStreamRef.current = null
     setRemoteStream(null)
+    iceQueueRef.current = []
     clearInterval(callTimerRef.current)
     setCall(null)
     setIncoming(null)
@@ -723,6 +731,7 @@ export default function App() {
       }
       if (sig.t === 'ice') {
         if (pcRef.current) await pcRef.current.addIceCandidate(sig.c).catch(() => {})
+        else iceQueueRef.current.push(sig.c)
         return
       }
       if (sig.t === 'decline') { flash('Звонок отклонён'); cleanupCall(); return }
@@ -741,6 +750,9 @@ export default function App() {
       pcRef.current = pc
       stream.getTracks().forEach((t) => pc.addTrack(t, stream))
       await pc.setRemoteDescription({ type: 'offer', sdp: inc.sdp })
+      const queued = iceQueueRef.current
+      iceQueueRef.current = []
+      for (const c of queued) await pc.addIceCandidate(c).catch(() => {})
       const answer = await pc.createAnswer()
       await pc.setLocalDescription(answer)
       await sendSignal(inc.peer, { t: 'answer', sdp: answer.sdp })
@@ -963,6 +975,10 @@ export default function App() {
     setActiveId(id)
     setView('chat')
     setDraft((dbRef.current.drafts || {})[id] || '')
+    setPending([])
+    setReplyTo(null)
+    setEditing(null)
+    setAtBottom(true)
     setDb((s) => ({ ...s, unread: { ...(s.unread || {}), [id]: 0 } }))
   }
 
@@ -1003,7 +1019,7 @@ export default function App() {
     const text = (textArg ?? draft).trim()
     if ((!text && !attachments?.length) || !active || !db.sk) return
     setDraft('')
-    const reply = replyTo ? { id: replyTo.id, n: replyTo.n || '', x: (replyTo.x || '').slice(0, 120), k: replyTo.a?.[0]?.kind || '' } : null
+    const reply = replyTo ? { id: replyTo.id, n: replyTo.n || '', x: (replyTo.x || (replyTo.st ? 'стикер' : replyTo.a?.length ? 'вложение' : '')).slice(0, 120), k: replyTo.a?.[0]?.kind || '' } : null
     setReplyTo(null)
     clearDraft(active.id)
     await sendRaw({
@@ -1435,7 +1451,7 @@ export default function App() {
           </div>
           <div className="chat-preview">
             {draftText ? <span className="draft">Черновик: {draftText}</span>
-              : last ? `${!isDm(c) && last.n ? last.n + ': ' : ''}${last.x || (last.a?.length ? '📎 Вложение' : last.st || '')}`
+              : last ? `${last.pub === pub ? 'Вы: ' : (!isDm(c) && last.n ? last.n + ': ' : '')}${last.x || (last.a?.length ? '📎 Вложение' : last.st || '')}`
                 : 'Нет сообщений'}
           </div>
         </div>
@@ -1552,16 +1568,14 @@ export default function App() {
       {view === 'chat' && active && (
         <>
           <header className="top">
-            <button className="icon" onClick={() => { setView('list'); setActiveId(null); setDraft('') }}>←</button>
+            <button className="icon" onClick={() => { setView('list'); setActiveId(null); setDraft(''); setPending([]); setReplyTo(null); setEditing(null) }}>←</button>
             <div className="chat-title" onClick={() => { if (isDm(active)) openUser(active.peer, active.name); else { setChatName(active.name); setModal(active.type === 'saved' ? 'chatsaved' : 'chat') } }}>
               <div className="chat-title-name">{active.name}</div>
               <div className="muted small">
                 {typers.length ? `${typers[0][1].n} печатает…` : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (online ? 'личный чат · на связи' : 'личный чат · подключение…') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
               </div>
             </div>
-            <button className="icon" onClick={() => { setSearchQuery(''); setModal('search') }}>🔍</button>
             {isDm(active) && <button className="icon" onClick={() => startCall(false)} title="Позвонить">📞</button>}
-            {isDm(active) && <button className="icon" onClick={() => startCall(true)} title="Видеозвонок">📹</button>}
             <button className="icon" onClick={() => { setChatName(active.name); setModal(isDm(active) ? 'chatdm' : active.type === 'saved' ? 'chatsaved' : 'chat') }}>⋯</button>
           </header>
 
@@ -1796,7 +1810,7 @@ export default function App() {
                 <h3>Медиа и файлы</h3>
                 <div className="gallery">
                   {chatMsgs.filter((m) => !isControl(m) && m.a?.length).flatMap((m) => m.a)
-                    .filter((at) => ['photo', 'video', 'sticker', 'file'].includes(at.kind))
+                    .filter((at) => ['photo', 'video', 'sticker', 'file', 'videonote'].includes(at.kind))
                     .map((at, i) => <MediaItem key={i} at={at} sk={db.sk} onPhoto={setViewer} />)}
                 </div>
                 {!chatMsgs.some((m) => m.a?.length) && <p className="muted small">Пока нет вложений.</p>}
@@ -1903,6 +1917,7 @@ export default function App() {
                   <button className="btn small ghost" onClick={renameChat}>ОК</button>
                 </div>
                 <button className="btn ghost wide" onClick={() => setModal('gallery')}>Медиа и файлы</button>
+                <button className="btn ghost wide" onClick={() => { setSearchQuery(''); setModal('search') }}>Поиск по чату</button>
                 <button className="btn danger wide" onClick={leaveChat}>Покинуть чат</button>
               </>
             )}
@@ -1911,6 +1926,10 @@ export default function App() {
               <>
                 <h3>{active.name}</h3>
                 <div className="member-count">личный чат · {short(active.peer)}</div>
+                <button className="btn ghost wide" onClick={() => openUser(active.peer, active.name)}>Профиль</button>
+                <button className="btn ghost wide" onClick={() => { setModal(null); startCall(true, active.peer, active.name) }}>Видеозвонок</button>
+                <button className="btn ghost wide" onClick={() => { setSearchQuery(''); setModal('search') }}>Поиск по чату</button>
+                <button className="btn ghost wide" onClick={() => setModal('gallery')}>Медиа и файлы</button>
                 <label className="label">Имя собеседника</label>
                 <div className="copy-row">
                   <input className="field" value={chatName} onChange={(e) => setChatName(e.target.value)} maxLength={48} />
@@ -1971,32 +1990,46 @@ export default function App() {
       )}
 
       {incoming && (
-        <div className="call-overlay">
-          <div className="call-card">
-            <Avatar av={db.avatars[incoming.peer]} name={incoming.name} size={84} sk={db.sk} />
-            <h3>{incoming.name}</h3>
-            <p className="muted">входящий звонок</p>
-            <div className="call-actions">
-              <button className="call-btn decline" onClick={declineCall}>✕</button>
-              <button className="call-btn accept" onClick={acceptCall}>📞</button>
+        <div className="call-screen">
+          <div className="call-top">
+            <div className="call-name">{incoming.name}</div>
+            <div className="call-sub">{incoming.video ? 'входящий видеозвонок…' : 'входящий звонок…'}</div>
+          </div>
+          {!incoming.video && (
+            <div className="call-center">
+              <Avatar av={db.avatars[incoming.peer]} name={incoming.name} size={110} sk={db.sk} />
             </div>
+          )}
+          <div className="call-bottom">
+            <button className="call-btn decline" onClick={declineCall}>✕</button>
+            <button className="call-btn accept" onClick={acceptCall}>{incoming.video ? '📹' : '📞'}</button>
           </div>
         </div>
       )}
 
       {call && (
-        <div className="call-overlay">
+        <div className={`call-screen ${call.video ? 'video' : ''}`}>
           {call.video && remoteStream && (
-            <video className="call-video" ref={(el) => { if (el) el.srcObject = remoteStream }} autoPlay playsInline />
+            <video className="call-remote" ref={(el) => { if (el) el.srcObject = remoteStream }} autoPlay playsInline />
           )}
-          <div className="call-card">
-            {!(call.video && remoteStream) && <Avatar av={db.avatars[call.peer]} name={call.name} size={84} sk={db.sk} />}
-            <h3>{call.name}</h3>
-            <p className="muted">{call.state === 'outgoing' ? 'вызов…' : mmss(callSec)}</p>
-            <div className="call-actions">
-              <button className="call-btn ghost" onClick={toggleMute}>{call.muted ? '🔇' : '🎙'}</button>
-              <button className="call-btn decline" onClick={endCall}>✕</button>
+          {!call.video && remoteStream && (
+            <video className="call-audio" ref={(el) => { if (el) el.srcObject = remoteStream }} autoPlay playsInline />
+          )}
+          {call.video && (
+            <video className="call-local" ref={(el) => { if (el && localStreamRef.current) el.srcObject = localStreamRef.current }} autoPlay muted playsInline />
+          )}
+          <div className="call-top">
+            <div className="call-name">{call.name}</div>
+            <div className="call-sub">{call.state === 'outgoing' ? 'вызов…' : mmss(callSec)}</div>
+          </div>
+          {!call.video && (
+            <div className="call-center">
+              <Avatar av={db.avatars[call.peer]} name={call.name} size={110} sk={db.sk} />
             </div>
+          )}
+          <div className="call-bottom">
+            <button className="call-btn ghost" onClick={toggleMute}>{call.muted ? '🔇' : '🎙'}</button>
+            <button className="call-btn decline" onClick={endCall}>✕</button>
           </div>
         </div>
       )}
