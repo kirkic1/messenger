@@ -4,6 +4,7 @@ import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/ni
 import { pool, publish, RELAYS } from './nostr'
 import { genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
+import { compressImage, getDiskToken, humanSize, mediaUrl, setDiskToken, uploadEncrypted } from './media'
 
 const hexToBytes = (h) => Uint8Array.from(h.match(/.{2}/g).map((b) => parseInt(b, 16)))
 const bytesToHex = (b) => Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join('')
@@ -11,6 +12,8 @@ const initials = (n) => (n || '?').trim().slice(0, 1).toUpperCase()
 const fmtTime = (ts) => new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
 const dmId = (p) => 'dm:' + p
 const isDm = (c) => c.type === 'dm'
+const short = (p) => (p ? p.slice(0, 6) + '…' + p.slice(-4) : '')
+const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
 
 const dayLabel = (ts) => {
   const d = new Date(ts)
@@ -22,11 +25,9 @@ const dayLabel = (ts) => {
   return d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })
 }
 
-const short = (p) => (p ? p.slice(0, 6) + '…' + p.slice(-4) : '')
-
 const parseInvite = (s) => {
-  const m = String(s).match(/j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)/) || String(s).match(/^([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)$/)
-  return m ? { id: m[1], key: m[2] } : null
+  const m = String(s).match(/j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)(?:&s=([A-Za-z0-9_-]+))?/) || String(s).match(/^([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)$/)
+  return m ? { id: m[1], key: m[2], storage: m[3] || '' } : null
 }
 
 const normalize = (d) => {
@@ -39,6 +40,74 @@ const normalize = (d) => {
     outbox: d.outbox || [],
     unread: d.unread || {}
   }
+}
+
+function MediaItem({ at, token }) {
+  const [url, setUrl] = useState('')
+  const [err, setErr] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const need = at.kind === 'photo' || at.kind === 'voice' || (at.kind === 'video' && expanded) || (at.kind === 'file' && expanded)
+
+  useEffect(() => {
+    if (!need || !token || url) return
+    let dead = false
+    mediaUrl(at, token).then((u) => { if (!dead) setUrl(u) }).catch(() => { if (!dead) setErr(true) })
+    return () => { dead = true }
+  }, [need, token, at.path, url])
+
+  useEffect(() => {
+    if (at.kind === 'file' && expanded && url) {
+      const a = document.createElement('a')
+      a.href = url
+      a.download = at.name || 'file'
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+    }
+  }, [at.kind, expanded, url, at.name])
+
+  if (at.kind === 'photo') {
+    return (
+      <div className="media photo">
+        {url ? <img src={url} alt="" onClick={() => window.open(url, '_blank')} /> : <div className="media-load">{err ? 'Ошибка' : 'Загрузка…'}</div>}
+        {err && <div className="media-err">не удалось загрузить</div>}
+      </div>
+    )
+  }
+
+  if (at.kind === 'voice') {
+    return (
+      <div className="media voice">
+        {url ? <audio controls src={url} preload="metadata" /> : <div className="media-load">{err ? 'Ошибка' : 'Голосовое…'}</div>}
+        {at.dur ? <span className="muted small">{mmss(at.dur)}</span> : null}
+      </div>
+    )
+  }
+
+  if (at.kind === 'video') {
+    return (
+      <div className="media video">
+        {url ? (
+          <video src={url} controls playsInline preload="metadata" />
+        ) : (
+          <button className="file-btn" onClick={() => setExpanded(true)}>
+            <span className="file-ico">▶</span>
+            <span>Видео{at.size ? ' · ' + humanSize(at.size) : ''}</span>
+          </button>
+        )}
+        {err && <div className="media-err">не удалось загрузить</div>}
+      </div>
+    )
+  }
+
+  return (
+    <button className="file-btn" onClick={() => setExpanded(true)}>
+      <span className="file-ico">📄</span>
+      <span className="file-name">{at.name || 'Файл'}</span>
+      <span className="muted small">{humanSize(at.size)}</span>
+      {expanded && !url && !err && <span className="muted small">…</span>}
+    </button>
+  )
 }
 
 export default function App() {
@@ -55,7 +124,11 @@ export default function App() {
   const [joinInput, setJoinInput] = useState('')
   const [chatName, setChatName] = useState('')
   const [showKey, setShowKey] = useState(false)
-  const [newDm, setNewDm] = useState('')
+  const [diskToken, setTokenState] = useState(() => getDiskToken())
+  const [attachOpen, setAttachOpen] = useState(false)
+  const [busy, setBusy] = useState('')
+  const [recording, setRecording] = useState(false)
+  const [recSec, setRecSec] = useState(0)
 
   const dbRef = useRef(db)
   dbRef.current = db
@@ -63,6 +136,9 @@ export default function App() {
   activeRef.current = activeId
   const keyCache = useRef(new Map())
   const endRef = useRef(null)
+  const photoRef = useRef(null)
+  const fileRef = useRef(null)
+  const recRef = useRef(null)
 
   const pub = db.sk ? getPublicKey(hexToBytes(db.sk)) : null
   const active = db.chats.find((c) => c.id === activeId) || null
@@ -72,10 +148,11 @@ export default function App() {
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 2500); return () => clearTimeout(t) }, [toast])
   useEffect(() => { endRef.current?.scrollIntoView({ block: 'end' }) }, [activeId, Object.keys(db.msgs).length])
 
-  // auto-join by invite link on open
+  // invite link on open
   useEffect(() => {
-    const m = location.hash.match(/^#j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)$/)
+    const m = location.hash.match(/^#j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)(?:&s=([A-Za-z0-9_-]+))?$/)
     if (!m) return
+    if (m[3]) { setDiskToken(m[3]); setTokenState(m[3]) }
     const chat = { id: m[1], key: m[2], name: 'Чат', type: 'group', ts: Date.now() }
     setDb((s) => (s.chats.some((c) => c.id === chat.id) ? s : { ...s, chats: [chat, ...s.chats] }))
     setActiveId(chat.id)
@@ -91,22 +168,12 @@ export default function App() {
     const groups = dbRef.current.chats.filter((c) => !isDm(c))
     const closers = []
 
-    const push = (arr) => {
-      const seen = new Set()
-      const chatId = arr.id
-      for (const m of Object.values(dbRef.current.msgs)) {
-        if (m.chatId === chatId) seen.add(m.id)
-      }
-      return seen
-    }
-
     const store = (chatId, ev, payload) => {
       setDb((s) => {
         if (s.msgs[ev.id]) return s
         const unread = { ...(s.unread || {}) }
         if (ev.pubkey !== pub && activeRef.current !== chatId) unread[chatId] = (unread[chatId] || 0) + 1
-        const chats = s.chats.some((c) => c.id === chatId) ? s.chats : s.chats
-        return { ...s, chats, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
+        return { ...s, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
       })
     }
 
@@ -122,13 +189,12 @@ export default function App() {
             if (!key) { key = await importKey(chat.key); keyCache.current.set(chat.id, key) }
             const p = await open(key, ev.content)
             if (!p || (p.g && p.g !== chat.id)) return
-            store(chat.id, ev, { n: p.n, x: p.x })
+            store(chat.id, ev, { n: p.n, x: p.x, a: p.a })
           } catch {}
         }
       }))
     }
 
-    // all incoming DMs (auto-creates the chat)
     closers.push(pool.subscribeMany(RELAYS, { kinds: [4], '#p': [pub], limit: 300 }, {
       onevent: async (ev) => {
         if (dead || dbRef.current.msgs[ev.id] || ev.pubkey === pub) return
@@ -143,13 +209,12 @@ export default function App() {
             }
             const unread = { ...(s.unread || {}) }
             if (activeRef.current !== chatId) unread[chatId] = (unread[chatId] || 0) + 1
-            return { ...s, chats, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x } } }
+            return { ...s, chats, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a } } }
           })
         } catch {}
       }
     }))
 
-    // own outgoing DMs (history / other devices)
     closers.push(pool.subscribeMany(RELAYS, { kinds: [4], authors: [pub], limit: 300 }, {
       onevent: async (ev) => {
         if (dead || dbRef.current.msgs[ev.id]) return
@@ -163,7 +228,7 @@ export default function App() {
             const chats = s.chats.some((c) => c.id === chatId)
               ? s.chats
               : [{ id: chatId, type: 'dm', peer, name: p.n || short(peer), ts: Date.now() }, ...s.chats]
-            return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x } } }
+            return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a } } }
           })
         } catch {}
       }
@@ -192,7 +257,6 @@ export default function App() {
   }, [])
 
   function flash(msg) { setToast(msg) }
-
   async function copy(text) {
     try { await navigator.clipboard.writeText(text); flash('Скопировано') } catch { flash('Не удалось скопировать') }
   }
@@ -233,6 +297,7 @@ export default function App() {
   function joinByLink() {
     const p = parseInvite(joinInput.trim())
     if (!p) return flash('Ссылка не распознана')
+    if (p.storage) { setDiskToken(p.storage); setTokenState(p.storage) }
     const chat = { id: p.id, key: p.key, name: 'Чат', type: 'group', ts: Date.now() }
     setDb((s) => (s.chats.some((c) => c.id === chat.id) ? s : { ...s, chats: [chat, ...s.chats] }))
     setActiveId(chat.id)
@@ -259,17 +324,16 @@ export default function App() {
   }
 
   function inviteLink(chat) {
-    return `${location.origin}${location.pathname}#j=${chat.id}.${chat.key}`
+    return `${location.origin}${location.pathname}#j=${chat.id}.${chat.key}${diskToken ? '&s=' + diskToken : ''}`
   }
 
-  async function send() {
-    const text = draft.trim()
-    if (!text || !active || !db.sk) return
+  async function send(textArg, attachments) {
+    const text = (textArg ?? draft).trim()
+    if ((!text && !attachments?.length) || !active || !db.sk) return
     setDraft('')
     const sk = hexToBytes(db.sk)
+    const payload = { n: db.name || 'Без имени', x: text, ts: Date.now(), i: randomId(6), ...(attachments?.length ? { a: attachments } : {}) }
     let ev
-    const payload = { n: db.name || 'Без имени', x: text, ts: Date.now(), i: randomId(6) }
-
     if (isDm(active)) {
       const content = await nip04Encrypt(db.sk, active.peer, JSON.stringify(payload))
       ev = finalizeEvent({ kind: 4, created_at: Math.floor(Date.now() / 1000), tags: [['p', active.peer]], content }, sk)
@@ -278,7 +342,6 @@ export default function App() {
       const content = await seal(key, { ...payload, g: active.id })
       ev = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags: [['t', active.id]], content }, sk)
     }
-
     setDb((s) => ({ ...s, msgs: { ...s.msgs, [ev.id]: { ...payload, id: ev.id, pub, chatId: active.id, at: Date.now(), sent: false } } }))
     try {
       const ok = await publish(ev)
@@ -287,6 +350,92 @@ export default function App() {
     } catch {
       setDb((s) => ({ ...s, outbox: [...(s.outbox || []), ev] }))
     }
+  }
+
+  async function sendBlob(kind, blob, name, extra = {}) {
+    if (!active) return
+    if (!diskToken) { flash('Добавь ключ хранилища в профиле'); setModal('profile'); return }
+    setBusy('Загрузка…')
+    try {
+      const up = await uploadEncrypted(blob, diskToken)
+      const att = [{ kind, ...up, name, mime: blob.type || 'application/octet-stream', size: blob.size, ...extra }]
+      setBusy('')
+      await send('', att)
+    } catch (e) {
+      setBusy('')
+      flash('Не удалось отправить: ' + (e.message || 'ошибка'))
+    }
+  }
+
+  async function onPickPhotos(e) {
+    const files = [...(e.target.files || [])]
+    e.target.value = ''
+    setAttachOpen(false)
+    for (const f of files) {
+      if (f.type.startsWith('image/')) {
+        setBusy('Обработка фото…')
+        const { blob, w, h } = await compressImage(f)
+        setBusy('')
+        await sendBlob('photo', blob, f.name, { w, h })
+      } else if (f.type.startsWith('video/')) {
+        if (f.size > 40 * 1024 * 1024) { flash('Видео больше 40 МБ — не отправить'); continue }
+        await sendBlob('video', f, f.name, {})
+      } else {
+        if (f.size > 50 * 1024 * 1024) { flash('Файл больше 50 МБ'); continue }
+        await sendBlob('file', f, f.name, {})
+      }
+    }
+  }
+
+  async function onPickFiles(e) {
+    const files = [...(e.target.files || [])]
+    e.target.value = ''
+    setAttachOpen(false)
+    for (const f of files) {
+      if (f.size > 50 * 1024 * 1024) { flash('Файл больше 50 МБ'); continue }
+      await sendBlob('file', f, f.name, {})
+    }
+  }
+
+  async function startRec() {
+    setAttachOpen(false)
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+      const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : ''
+      const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+      const chunks = []
+      const started = Date.now()
+      let cancelled = false
+      mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
+      mr.onstop = async () => {
+        stream.getTracks().forEach((t) => t.stop())
+        clearInterval(recRef.current?.timer)
+        setRecording(false)
+        setRecSec(0)
+        if (cancelled) return
+        const blob = new Blob(chunks, { type: mr.mimeType || 'audio/webm' })
+        const dur = Math.round((Date.now() - started) / 1000)
+        if (blob.size < 800) { flash('Слишком коротко'); return }
+        await sendBlob('voice', blob, `Голосовое ${mmss(dur)}`, { dur })
+      }
+      mr.start(250)
+      recRef.current = { mr, started, cancel: () => { cancelled = true } }
+      setRecording(true)
+      setRecSec(0)
+      recRef.current.timer = setInterval(() => setRecSec(Math.floor((Date.now() - started) / 1000)), 400)
+    } catch {
+      flash('Нет доступа к микрофону')
+    }
+  }
+
+  function stopRec() {
+    recRef.current?.mr?.stop()
+  }
+  function cancelRec() {
+    if (recRef.current) recRef.current.cancel()
+    recRef.current?.mr?.stop()
   }
 
   function renameChat() {
@@ -310,11 +459,14 @@ export default function App() {
   function saveName() {
     const n = nameInput.trim()
     if (!n) return flash('Введи имя')
-    const old = db.name
     setDb((s) => ({ ...s, name: n }))
     setNameInput('')
     flash('Имя сохранено')
-    // update DM chat titles where the name came from me? not needed
+  }
+
+  function saveToken() {
+    setDiskToken(diskToken)
+    flash(diskToken ? 'Ключ хранилища сохранён' : 'Ключ удалён')
   }
 
   function logout() {
@@ -334,12 +486,7 @@ export default function App() {
     const list = Object.values(db.msgs).filter((m) => m.chatId === chat.id)
     return list.sort((a, b) => (a.at || 0) - (b.at || 0))[list.length - 1]
   }
-  const sortedChats = [...db.chats].sort((a, b) => {
-    const la = lastOf(a)?.at || a.ts || 0
-    const lb = lastOf(b)?.at || b.ts || 0
-    return lb - la
-  })
-  const unreadTotal = Object.values(db.unread || {}).reduce((a, b) => a + b, 0)
+  const sortedChats = [...db.chats].sort((a, b) => (lastOf(a)?.at || a.ts || 0) - (lastOf(b)?.at || b.ts || 0)).reverse()
 
   if (!pub) {
     return (
@@ -397,10 +544,10 @@ export default function App() {
                   const u = (db.unread || {})[c.id] || 0
                   return (
                     <button key={c.id} className={`chat-row ${u ? 'has-unread' : ''}`} onClick={() => openChat(c.id)}>
-                      <div className={`ava ${isDm(c) ? 'dm' : ''}`}>{initials(isDm(c) ? c.name : c.name)}</div>
+                      <div className={`ava ${isDm(c) ? 'dm' : ''}`}>{initials(c.name)}</div>
                       <div className="chat-meta">
                         <div className="chat-name">{c.name}{isDm(c) && <span className="tag">личный</span>}</div>
-                        <div className="chat-preview">{last ? `${!isDm(c) && last.n ? last.n + ': ' : ''}${last.x || ''}` : 'Нет сообщений'}</div>
+                        <div className="chat-preview">{last ? `${!isDm(c) && last.n ? last.n + ': ' : ''}${last.x || (last.a?.length ? '📎 Вложение' : '')}` : 'Нет сообщений'}</div>
                       </div>
                       <div className="chat-side">
                         <div className="chat-time">{last ? fmtTime(last.at) : ''}</div>
@@ -451,7 +598,8 @@ export default function App() {
                   <div className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''}`}>
                     {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
                     <div className="bubble">
-                      <span className="text">{m.x}</span>
+                      {m.a?.length > 0 && <div className="attachments">{m.a.map((at, k) => <MediaItem key={k} at={at} token={diskToken} />)}</div>}
+                      {m.x ? <span className="text">{m.x}</span> : null}
                       <span className="meta">{fmtTime(m.at)}{own ? (m.sent ? ' ✓' : ' ⏳') : ''}</span>
                     </div>
                   </div>
@@ -461,10 +609,32 @@ export default function App() {
             <div ref={endRef} />
           </main>
 
-          <form className="composer" onSubmit={(e) => { e.preventDefault(); send() }}>
-            <input className="field" placeholder="Сообщение" value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={4000} />
-            <button className="send" type="submit" disabled={!draft.trim()}>➤</button>
-          </form>
+          {recording ? (
+            <div className="rec-bar">
+              <span className="rec-dot" />
+              <span className="rec-time">{mmss(recSec)}</span>
+              <span className="muted small">запись…</span>
+              <button className="btn small danger" onClick={stopRec}>Отправить</button>
+              <button className="btn small ghost" onClick={cancelRec}>Отмена</button>
+            </div>
+          ) : (
+            <form className="composer" onSubmit={(e) => { e.preventDefault(); send() }}>
+              <button type="button" className="icon attach-btn" onClick={() => setAttachOpen((v) => !v)}>＋</button>
+              <input className="field" placeholder="Сообщение" value={draft} onChange={(e) => setDraft(e.target.value)} maxLength={4000} />
+              <button className="send" type="submit" disabled={!draft.trim()}>➤</button>
+            </form>
+          )}
+
+          {attachOpen && (
+            <div className="attach-panel">
+              <button onClick={() => photoRef.current?.click()}>🖼 Фото и видео</button>
+              <button onClick={() => fileRef.current?.click()}>📎 Файл</button>
+              <button onClick={startRec}>🎙 Голосовое</button>
+            </div>
+          )}
+
+          <input ref={photoRef} type="file" accept="image/*,video/*" multiple hidden onChange={onPickPhotos} />
+          <input ref={fileRef} type="file" multiple hidden onChange={onPickFiles} />
         </>
       )}
 
@@ -550,6 +720,14 @@ export default function App() {
                   <input className="field" placeholder={db.name} value={nameInput} onChange={(e) => setNameInput(e.target.value)} maxLength={32} />
                   <button className="btn small" onClick={saveName}>Сохранить</button>
                 </div>
+
+                <label className="label">Ключ хранилища (Яндекс.Диск) — для фото, видео и файлов</label>
+                <div className="copy-row">
+                  <input className="field mono small" placeholder="y0__..." value={diskToken} onChange={(e) => setTokenState(e.target.value)} />
+                  <button className="btn small" onClick={saveToken}>ОК</button>
+                </div>
+                <p className="muted small">Приходит автоматически по ссылке-приглашению. Нужен для загрузки вложений.</p>
+
                 <label className="label">Ключ доступа (вход на другом устройстве)</label>
                 {showKey ? (
                   <div className="copy-row">
@@ -560,6 +738,7 @@ export default function App() {
                   <button className="btn ghost wide" onClick={() => setShowKey(true)}>Показать ключ</button>
                 )}
                 <p className="muted small">Ключ = доступ к аккаунту. Сохрани его: после очистки браузера без ключа чаты не вернуть.</p>
+
                 <div className="stats">
                   <div><span className="muted small">Чатов</span><b>{db.chats.length}</b></div>
                   <div><span className="muted small">Сообщений</span><b>{Object.keys(db.msgs).length}</b></div>
@@ -574,6 +753,7 @@ export default function App() {
         </div>
       )}
 
+      {busy && <div className="busy"><span className="spinner" /> {busy}</div>}
       {toast && <div className="toast">{toast}</div>}
     </div>
   )
