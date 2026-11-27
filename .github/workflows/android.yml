@@ -37,11 +37,22 @@ jobs:
           M=android/app/src/main/AndroidManifest.xml
           sed -i 's#</manifest>#  <uses-permission android:name="android.permission.CAMERA"/>\n  <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>\n  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>\n</manifest>#' "$M"
 
+      - name: Use Maven mirror
+        run: |
+          for f in android/build.gradle android/app/build.gradle; do
+            [ -f "$f" ] && sed -i 's#mavenCentral()#maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }#g' "$f"
+          done
+
       - name: Build APK
         run: |
           cd android
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon
+          for i in 1 2 3; do
+            if ./gradlew assembleDebug --no-daemon; then exit 0; fi
+            echo "gradle failed, retry $i"
+            sleep 30
+          done
+          exit 1
 
       - name: Collect APK
         run: cp android/app/build/outputs/apk/debug/app-debug.apk messenger.apk

@@ -150,6 +150,13 @@ export default function App() {
 
   // invite link on open
   useEffect(() => {
+    const sm = location.hash.match(/^#s=([A-Za-z0-9_-]+)$/)
+    if (sm) {
+      setDiskToken(sm[1]); setTokenState(sm[1])
+      history.replaceState(null, '', location.pathname + location.search)
+      flash('Хранилище подключено')
+      return
+    }
     const m = location.hash.match(/^#j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)(?:&s=([A-Za-z0-9_-]+))?$/)
     if (!m) return
     if (m[3]) { setDiskToken(m[3]); setTokenState(m[3]) }
