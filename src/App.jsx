@@ -39,7 +39,8 @@ const normalize = (d) => {
     chats: (d.chats || []).map((c) => ({ type: 'group', ...c })),
     msgs: d.msgs || {},
     outbox: d.outbox || [],
-    unread: d.unread || {}
+    unread: d.unread || {},
+    hidden: d.hidden || []
   }
 }
 
@@ -183,7 +184,7 @@ function MediaItem({ at, sk, onPhoto }) {
 }
 
 export default function App() {
-  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', chats: [], msgs: {}, outbox: [], unread: {} })
+  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [] })
   const [view, setView] = useState('list')
   const [activeId, setActiveId] = useState(null)
   const [modal, setModal] = useState(null)
@@ -207,6 +208,8 @@ export default function App() {
   const [viewer, setViewer] = useState('')
   const [sheet, setSheet] = useState(null)
   const [replyTo, setReplyTo] = useState(null)
+  const [editing, setEditing] = useState(null)
+  const [searchQuery, setSearchQuery] = useState('')
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -256,7 +259,7 @@ export default function App() {
       setDb((s) => {
         if (s.msgs[ev.id]) return s
         const unread = { ...(s.unread || {}) }
-        if (ev.pubkey !== pub && activeRef.current !== chatId && !payload.re) unread[chatId] = (unread[chatId] || 0) + 1
+        if (ev.pubkey !== pub && activeRef.current !== chatId && !payload.re && !payload.del && !payload.ed && !payload.pin && !payload.ty) unread[chatId] = (unread[chatId] || 0) + 1
         return { ...s, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
       })
     }
@@ -292,7 +295,7 @@ export default function App() {
               chats = [{ id: chatId, type: 'dm', peer: ev.pubkey, name: p.n || short(ev.pubkey), ts: Date.now() }, ...chats]
             }
             const unread = { ...(s.unread || {}) }
-            if (activeRef.current !== chatId && !p.re) unread[chatId] = (unread[chatId] || 0) + 1
+            if (activeRef.current !== chatId && !p.re && !p.del && !p.ed && !p.pin && !p.ty) unread[chatId] = (unread[chatId] || 0) + 1
             return { ...s, chats, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e } } }
           })
         } catch {}
@@ -525,6 +528,26 @@ export default function App() {
     await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), re: msg.id, e: emoji || '' })
   }
 
+  async function deleteMsg(m) {
+    if (!m) return
+    if (m.pub === pub) {
+      await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), del: m.id })
+    } else {
+      setDb((s) => ({ ...s, hidden: [...(s.hidden || []), m.id] }))
+    }
+    setSheet(null)
+  }
+
+  async function pinMsg(m) {
+    if (!m) return
+    await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), pin: m.id })
+    setSheet(null)
+  }
+
+  async function unpinMsg() {
+    await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), pin: '' })
+  }
+
   function removePending(id) {
     setPending((list) => list.filter((p) => p.id !== id))
   }
@@ -585,6 +608,15 @@ export default function App() {
   }
 
   async function submit() {
+    if (editing) {
+      const text = draft.trim()
+      if (!text) return
+      const target = editing
+      setEditing(null)
+      setDraft('')
+      await sendRaw({ n: db.name || 'Без имени', u: db.username || '', x: text, ts: Date.now(), i: randomId(6), ed: target.id })
+      return
+    }
     const text = draft.trim()
     if (!text && !pending.length) return
     if (pending.some((p) => p.status === 'uploading')) return flash('Вложение ещё загружается…')
@@ -698,7 +730,24 @@ export default function App() {
   }
 
   const chatMsgs = Object.values(db.msgs).filter((m) => m.chatId === activeId)
-  const messages = chatMsgs.filter((m) => !m.re).sort((a, b) => (a.at || 0) - (b.at || 0))
+  const hidden = new Set(db.hidden || [])
+  const deleted = new Set()
+  const edits = {}
+  const pinEvents = []
+  for (const m of chatMsgs) {
+    if (m.del) deleted.add(m.del)
+    if (m.ed) {
+      if (!edits[m.ed] || (m.at || 0) >= edits[m.ed].at) edits[m.ed] = { x: m.x, at: m.at || 0 }
+    }
+    if (m.pin) pinEvents.push(m)
+  }
+  const pinnedId = pinEvents.sort((a, b) => (b.at || 0) - (a.at || 0))[0]?.pin || ''
+  const isControl = (m) => m.re || m.del || m.ed || m.pin || m.ty
+  const messages = chatMsgs
+    .filter((m) => !isControl(m) && !deleted.has(m.id) && !hidden.has(m.id))
+    .map((m) => (edits[m.id] ? { ...m, x: edits[m.id].x, edited: true } : m))
+    .sort((a, b) => (a.at || 0) - (b.at || 0))
+  const pinnedMsg = messages.find((m) => m.id === pinnedId) || null
   const reactions = {}
   {
     const latest = {}
@@ -723,7 +772,8 @@ export default function App() {
   const members = [...memberMap.entries()]
 
   const lastOf = (chat) => {
-    const list = Object.values(db.msgs).filter((m) => m.chatId === chat.id && !m.re)
+    const hiddenIds = new Set(db.hidden || [])
+    const list = Object.values(db.msgs).filter((m) => m.chatId === chat.id && !m.re && !m.del && !m.ed && !m.pin && !m.ty && !hiddenIds.has(m.id))
     return list.sort((a, b) => (a.at || 0) - (b.at || 0))[list.length - 1]
   }
   const sortedChats = [...db.chats].sort((a, b) => (lastOf(a)?.at || a.ts || 0) - (lastOf(b)?.at || b.ts || 0)).reverse()
@@ -823,8 +873,20 @@ export default function App() {
                 {isDm(active) ? (online ? 'личный чат · на связи' : 'личный чат · подключение…') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
               </div>
             </div>
+            <button className="icon" onClick={() => { setSearchQuery(''); setModal('search') }}>🔍</button>
             <button className="icon" onClick={() => { setChatName(active.name); setModal(isDm(active) ? 'chatdm' : 'chat') }}>⋯</button>
           </header>
+
+          {pinnedMsg && (
+            <div className="pinned-bar" onClick={() => document.getElementById('m-' + pinnedMsg.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>
+              <span className="pin-ico">📌</span>
+              <div className="pin-body">
+                <div className="pin-title">Закреплённое сообщение</div>
+                <div className="pin-text">{pinnedMsg.x || (pinnedMsg.a?.length ? 'вложение' : '')}</div>
+              </div>
+              <button className="icon" onClick={(e) => { e.stopPropagation(); unpinMsg() }}>✕</button>
+            </div>
+          )}
 
           <main className="messages">
             {messages.length === 0 && (
@@ -862,7 +924,7 @@ export default function App() {
                         </div>
                       )}
                       {m.x ? <span className="text">{m.x}</span> : null}
-                      <span className="meta">{fmtTime(m.at)}{own ? (m.sent ? ' ✓' : ' ⏳') : ''}</span>
+                      <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? ' ✓' : ' ⏳') : ''}</span>
                     </div>
                     {reactions[m.id] && (
                       <div className="reactions">
@@ -893,6 +955,16 @@ export default function App() {
                   <button className="p-del" onClick={() => removePending(p.id)}>✕</button>
                 </div>
               ))}
+            </div>
+          )}
+
+          {editing && (
+            <div className="reply-bar">
+              <div className="reply-info">
+                <div className="reply-author">Редактирование</div>
+                <div className="reply-text">{editing.x}</div>
+              </div>
+              <button className="icon" onClick={() => { setEditing(null); setDraft('') }}>✕</button>
             </div>
           )}
 
@@ -946,6 +1018,30 @@ export default function App() {
       {modal && (
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setModal(null) }}>
           <div className="sheet">
+            {modal === 'search' && (
+              <>
+                <h3>Поиск по чату</h3>
+                <input className="field" autoFocus placeholder="Слово или фраза" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} />
+                <div className="search-results">
+                  {searchQuery.trim() ? (
+                    (() => {
+                      const q = searchQuery.trim().toLowerCase()
+                      const found = messages.filter((m) => (m.x || '').toLowerCase().includes(q)).slice(-60).reverse()
+                      if (!found.length) return <p className="muted small">Ничего не найдено.</p>
+                      return found.map((m) => (
+                        <button key={m.id} className="search-item" onClick={() => { setModal(null); setTimeout(() => document.getElementById('m-' + m.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 60) }}>
+                          <div className="muted small">{m.n || short(m.pub)} · {fmtTime(m.at)}</div>
+                          <div>{m.x}</div>
+                        </button>
+                      ))
+                    })()
+                  ) : (
+                    <p className="muted small">Поиск идёт по загруженным сообщениям этого чата.</p>
+                  )}
+                </div>
+              </>
+            )}
+
             {modal === 'new' && (
               <>
                 <h3>Новое</h3>
@@ -1093,6 +1189,11 @@ export default function App() {
               ))}
             </div>
             <button className="btn ghost wide" onClick={() => { setReplyTo(sheet); setSheet(null) }}>Ответить</button>
+            {sheet.pub === pub && sheet.x ? (
+              <button className="btn ghost wide" onClick={() => { setEditing(sheet); setDraft(sheet.x || ''); setSheet(null) }}>Изменить</button>
+            ) : null}
+            <button className="btn ghost wide" onClick={() => pinMsg(sheet)}>Закрепить</button>
+            <button className="btn ghost wide" onClick={() => deleteMsg(sheet)}>{sheet.pub === pub ? 'Удалить у всех' : 'Удалить у себя'}</button>
             <button className="btn ghost wide" onClick={() => { copy(sheet.x || 'Сообщение'); setSheet(null) }}>Копировать текст</button>
             <button className="link" onClick={() => setSheet(null)}>Отмена</button>
           </div>
