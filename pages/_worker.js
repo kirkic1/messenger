@@ -42,6 +42,39 @@ async function ensureFolder(token) {
 
 const b64u = (u8) => btoa(String.fromCharCode(...u8)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
 
+const maskEmail = (e) => {
+  const s = String(e || '')
+  const at = s.indexOf('@')
+  if (at < 1) return '***'
+  return s.slice(0, 2) + '***' + s.slice(at)
+}
+
+const normEmail = (e) => String(e || '').trim().toLowerCase()
+
+async function sendEmail(env, to, subject, html) {
+  if (!env.BREVO_API_KEY || !env.BREVO_SENDER) return false
+  try {
+    const res = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: { 'api-key': env.BREVO_API_KEY, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sender: { email: env.BREVO_SENDER, name: 'Мессенджер' },
+        to: [{ email: to }],
+        subject,
+        htmlContent: html
+      })
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+async function sha256Hex(str) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str))
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
 async function getFcmAccessToken(env) {
   const now = Math.floor(Date.now() / 1000)
   const cached = await env.PUSH_KV.get('fcm:access', 'json').catch(() => null)
@@ -94,7 +127,45 @@ export default {
       await env.PUSH_KV.put(rlKey, String(attempts + 1), { expirationTtl: 600 })
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
-      return json({ salt: rec.salt, blob: rec.blob })
+      if (rec.email) return json({ otp: true, hint: maskEmail(rec.email) })
+      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '' })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/auth/otp/request') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      if (!env.BREVO_API_KEY || !env.BREVO_SENDER) return json({ error: 'email not configured' }, 503)
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
+      const rec = await env.PUSH_KV.get('acct:' + login, 'json')
+      if (!rec || !rec.email) return json({ error: 'not found' }, 404)
+      const rlKey = 'otprl:' + login
+      const n = parseInt((await env.PUSH_KV.get(rlKey)) || '0', 10)
+      if (n >= 5) return json({ error: 'too many codes' }, 429)
+      await env.PUSH_KV.put(rlKey, String(n + 1), { expirationTtl: 600 })
+      const code = String(Math.floor(100000 + Math.random() * 900000))
+      await env.PUSH_KV.put('otp:' + login, JSON.stringify({ h: await sha256Hex(code), exp: Date.now() + 600000 }), { expirationTtl: 600 })
+      const ok = await sendEmail(env, rec.email, 'Код входа в мессенджер', `<div style="font-family:sans-serif"><p>Код для входа:</p><p style="font-size:28px;font-weight:700;letter-spacing:4px">${code}</p><p>Код действует 10 минут. Если это не вы — просто игнорируйте письмо.</p></div>`)
+      if (!ok) return json({ error: 'send failed' }, 502)
+      return json({ ok: true, hint: maskEmail(rec.email) })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/auth/otp/verify') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      const code = String((body && body.code) || '').trim()
+      if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
+      if (!/^\d{6}$/.test(code)) return json({ error: 'bad code' }, 400)
+      const rec = await env.PUSH_KV.get('acct:' + login, 'json')
+      if (!rec) return json({ error: 'not found' }, 404)
+      const stored = await env.PUSH_KV.get('otp:' + login, 'json')
+      if (!stored || stored.exp < Date.now()) return json({ error: 'code expired' }, 400)
+      if (stored.h !== await sha256Hex(code)) return json({ error: 'wrong code' }, 400)
+      await env.PUSH_KV.delete('otp:' + login)
+      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '' })
     }
 
     if (request.method === 'POST' && url.pathname === '/auth/recover') {
@@ -125,7 +196,7 @@ export default {
       const key = 'acct:' + login
       const exists = await env.PUSH_KV.get(key)
       if (exists) return json({ error: 'login taken' }, 409)
-      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || '', pub, updatedAt: Date.now() }))
+      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || '', email: normEmail(body.email), pub, updatedAt: Date.now() }))
       return json({ ok: true })
     }
 
@@ -140,7 +211,7 @@ export default {
       const rec = await env.PUSH_KV.get(key, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
       if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
-      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || rec.rblob || '', pub, updatedAt: Date.now() }))
+      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || rec.rblob || '', email: body.email !== undefined ? normEmail(body.email) : (rec.email || ''), pub, updatedAt: Date.now() }))
       return json({ ok: true })
     }
 
@@ -241,6 +312,22 @@ export default {
       const list = Array.isArray(prev) ? prev.filter((t) => t !== token) : []
       list.push(token)
       await env.PUSH_KV.put(key, JSON.stringify(list.slice(-5)))
+      return json({ ok: true })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/auth/email') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
+      const email = normEmail(body.email)
+      if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) return json({ error: 'bad email' }, 400)
+      const key = 'acct:' + login
+      const rec = await env.PUSH_KV.get(key, 'json')
+      if (!rec) return json({ error: 'not found' }, 404)
+      if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
+      await env.PUSH_KV.put(key, JSON.stringify({ ...rec, email, updatedAt: Date.now() }))
       return json({ ok: true })
     }
 
