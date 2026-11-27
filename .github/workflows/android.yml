@@ -27,6 +27,8 @@ jobs:
       - run: npm ci
 
       - name: Build web app (relative paths)
+        env:
+          VITE_DISK_TOKEN: ${{ secrets.DISK_TOKEN }}
         run: npx vite build --base=./ --outDir=build-app
 
       - name: Add Android platform

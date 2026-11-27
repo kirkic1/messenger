@@ -196,6 +196,7 @@ export default function App() {
             if (!key) { key = await importKey(chat.key); keyCache.current.set(chat.id, key) }
             const p = await open(key, ev.content)
             if (!p || (p.g && p.g !== chat.id)) return
+            adoptToken(p)
             store(chat.id, ev, { n: p.n, x: p.x, a: p.a })
           } catch {}
         }
@@ -207,6 +208,7 @@ export default function App() {
         if (dead || dbRef.current.msgs[ev.id] || ev.pubkey === pub) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, ev.pubkey, ev.content))
+          adoptToken(p)
           const chatId = dmId(ev.pubkey)
           setDb((s) => {
             if (s.msgs[ev.id]) return s
@@ -229,6 +231,7 @@ export default function App() {
         if (!peer) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, peer, ev.content))
+          adoptToken(p)
           const chatId = dmId(peer)
           setDb((s) => {
             if (s.msgs[ev.id]) return s
@@ -264,6 +267,9 @@ export default function App() {
   }, [])
 
   function flash(msg) { setToast(msg) }
+  function adoptToken(p) {
+    if (p && p.s && !getDiskToken()) { setDiskToken(p.s); setTokenState(p.s) }
+  }
   async function copy(text) {
     try { await navigator.clipboard.writeText(text); flash('Скопировано') } catch { flash('Не удалось скопировать') }
   }
@@ -339,7 +345,7 @@ export default function App() {
     if ((!text && !attachments?.length) || !active || !db.sk) return
     setDraft('')
     const sk = hexToBytes(db.sk)
-    const payload = { n: db.name || 'Без имени', x: text, ts: Date.now(), i: randomId(6), ...(attachments?.length ? { a: attachments } : {}) }
+    const payload = { n: db.name || 'Без имени', x: text, ts: Date.now(), i: randomId(6), ...(diskToken ? { s: diskToken } : {}), ...(attachments?.length ? { a: attachments } : {}) }
     let ev
     if (isDm(active)) {
       const content = await nip04Encrypt(db.sk, active.peer, JSON.stringify(payload))
@@ -588,6 +594,11 @@ export default function App() {
           </header>
 
           <main className="messages">
+            {!diskToken && (
+              <div className="banner" onClick={() => setModal('profile')}>
+                Хранилище для фото и файлов не подключено. Нажми, чтобы подключить (нужно один раз).
+              </div>
+            )}
             {messages.length === 0 && (
               <div className="hint">
                 <p>Сообщений пока нет.</p>

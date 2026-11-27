@@ -168,6 +168,12 @@ button { cursor: pointer; }
 .bubble .text { flex: 1; min-width: 0; }
 .bubble .meta { font-size: 11px; color: rgba(255,255,255,.55); align-self: flex-end; white-space: nowrap; }
 .hint { margin: auto; text-align: center; padding: 30px; }
+.banner {
+  background: rgba(59, 130, 246, .12);
+  border: 1px solid rgba(59, 130, 246, .35);
+  color: #bfdbfe; padding: 10px 12px; border-radius: 12px;
+  font-size: 13px; margin: 0 0 10px; cursor: pointer;
+}
 
 /* composer */
 .composer {

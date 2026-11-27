@@ -5,7 +5,10 @@ const TOKEN_KEY = 'ms.diskToken'
 const FOLDER = 'app:/ms'
 const cache = new Map()
 
-export const getDiskToken = () => (typeof localStorage === 'undefined' ? '' : localStorage.getItem(TOKEN_KEY) || '')
+export const getDiskToken = () => {
+  if (typeof localStorage === 'undefined') return ''
+  return localStorage.getItem(TOKEN_KEY) || import.meta.env.VITE_DISK_TOKEN || ''
+}
 export const setDiskToken = (t) => {
   if (!t) localStorage.removeItem(TOKEN_KEY)
   else localStorage.setItem(TOKEN_KEY, t.trim())
