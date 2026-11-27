@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "dependencies": {
+    "@block65/webcrypto-web-push": "^2.0.0",
     "nostr-tools": "^2.26.1"
   }
 }

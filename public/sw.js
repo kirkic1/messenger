@@ -1,4 +1,4 @@
-const CACHE = 'messenger-v3'
+const CACHE = 'messenger-v4'
 
 self.addEventListener('install', () => {
   self.skipWaiting()
@@ -7,6 +7,20 @@ self.addEventListener('install', () => {
 self.addEventListener('activate', (e) => {
   e.waitUntil(
     caches.keys().then((keys) => Promise.all(keys.filter((k) => k !== CACHE).map((k) => caches.delete(k)))).then(() => self.clients.claim())
+  )
+})
+
+self.addEventListener('push', (e) => {
+  let d = {}
+  try { d = e.data ? e.data.json() : {} } catch {}
+  e.waitUntil(
+    self.registration.showNotification(d.title || 'Новое сообщение', {
+      body: d.body || '',
+      tag: d.tag || 'msg',
+      data: { chatId: d.chatId || '' },
+      icon: './icon.svg',
+      badge: './icon.svg'
+    })
   )
 })
 

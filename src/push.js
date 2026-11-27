@@ -1,0 +1,59 @@
+import { finalizeEvent } from 'nostr-tools'
+
+const WORKER = 'https://ms-storage.pages.dev'
+const VAPID_PUBLIC = 'BEkj9E2KkKw71Yoz5DUJyM9J0uIrAMdbhS0GnE_ygQ4Jb9GxlXgtUDbsmTABGO2kuGyYtmQNzhiiAaYeTmSbj3s'
+
+const hexToBytes = (h) => Uint8Array.from(h.match(/.{2}/g).map((b) => parseInt(b, 16)))
+
+export function b64ToU8(base64) {
+  const pad = '='.repeat((4 - (base64.length % 4)) % 4)
+  const s = (base64 + pad).replace(/-/g, '+').replace(/_/g, '/')
+  const raw = atob(s)
+  const out = new Uint8Array(raw.length)
+  for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i)
+  return out
+}
+
+function authHeader(url, method, skHex) {
+  const ev = finalizeEvent(
+    { kind: 27235, created_at: Math.floor(Date.now() / 1000), tags: [['u', url], ['method', method]], content: '' },
+    hexToBytes(skHex)
+  )
+  return 'Nostr ' + btoa(JSON.stringify(ev))
+}
+
+export async function registerPush(skHex) {
+  try {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) return false
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return false
+    const reg = await navigator.serviceWorker.ready
+    let sub = await reg.pushManager.getSubscription()
+    if (!sub) {
+      sub = await reg.pushManager.subscribe({
+        userVisibleOnly: true,
+        applicationServerKey: b64ToU8(VAPID_PUBLIC)
+      })
+    }
+    const target = WORKER + '/push/subscribe'
+    const res = await fetch(target, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: authHeader(target, 'POST', skHex) },
+      body: JSON.stringify(sub.toJSON())
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+export async function sendPush(skHex, to, payload) {
+  try {
+    if (!Array.isArray(to) || !to.length) return
+    const target = WORKER + '/push/send'
+    await fetch(target, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: authHeader(target, 'POST', skHex) },
+      body: JSON.stringify({ to, title: payload.title || '', body: payload.body || '', chatId: payload.chatId || '', tag: payload.tag || '' })
+    })
+  } catch {}
+}

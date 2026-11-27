@@ -1,4 +1,5 @@
 import { verifyEvent } from 'nostr-tools'
+import { buildPushPayload } from '@block65/webcrypto-web-push'
 
 const API = 'https://cloud-api.yandex.net/v1/disk'
 const FOLDER = 'app:/ms'
@@ -46,6 +47,60 @@ export default {
 
     const pub = checkAuth(request, url)
     if (!pub) return json({ error: 'unauthorized' }, 401)
+
+    if (request.method === 'POST' && url.pathname === '/push/subscribe') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let sub = null
+      try { sub = await request.json() } catch {}
+      if (!sub || typeof sub.endpoint !== 'string' || !sub.endpoint.startsWith('https://') || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) {
+        return json({ error: 'bad subscription' }, 400)
+      }
+      const key = 'sub:' + pub
+      const prev = await env.PUSH_KV.get(key, 'json')
+      const list = Array.isArray(prev) ? prev : []
+      const next = list.filter((s) => s.endpoint !== sub.endpoint)
+      next.push({ endpoint: sub.endpoint, expirationTime: sub.expirationTime ?? null, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } })
+      await env.PUSH_KV.put(key, JSON.stringify(next.slice(-5)))
+      return json({ ok: true })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/push/send') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      if (!env.VAPID_PUBLIC || !env.VAPID_PRIVATE || !env.VAPID_SUBJECT) return json({ error: 'vapid not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const to = Array.isArray(body && body.to) ? body.to.filter((x) => typeof x === 'string').slice(0, 50) : []
+      if (!to.length) return json({ ok: true, sent: 0 })
+
+      const vapid = { subject: env.VAPID_SUBJECT, publicKey: env.VAPID_PUBLIC, privateKey: env.VAPID_PRIVATE }
+      const message = {
+        data: {
+          title: String(body.title || '').slice(0, 80),
+          body: String(body.body || '').slice(0, 160),
+          chatId: String(body.chatId || ''),
+          tag: String(body.tag || '')
+        },
+        options: { ttl: 3600, urgency: 'high' }
+      }
+
+      let sent = 0
+      for (const p of to) {
+        const key = 'sub:' + p
+        const subs = await env.PUSH_KV.get(key, 'json')
+        if (!Array.isArray(subs) || !subs.length) continue
+        const alive = []
+        for (const s of subs) {
+          try {
+            const payload = await buildPushPayload(message, s, vapid)
+            const res = await fetch(s.endpoint, payload)
+            if (res.status === 200 || res.status === 201) { sent++; alive.push(s) }
+            else if (res.status !== 404 && res.status !== 410) alive.push(s)
+          } catch { alive.push(s) }
+        }
+        if (alive.length !== subs.length) await env.PUSH_KV.put(key, JSON.stringify(alive))
+      }
+      return json({ ok: true, sent })
+    }
 
     const token = env.YANDEX_TOKEN
     if (!token) return json({ error: 'storage not configured' }, 500)

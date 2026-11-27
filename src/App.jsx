@@ -5,6 +5,7 @@ import { pool, publish, RELAYS } from './nostr'
 import { b64u, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
 import { compressImage, humanSize, mediaUrl, prime, renderEdited, storeBlob, uploadEncrypted } from './media'
+import { registerPush, sendPush } from './push'
 
 const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭', '😡', '🥳', '🔥', '❤️', '👍', '👎', '🎉', '🐱', '🐶', '🦊', '🐻', '🍕', '☕', '⚽', '🎮', '💯', '🤝', '🙏', '💪', '✨', '💩', '🤡']
 
@@ -627,6 +628,11 @@ export default function App() {
   }, [activeId])
 
   useEffect(() => {
+    if (!db.sk) return
+    if (typeof Notification !== 'undefined' && Notification.permission === 'granted') registerPush(db.sk).catch(() => {})
+  }, [db.sk])
+
+  useEffect(() => {
     const on = () => setNetOnline(true)
     const off = () => setNetOnline(false)
     window.addEventListener('online', on)
@@ -682,6 +688,7 @@ export default function App() {
       const p = await Notification.requestPermission()
       if (p === 'granted') {
         setDb((s) => ({ ...s, notify: true }))
+        await registerPush(dbRef.current.sk)
         if (navigator.serviceWorker?.ready) {
           const reg = await navigator.serviceWorker.ready
           reg.showNotification('Уведомления включены', { body: 'Теперь ты узнаешь о новых сообщениях', icon: 'icon.svg' })
@@ -859,7 +866,8 @@ export default function App() {
       const offer = await pc.createOffer()
       await pc.setLocalDescription(offer)
       await sendSignal(peer, { t: 'offer', sdp: offer.sdp, video })
-      setCall({ peer, name, state: 'outgoing', muted: false, video })
+      sendPush(db.sk, [peer], { title: video ? 'Видеозвонок' : 'Входящий звонок', body: db.name || 'Звонок', chatId: 'call-' + peer, tag: 'call' })
+      setCall({ peer, name, state: 'outgoing', muted: false, video, facing: 'user' })
     } catch { flash('Нет доступа к камере/микрофону') }
   }
 
@@ -910,7 +918,7 @@ export default function App() {
       await pc.setLocalDescription(answer)
       await sendSignal(inc.peer, { t: 'answer', sdp: answer.sdp })
       setIncoming(null)
-      setCall({ peer: inc.peer, name: inc.name, state: 'active', muted: false, video: inc.video, startedAt: Date.now() })
+      setCall({ peer: inc.peer, name: inc.name, state: 'active', muted: false, video: inc.video, facing: 'user', startedAt: Date.now() })
     } catch {
       flash('Не удалось принять звонок')
       setIncoming(null)
@@ -1162,6 +1170,19 @@ export default function App() {
     return `${location.origin}${location.pathname}#j=${chat.id}.${chat.key}`
   }
 
+  function pushPreview(payload) {
+    if (payload.st) return 'стикер'
+    if (payload.x) return payload.x
+    const kind = payload.a?.[0]?.kind
+    if (kind === 'photo') return 'фото'
+    if (kind === 'video') return 'видео'
+    if (kind === 'voice') return 'голосовое'
+    if (kind === 'videonote') return 'видеокружок'
+    if (kind === 'sticker') return 'стикер'
+    if (kind === 'file') return 'файл'
+    return payload.a?.length ? 'вложение' : ''
+  }
+
   async function sendRaw(payload, chatArg) {
     const chat = chatArg || active
     if (!chat || !db.sk) return
@@ -1187,6 +1208,14 @@ export default function App() {
       const ok = await publish(ev)
       if (ok > 0) {
         if (!ephemeral) setDb((s) => (s.msgs[ev.id] ? { ...s, msgs: { ...s.msgs, [ev.id]: { ...s.msgs[ev.id], sent: true } } } : s))
+        if (!ephemeral && (payload.x || payload.a?.length || payload.st) && chat.type !== 'saved') {
+          const recips = isDm(chat)
+            ? [chat.peer]
+            : [...new Set(Object.values(dbRef.current.msgs).filter((m) => m.chatId === chat.id && m.pub && m.pub !== pub).map((m) => m.pub))]
+          if (recips.length) {
+            sendPush(db.sk, recips, { title: db.name || 'Сообщение', body: pushPreview(payload).slice(0, 120), chatId: chat.id, tag: chat.id })
+          }
+        }
       } else if (!ephemeral) {
         setDb((s) => ({ ...s, outbox: [...(s.outbox || []), ev] }))
       }
