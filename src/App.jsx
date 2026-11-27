@@ -4,9 +4,27 @@ import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/ni
 import { pool, publish, RELAYS } from './nostr'
 import { genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
-import { compressImage, humanSize, mediaUrl, prime, storeBlob, uploadEncrypted } from './media'
+import { compressImage, humanSize, mediaUrl, prime, renderEdited, storeBlob, uploadEncrypted } from './media'
 
 const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭', '😡', '🥳', '🔥', '❤️', '👍', '👎', '🎉', '🐱', '🐶', '🦊', '🐻', '🍕', '☕', '⚽', '🎮', '💯', '🤝', '🙏', '💪', '✨', '💩', '🤡']
+
+const ACCENTS = [
+  { id: 'blue', a: '#3b82f6', b: '#8b5cf6' },
+  { id: 'green', a: '#10b981', b: '#22c55e' },
+  { id: 'orange', a: '#f59e0b', b: '#ef4444' },
+  { id: 'pink', a: '#ec4899', b: '#a855f7' },
+  { id: 'teal', a: '#06b6d4', b: '#3b82f6' },
+  { id: 'mono', a: '#64748b', b: '#94a3b8' }
+]
+
+const PHOTO_FILTERS = [
+  { id: 'none', name: 'Оригинал', css: 'none' },
+  { id: 'bw', name: 'Ч/Б', css: 'grayscale(1) contrast(1.08)' },
+  { id: 'warm', name: 'Тёплый', css: 'sepia(.28) saturate(1.25) contrast(1.02)' },
+  { id: 'cold', name: 'Холодный', css: 'hue-rotate(-14deg) saturate(1.2) brightness(1.03)' },
+  { id: 'vivid', name: 'Яркий', css: 'saturate(1.55) contrast(1.12)' },
+  { id: 'soft', name: 'Мягкий', css: 'brightness(1.06) saturate(.92) contrast(.96)' }
+]
 
 const hexToBytes = (h) => Uint8Array.from(h.match(/.{2}/g).map((b) => parseInt(b, 16)))
 const bytesToHex = (b) => Array.from(b).map((x) => x.toString(16).padStart(2, '0')).join('')
@@ -47,7 +65,11 @@ const normalize = (d) => {
     avatar: d.avatar || null,
     sound: d.sound !== false,
     notify: d.notify !== false,
-    drafts: d.drafts || {}
+    drafts: d.drafts || {},
+    accent: d.accent || 'blue',
+    animations: d.animations !== false,
+    wallpaper: d.wallpaper !== false,
+    transcribe: d.transcribe !== false
   }
 }
 
@@ -66,6 +88,7 @@ function Voice({ at, sk }) {
   const [pos, setPos] = useState(0)
   const [dur, setDur] = useState(at.dur || 0)
   const [rate, setRate] = useState(1)
+  const [showTr, setShowTr] = useState(false)
   const audioRef = useRef(null)
   const bars = at.wv && at.wv.length ? at.wv : pseudoWave(at.path || 'x')
 
@@ -115,16 +138,20 @@ function Voice({ at, sk }) {
   const shown = playing || pos > 0 ? Math.floor(pos) : Math.round(dur)
 
   return (
-    <div className="voice">
-      {url && <audio ref={audioRef} src={url} preload="metadata" />}
-      <button className="voice-play" onClick={toggle} disabled={!url}>{playing ? '❚❚' : '▶'}</button>
-      <div className="voice-bars" onClick={seek}>
-        {bars.map((v, i) => (
-          <span key={i} style={{ height: Math.max(3, Math.round(v * 22)) + 'px', opacity: i / bars.length <= pct ? 1 : 0.35 }} />
-        ))}
+    <div className="voice-wrap">
+      <div className="voice">
+        {url && <audio ref={audioRef} src={url} preload="metadata" />}
+        <button className="voice-play" onClick={toggle} disabled={!url}>{playing ? '❚❚' : '▶'}</button>
+        <div className="voice-bars" onClick={seek}>
+          {bars.map((v, i) => (
+            <span key={i} style={{ height: Math.max(3, Math.round(v * 22)) + 'px', opacity: i / bars.length <= pct ? 1 : 0.35 }} />
+          ))}
+        </div>
+        <span className="voice-time">{mmss(shown)}</span>
+        <button className="voice-rate" onClick={() => setRate((r) => (r === 1 ? 1.5 : r === 1.5 ? 2 : 1))}>{rate}×</button>
+        {at.tr ? <button className="voice-tr" onClick={(e) => { e.stopPropagation(); setShowTr((v) => !v) }}>{showTr ? 'скрыть' : 'текст'}</button> : null}
       </div>
-      <span className="voice-time">{mmss(shown)}</span>
-      <button className="voice-rate" onClick={() => setRate((r) => (r === 1 ? 1.5 : r === 1.5 ? 2 : 1))}>{rate}×</button>
+      {showTr && at.tr ? <div className="voice-text">{at.tr}</div> : null}
     </div>
   )
 }
@@ -327,6 +354,7 @@ export default function App() {
   const [profileUser, setProfileUser] = useState(null)
   const [remoteStream, setRemoteStream] = useState(null)
   const [presence, setPresence] = useState({})
+  const [editor, setEditor] = useState(null)
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -369,6 +397,11 @@ export default function App() {
   callRef.current = call
 
   useEffect(() => { save(db) }, [db])
+  useEffect(() => {
+    const a = ACCENTS.find((x) => x.id === (db.accent || 'blue')) || ACCENTS[0]
+    document.documentElement.style.setProperty('--accent', a.a)
+    document.documentElement.style.setProperty('--accent2', a.b)
+  }, [db.accent])
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 2500); return () => clearTimeout(t) }, [toast])
   useEffect(() => {
     const el = inputRef.current
@@ -1213,6 +1246,10 @@ export default function App() {
     const files = [...(e.target.files || [])]
     e.target.value = ''
     setAttachOpen(false)
+    if (files.length === 1 && files[0].type.startsWith('image/')) {
+      setEditor({ file: files[0], url: URL.createObjectURL(files[0]), rot: 0, filter: 'none', caption: '' })
+      return
+    }
     await Promise.all(files.map(async (f) => {
       if (f.type.startsWith('image/')) return addPending('photo', f)
       if (f.type.startsWith('video/')) {
@@ -1295,6 +1332,32 @@ export default function App() {
     setVnote(null)
   }
 
+  async function sendEditor() {
+    if (!editor) return
+    const { file, rot, filter, caption } = editor
+    const f = PHOTO_FILTERS.find((x) => x.id === filter) || PHOTO_FILTERS[0]
+    setEditor(null)
+    setBusy('Отправка фото…')
+    try {
+      const blob = await renderEdited(file, rot, f.css)
+      const up = await uploadEncrypted(blob, db.sk)
+      storeBlob(up.path, blob)
+      setBusy('')
+      await send(caption, [{ kind: 'photo', ...up, name: 'photo.jpg', mime: 'image/jpeg', size: blob.size }])
+    } catch {
+      setBusy('')
+      flash('Не удалось отправить фото')
+    }
+  }
+
+  async function clearMediaCache() {
+    try {
+      const keys = await caches.keys()
+      await Promise.all(keys.filter((k) => k.startsWith('ms-media')).map((k) => caches.delete(k)))
+      flash('Кеш медиа очищен')
+    } catch { flash('Не удалось очистить') }
+  }
+
   async function sendVnote() {
     const blob = vnote?.blob
     const dur = vnote?.dur || 0
@@ -1347,6 +1410,26 @@ export default function App() {
       const chunks = []
       const started = Date.now()
       let cancelled = false
+      let transcript = ''
+      let recog = null
+      try {
+        const SR = window.SpeechRecognition || window.webkitSpeechRecognition
+        if (SR && dbRef.current.transcribe !== false) {
+          recog = new SR()
+          recog.lang = 'ru-RU'
+          recog.continuous = true
+          recog.interimResults = true
+          recog.onresult = (e) => {
+            let s = ''
+            for (let i = e.resultIndex; i < e.results.length; i++) {
+              if (e.results[i].isFinal) s += e.results[i][0].transcript
+            }
+            if (s.trim()) transcript += (transcript ? ' ' : '') + s.trim()
+          }
+          recog.onerror = () => {}
+          try { recog.start() } catch {}
+        }
+      } catch {}
 
       let wv = []
       let ac = null
@@ -1371,6 +1454,7 @@ export default function App() {
         stream.getTracks().forEach((t) => t.stop())
         clearInterval(wvTimer)
         try { ac && ac.close() } catch {}
+        try { recog && recog.stop() } catch {}
         clearInterval(recRef.current?.timer)
         setRecording(false)
         setRecSec(0)
@@ -1380,7 +1464,7 @@ export default function App() {
         if (blob.size < 800) { flash('Слишком коротко'); return }
         const mx = Math.max(0.02, ...wv)
         const bars = wv.filter((_, i) => i % 2 === 0).slice(0, 40).map((v) => Math.max(0.08, Math.min(1, v / mx)))
-        await addPending('voice', blob, { dur, wv: bars, name: `Голосовое ${mmss(dur)}` })
+        await addPending('voice', blob, { dur, wv: bars, tr: transcript.trim() || undefined, name: `Голосовое ${mmss(dur)}` })
       }
       mr.start(250)
       recRef.current = { mr, started, cancel: () => { cancelled = true } }
@@ -1562,13 +1646,14 @@ export default function App() {
   }
 
   return (
-    <div className="app">
+    <div className={`app ${db.animations === false ? 'no-anim' : ''} ${db.wallpaper === false ? 'no-wallpaper' : ''}`}>
       {!netOnline && <div className="offline-bar">Нет сети — сообщения отправятся, когда связь вернётся</div>}
       {view === 'list' && (
         <>
           <header className="top">
             <div className="brand"><span className="dot" data-on={online ? '1' : ''} /> Мессенджер</div>
             <div className="top-actions">
+              <button className="icon" onClick={() => setModal('settings')} title="Настройки">⚙️</button>
               <button className="avatar-btn" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>{initials(db.name)}</button>
             </div>
           </header>
@@ -1653,7 +1738,7 @@ export default function App() {
               <div className="chat-title-text">
                 <div className="chat-title-name">{active.name}</div>
                 <div className="muted small">
-                {typers.length ? `${typers[0][1].n} печатает…` : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (peerOnline ? 'в сети' : 'личный чат') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
+                {typers.length ? <>{typers[0][1].n} печатает<span className="dots"><i /><i /><i /></span></> : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (peerOnline ? 'в сети' : 'личный чат') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
               </div>
               </div>
             </div>
@@ -1960,6 +2045,56 @@ export default function App() {
               </>
             )}
 
+            {modal === 'settings' && (
+              <>
+                <h3>Настройки</h3>
+                <div className="settings-group">
+                  <div className="settings-title">Профиль</div>
+                  <button className="settings-row" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>
+                    <span>Имя, аватар, @username</span><span className="settings-arrow">›</span>
+                  </button>
+                </div>
+                <div className="settings-group">
+                  <div className="settings-title">Оформление</div>
+                  <div className="settings-row">
+                    <span>Акцент</span>
+                    <div className="swatches">
+                      {ACCENTS.map((a) => (
+                        <button key={a.id} className={`swatch ${(db.accent || 'blue') === a.id ? 'active' : ''}`} style={{ background: `linear-gradient(135deg, ${a.a}, ${a.b})` }} onClick={() => setDb((s) => ({ ...s, accent: a.id }))} />
+                      ))}
+                    </div>
+                  </div>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, animations: s.animations === false }))}>
+                    <span>Анимации</span><span className="settings-value">{db.animations === false ? 'выкл' : 'вкл'}</span>
+                  </button>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, wallpaper: s.wallpaper === false }))}>
+                    <span>Фон чата</span><span className="settings-value">{db.wallpaper === false ? 'выкл' : 'вкл'}</span>
+                  </button>
+                </div>
+                <div className="settings-group">
+                  <div className="settings-title">Звук и уведомления</div>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, sound: s.sound === false }))}>
+                    <span>Звук</span><span className="settings-value">{db.sound === false ? 'выкл' : 'вкл'}</span>
+                  </button>
+                  <button className="settings-row" onClick={enableNotifications}>
+                    <span>Системные уведомления</span><span className="settings-value">{typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'вкл' : 'включить'}</span>
+                  </button>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, transcribe: s.transcribe === false }))}>
+                    <span>Расшифровка голосовых</span><span className="settings-value">{db.transcribe === false ? 'выкл' : 'вкл'}</span>
+                  </button>
+                </div>
+                <div className="settings-group">
+                  <div className="settings-title">Данные</div>
+                  <button className="settings-row" onClick={clearMediaCache}>
+                    <span>Очистить кеш медиа</span><span className="settings-arrow">›</span>
+                  </button>
+                  <div className="settings-row">
+                    <span>Версия</span><span className="settings-value">{typeof __BUILD_TIME__ !== 'undefined' ? new Date(__BUILD_TIME__).toLocaleString('ru-RU') : '—'}</span>
+                  </div>
+                </div>
+              </>
+            )}
+
             {modal === 'createChannel' && (
               <>
                 <h3>Новый канал</h3>
@@ -2089,17 +2224,36 @@ export default function App() {
                   <div><span className="muted small">В очереди</span><b>{(db.outbox || []).length}</b></div>
                 </div>
                 <p className="muted small center">версия: {typeof __BUILD_TIME__ !== 'undefined' ? new Date(__BUILD_TIME__).toLocaleString('ru-RU') : '—'}</p>
-                <button className="btn ghost wide" onClick={() => setDb((s) => ({ ...s, sound: s.sound === false }))}>
-                  Звук уведомлений: {db.sound === false ? 'выкл' : 'вкл'}
-                </button>
-                <button className="btn ghost wide" onClick={enableNotifications}>
-                  Уведомления: {typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'включены' : 'включить'}
+                <button className="btn ghost wide" onClick={() => setDb((s) => ({ ...s, animations: s.animations === false }))}>
+                  Анимации: {db.animations === false ? 'выкл' : 'вкл'}
                 </button>
                 <button className="btn danger wide" onClick={logout}>Выйти на этом устройстве</button>
               </>
             )}
 
             <button className="link" onClick={() => setModal(null)}>Закрыть</button>
+          </div>
+        </div>
+      )}
+
+      {editor && (
+        <div className="editor">
+          <div className="editor-top">
+            <button className="icon" onClick={() => setEditor(null)}>✕</button>
+            <span className="editor-title">Редактор</span>
+            <button className="btn small" onClick={sendEditor}>Отправить</button>
+          </div>
+          <div className="editor-stage">
+            <img src={editor.url} alt="" style={{ transform: `rotate(${editor.rot}deg)`, filter: (PHOTO_FILTERS.find((x) => x.id === editor.filter) || PHOTO_FILTERS[0]).css }} />
+          </div>
+          <div className="editor-filters">
+            {PHOTO_FILTERS.map((f) => (
+              <button key={f.id} className={`chip ${editor.filter === f.id ? 'active' : ''}`} onClick={() => setEditor((e) => ({ ...e, filter: f.id }))}>{f.name}</button>
+            ))}
+          </div>
+          <div className="editor-bottom">
+            <button className="btn ghost small" onClick={() => setEditor((e) => ({ ...e, rot: (e.rot + 90) % 360 }))}>⟳ Повернуть</button>
+            <input className="field" placeholder="Подпись к фото" value={editor.caption} onChange={(e) => setEditor((ed) => ({ ...ed, caption: e.target.value }))} />
           </div>
         </div>
       )}

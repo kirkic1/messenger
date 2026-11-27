@@ -100,6 +100,34 @@ export async function compressImage(file, max = 1280, quality = 0.72) {
   return { blob, w, h }
 }
 
+export async function renderEdited(file, rotation = 0, filterCss = 'none', max = 1600, quality = 0.8) {
+  let bmp
+  try { bmp = await createImageBitmap(file) } catch { return file }
+  const rot = ((rotation % 360) + 360) % 360
+  const swap = rot === 90 || rot === 270
+  const srcW = bmp.width
+  const srcH = bmp.height
+  const outW0 = swap ? srcH : srcW
+  const outH0 = swap ? srcW : srcH
+  const scale = Math.min(1, max / Math.max(outW0, outH0))
+  const w = Math.max(1, Math.round(outW0 * scale))
+  const h = Math.max(1, Math.round(outH0 * scale))
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, w, h)
+  try { ctx.filter = filterCss } catch {}
+  ctx.translate(w / 2, h / 2)
+  ctx.rotate((rot * Math.PI) / 180)
+  const dw = (swap ? h : w)
+  const dh = (swap ? w : h)
+  ctx.drawImage(bmp, -dw / 2, -dh / 2, dw, dh)
+  const blob = await new Promise((res) => canvas.toBlob((b) => res(b), 'image/jpeg', quality))
+  return blob || file
+}
+
 export function humanSize(n) {
   if (!n) return ''
   if (n < 1024) return n + ' Б'
