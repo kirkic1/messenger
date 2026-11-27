@@ -122,6 +122,41 @@ function Voice({ at, sk }) {
   )
 }
 
+function PendingItem({ p, onRemove }) {
+  const [playing, setPlaying] = useState(false)
+  const audioRef = useRef(null)
+
+  useEffect(() => {
+    if (p.kind !== 'voice') return
+    const a = new Audio(p.url)
+    audioRef.current = a
+    const onEnd = () => setPlaying(false)
+    a.addEventListener('ended', onEnd)
+    return () => { a.pause(); a.removeEventListener('ended', onEnd) }
+  }, [p.url, p.kind])
+
+  const toggle = () => {
+    const a = audioRef.current
+    if (!a) return
+    if (playing) { a.pause(); setPlaying(false) }
+    else { a.play().then(() => setPlaying(true)).catch(() => {}) }
+  }
+
+  return (
+    <div className="pending-item">
+      {p.kind === 'photo' ? <img src={p.url} alt="" /> :
+        p.kind === 'voice' ? (
+          <button className="p-voice" onClick={toggle}>{playing ? '❚❚' : '▶'} {mmss(Math.round(p.dur || 0))}</button>
+        ) :
+          p.kind === 'video' ? <div className="p-file">🎬 {p.name}</div> :
+            <div className="p-file">📄 {p.name}</div>}
+      {p.status === 'uploading' && <span className="p-status"><span className="spinner" /></span>}
+      {p.status === 'error' && <span className="p-status err">!</span>}
+      <button className="p-del" onClick={onRemove}>✕</button>
+    </div>
+  )
+}
+
 function MediaItem({ at, sk, onPhoto }) {
   const [url, setUrl] = useState('')
   const [err, setErr] = useState(false)
@@ -210,6 +245,7 @@ export default function App() {
   const [replyTo, setReplyTo] = useState(null)
   const [editing, setEditing] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
+  const [listQuery, setListQuery] = useState('')
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -287,6 +323,11 @@ export default function App() {
         if (dead || dbRef.current.msgs[ev.id] || ev.pubkey === pub) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, ev.pubkey, ev.content))
+          if (p.inv && p.inv.id && p.inv.key) {
+            setDb((s) => (s.chats.some((c) => c.id === p.inv.id) ? s : { ...s, chats: [{ id: p.inv.id, key: p.inv.key, name: p.inv.name || 'Чат', type: p.inv.type === 'channel' ? 'channel' : 'group', ts: Date.now() }, ...s.chats] }))
+            flash('Приглашение: «' + (p.inv.name || 'чат') + '»')
+            return
+          }
           const chatId = dmId(ev.pubkey)
           setDb((s) => {
             if (s.msgs[ev.id]) return s
@@ -309,6 +350,7 @@ export default function App() {
         if (!peer) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, peer, ev.content))
+          if (p.inv) return
           const chatId = dmId(peer)
           setDb((s) => {
             if (s.msgs[ev.id]) return s
@@ -558,6 +600,17 @@ export default function App() {
     await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), pin: '' })
   }
 
+  async function inviteMember(peer, chat) {
+    if (!peer || !chat || !db.sk) return
+    const payload = { n: db.name || '', u: db.username || '', ts: Date.now(), i: randomId(6), inv: { id: chat.id, key: chat.key, name: chat.name, type: chat.type } }
+    try {
+      const content = await nip04Encrypt(db.sk, peer, JSON.stringify(payload))
+      const ev = finalizeEvent({ kind: 4, created_at: Math.floor(Date.now() / 1000), tags: [['p', peer]], content }, hexToBytes(db.sk))
+      const ok = await publish(ev)
+      flash(ok > 0 ? 'Приглашение отправлено' : 'Не удалось отправить')
+    } catch { flash('Не удалось отправить') }
+  }
+
   function removePending(id) {
     setPending((list) => list.filter((p) => p.id !== id))
   }
@@ -780,6 +833,10 @@ export default function App() {
   for (const m of messages) if (m.pub) memberMap.set(m.pub, m.n || (m.pub === pub ? db.name : short(m.pub)))
   if (pub) memberMap.set(pub, db.name || 'Я')
   const members = [...memberMap.entries()]
+  const contactMap = new Map()
+  for (const c of db.chats) if (c.type === 'dm' && c.peer) contactMap.set(c.peer, c.name)
+  for (const m of Object.values(db.msgs)) if (m.pub && m.pub !== pub && !m.re && m.n) contactMap.set(m.pub, m.n)
+  const contacts = [...contactMap.entries()]
 
   const lastOf = (chat) => {
     const hiddenIds = new Set(db.hidden || [])
@@ -846,7 +903,8 @@ export default function App() {
             {db.chats.length > 0 && (
               <>
                 <div className="section-title">Чаты</div>
-                {sortedChats.map((c) => {
+                <input className="field list-search" placeholder="Поиск чатов" value={listQuery} onChange={(e) => setListQuery(e.target.value)} />
+                {sortedChats.filter((c) => !listQuery.trim() || c.name.toLowerCase().includes(listQuery.trim().toLowerCase())).map((c) => {
                   const last = lastOf(c)
                   const u = (db.unread || {})[c.id] || 0
                   return (
@@ -955,15 +1013,7 @@ export default function App() {
           {pending.length > 0 && !(active.type === 'channel' && active.owner !== pub) && (
             <div className="pending">
               {pending.map((p) => (
-                <div key={p.id} className="pending-item">
-                  {p.kind === 'photo' ? <img src={p.url} alt="" /> :
-                    p.kind === 'voice' ? <div className="p-voice">🎤 {mmss(Math.round(p.dur || 0))}</div> :
-                      p.kind === 'video' ? <div className="p-file">🎬 {p.name}</div> :
-                        <div className="p-file">📄 {p.name}</div>}
-                  {p.status === 'uploading' && <span className="p-status"><span className="spinner" /></span>}
-                  {p.status === 'error' && <span className="p-status err">!</span>}
-                  <button className="p-del" onClick={() => removePending(p.id)}>✕</button>
-                </div>
+                <PendingItem key={p.id} p={p} onRemove={() => removePending(p.id)} />
               ))}
             </div>
           )}
@@ -1140,6 +1190,20 @@ export default function App() {
                       {p !== pub && <button className="btn tiny ghost" onClick={() => startDm(p, n)}>Написать</button>}
                     </div>
                   ))}
+                </div>
+
+                <label className="label">Пригласить знакомых</label>
+                <div className="members">
+                  {contacts.filter(([p]) => !memberMap.has(p)).map(([p, n]) => (
+                    <div key={p} className="member-row">
+                      <div className="ava small">{initials(n)}</div>
+                      <div className="member-name">{n}</div>
+                      <button className="btn tiny" onClick={() => inviteMember(p, active)}>Пригласить</button>
+                    </div>
+                  ))}
+                  {contacts.filter(([p]) => !memberMap.has(p)).length === 0 && (
+                    <p className="muted small">Все знакомые уже здесь. Новых можно найти по @username.</p>
+                  )}
                 </div>
 
                 <label className="label">Переименовать</label>

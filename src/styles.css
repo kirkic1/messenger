@@ -410,3 +410,12 @@ button { cursor: pointer; }
   text-align: center; color: var(--muted); font-size: 13px;
   border-top: 1px solid #1b1e25; background: #101216;
 }
+
+/* chat list search */
+.list-search { margin: 4px 12px 8px; }
+
+/* pending voice */
+.p-voice {
+  background: rgba(59, 130, 246, .2); border: 1px solid rgba(59, 130, 246, .5);
+  color: #fff; border-radius: 10px; padding: 6px 8px; font-size: 12px; font-weight: 600;
+}
