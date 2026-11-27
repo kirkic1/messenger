@@ -403,3 +403,10 @@ button { cursor: pointer; }
 .search-results { display: flex; flex-direction: column; gap: 6px; max-height: 55vh; overflow-y: auto; margin-top: 6px; }
 .search-item { background: var(--panel2); border: none; border-radius: 12px; padding: 10px 12px; text-align: left; color: var(--text); }
 .search-item:active { background: #22262f; }
+
+/* channel read-only */
+.readonly-bar {
+  padding: 14px 16px calc(14px + env(safe-area-inset-bottom));
+  text-align: center; color: var(--muted); font-size: 13px;
+  border-top: 1px solid #1b1e25; background: #101216;
+}

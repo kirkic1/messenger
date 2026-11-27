@@ -452,6 +452,16 @@ export default function App() {
     setModal('chat')
   }
 
+  function createChannel() {
+    const name = chatName.trim() || 'Новый канал'
+    const chat = { id: randomId(8), key: genGroupKey(), name, type: 'channel', owner: pub, ts: Date.now() }
+    setDb((s) => ({ ...s, chats: [chat, ...s.chats] }))
+    setActiveId(chat.id)
+    setView('chat')
+    setChatName('')
+    setModal('chat')
+  }
+
   function joinByLink() {
     const p = parseInvite(joinInput.trim())
     if (!p) return flash('Ссылка не распознана')
@@ -843,7 +853,7 @@ export default function App() {
                     <button key={c.id} className={`chat-row ${u ? 'has-unread' : ''}`} onClick={() => openChat(c.id)}>
                       <div className={`ava ${isDm(c) ? 'dm' : ''}`}>{initials(c.name)}</div>
                       <div className="chat-meta">
-                        <div className="chat-name">{c.name}{isDm(c) && <span className="tag">личный</span>}</div>
+                        <div className="chat-name">{c.name}{isDm(c) ? <span className="tag">личный</span> : c.type === 'channel' ? <span className="tag">канал</span> : null}</div>
                         <div className="chat-preview">{last ? `${!isDm(c) && last.n ? last.n + ': ' : ''}${last.x || (last.a?.length ? '📎 Вложение' : '')}` : 'Нет сообщений'}</div>
                       </div>
                       <div className="chat-side">
@@ -870,7 +880,7 @@ export default function App() {
             <div className="chat-title">
               <div className="chat-title-name">{active.name}</div>
               <div className="muted small">
-                {isDm(active) ? (online ? 'личный чат · на связи' : 'личный чат · подключение…') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
+                {active.type === 'channel' ? 'канал' : isDm(active) ? (online ? 'личный чат · на связи' : 'личный чат · подключение…') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
               </div>
             </div>
             <button className="icon" onClick={() => { setSearchQuery(''); setModal('search') }}>🔍</button>
@@ -942,7 +952,7 @@ export default function App() {
             <div ref={endRef} />
           </main>
 
-          {pending.length > 0 && (
+          {pending.length > 0 && !(active.type === 'channel' && active.owner !== pub) && (
             <div className="pending">
               {pending.map((p) => (
                 <div key={p.id} className="pending-item">
@@ -958,7 +968,7 @@ export default function App() {
             </div>
           )}
 
-          {editing && (
+          {editing && !(active.type === 'channel' && active.owner !== pub) && (
             <div className="reply-bar">
               <div className="reply-info">
                 <div className="reply-author">Редактирование</div>
@@ -968,7 +978,7 @@ export default function App() {
             </div>
           )}
 
-          {replyTo && (
+          {replyTo && !(active.type === 'channel' && active.owner !== pub) && (
             <div className="reply-bar">
               <div className="reply-info">
                 <div className="reply-author">{replyTo.n || 'сообщение'}</div>
@@ -978,6 +988,10 @@ export default function App() {
             </div>
           )}
 
+          {active.type === 'channel' && active.owner !== pub ? (
+            <div className="readonly-bar">В канале публикует только автор</div>
+          ) : (
+            <>
           {recording ? (
             <div className="rec-bar">
               <span className="rec-dot" />
@@ -1012,6 +1026,8 @@ export default function App() {
 
           <input ref={photoRef} type="file" accept="image/*,video/*" multiple hidden onChange={onPickPhotos} />
           <input ref={fileRef} type="file" multiple hidden onChange={onPickFiles} />
+            </>
+          )}
         </>
       )}
 
@@ -1047,6 +1063,7 @@ export default function App() {
                 <h3>Новое</h3>
                 <button className="btn wide" onClick={() => { setSearchInput(''); setSearchResult(null); setModal('find') }}>Написать по @username</button>
                 <button className="btn ghost wide" onClick={() => { setChatName(''); setModal('create') }}>Создать группу</button>
+                <button className="btn ghost wide" onClick={() => { setChatName(''); setModal('createChannel') }}>Создать канал</button>
                 <button className="btn ghost wide" onClick={() => setModal('join')}>Присоединиться по ссылке</button>
               </>
             )}
@@ -1071,6 +1088,15 @@ export default function App() {
                   </div>
                 )}
                 <p className="muted small">Поиск идёт несколько секунд: запрос уходит на несколько серверов.</p>
+              </>
+            )}
+
+            {modal === 'createChannel' && (
+              <>
+                <h3>Новый канал</h3>
+                <input className="field" placeholder="Название канала" value={chatName} onChange={(e) => setChatName(e.target.value)} maxLength={48} autoFocus />
+                <button className="btn wide" onClick={createChannel}>Создать канал</button>
+                <p className="muted small">В канале публикует только автор. Подписчики читают. Ссылка-приглашение — в меню ⋯.</p>
               </>
             )}
 
