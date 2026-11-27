@@ -463,7 +463,7 @@ export default function App() {
       setDb((s) => {
         if (s.msgs[ev.id]) return s
         const unread = { ...(s.unread || {}) }
-        if (ev.pubkey !== pub && activeRef.current !== chatId && !payload.re && !payload.del && !payload.ed && !payload.pin && !payload.ty && !payload.rd) unread[chatId] = (unread[chatId] || 0) + 1
+        if (ev.pubkey !== pub && activeRef.current !== chatId && !payload.re && !payload.del && !payload.ed && payload.pin === undefined && !payload.ty && !payload.rd) unread[chatId] = (unread[chatId] || 0) + 1
         const avatars = payload.av ? { ...(s.avatars || {}), [ev.pubkey]: payload.av } : s.avatars
         return { ...s, avatars, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
       })
@@ -471,7 +471,7 @@ export default function App() {
       if (ev.pubkey !== pub && activeRef.current !== chatId && (payload.x || payload.a?.length)) {
         const c = dbRef.current.chats.find((x) => x.id === chatId)
         flash(`${payload.n || 'Сообщение'}${c ? ' · ' + c.name : ''}: ${(payload.x || 'вложение').slice(0, 50)}`)
-        beep()
+        if (!c || !c.muted) beep()
       }
       if (ev.pubkey !== pub) showNotify(chatId, payload)
       if (ev.pubkey !== pub && activeRef.current === chatId) sendRead()
@@ -521,7 +521,7 @@ export default function App() {
               chats = chats.map((c) => (c.id === chatId && c.auto !== false ? { ...c, name: p.n } : c))
             }
             const unread = { ...(s.unread || {}) }
-            if (activeRef.current !== chatId && !p.re && !p.del && !p.ed && !p.pin && !p.ty && !p.rd) unread[chatId] = (unread[chatId] || 0) + 1
+            if (activeRef.current !== chatId && !p.re && !p.del && !p.ed && p.pin === undefined && !p.ty && !p.rd) unread[chatId] = (unread[chatId] || 0) + 1
             const avatars = p.av ? { ...(s.avatars || {}), [ev.pubkey]: p.av } : s.avatars
             const msgs = { ...s.msgs }
             if (p.rd) {
@@ -759,7 +759,16 @@ export default function App() {
 
   function makePc(peer) {
     const pc = new RTCPeerConnection({
-      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }]
+      iceServers: [
+        { urls: 'stun:stun.l.google.com:19302' },
+        { urls: 'stun:stun1.l.google.com:19302' },
+        { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+        { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+        { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+      ],
+      iceCandidatePoolSize: 4,
+      bundlePolicy: 'max-bundle',
+      rtcpMuxPolicy: 'require'
     })
     pc.onconnectionstatechange = () => {
       const st = pc.connectionState
@@ -773,6 +782,22 @@ export default function App() {
       setRemoteStream(remoteStreamRef.current)
     }
     return pc
+  }
+
+  function tuneSenders(pc) {
+    for (const s of pc.getSenders()) {
+      try {
+        const kind = s.track && s.track.kind
+        const p = s.getParameters()
+        p.encodings = p.encodings && p.encodings.length ? p.encodings : [{}]
+        if (kind === 'audio') p.encodings[0].maxBitrate = 128000
+        if (kind === 'video') {
+          p.encodings[0].maxBitrate = 2500000
+          p.encodings[0].maxFramerate = 30
+        }
+        s.setParameters(p).catch(() => {})
+      } catch {}
+    }
   }
 
   function cleanupCall() {
@@ -800,11 +825,15 @@ export default function App() {
     if (!peer) return
     if (call || incoming) return flash('Уже идёт звонок')
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: video ? { facingMode: 'user' } : false })
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: video ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' } : false
+      })
       localStreamRef.current = stream
       const pc = makePc(peer)
       pcRef.current = pc
       stream.getTracks().forEach((t) => pc.addTrack(t, stream))
+      tuneSenders(pc)
       const offer = await pc.createOffer()
       await pc.setLocalDescription(offer)
       await sendSignal(peer, { t: 'offer', sdp: offer.sdp, video })
@@ -842,11 +871,15 @@ export default function App() {
     const inc = incoming
     if (!inc) return
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: inc.video ? { facingMode: 'user' } : false })
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+        video: inc.video ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' } : false
+      })
       localStreamRef.current = stream
       const pc = makePc(inc.peer)
       pcRef.current = pc
       stream.getTracks().forEach((t) => pc.addTrack(t, stream))
+      tuneSenders(pc)
       await pc.setRemoteDescription({ type: 'offer', sdp: inc.sdp })
       const queued = iceQueueRef.current
       iceQueueRef.current = []
@@ -1297,12 +1330,15 @@ export default function App() {
   async function startVnote() {
     setAttachOpen(false)
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user' }, audio: true })
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { width: { ideal: 720 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' },
+        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      })
       vnoteStreamRef.current = stream
       const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
         ? 'video/webm;codecs=vp9,opus'
         : MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : ''
-      const mr = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined)
+      const mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 2500000, audioBitsPerSecond: 96000 } : { videoBitsPerSecond: 2500000, audioBitsPerSecond: 96000 })
       const chunks = []
       const started = Date.now()
       let cancelled = false
@@ -1321,6 +1357,7 @@ export default function App() {
       vnoteRecRef.current = { mr, cancel: () => { cancelled = true } }
       setVnote({ state: 'rec' })
       vnoteTimerRef.current = setInterval(() => setVnoteSec(Math.floor((Date.now() - started) / 1000)), 500)
+      setTimeout(() => { try { if (mr.state === 'recording') mr.stop() } catch {} }, 60000)
     } catch { flash('Нет доступа к камере') }
   }
 
@@ -1406,7 +1443,7 @@ export default function App() {
       const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
         : MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : ''
-      const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 96000 } : { audioBitsPerSecond: 96000 })
+      const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 128000 } : { audioBitsPerSecond: 128000 })
       const chunks = []
       const started = Date.now()
       let cancelled = false
@@ -1527,10 +1564,10 @@ export default function App() {
     if (m.ed) {
       if (!edits[m.ed] || (m.at || 0) >= edits[m.ed].at) edits[m.ed] = { x: m.x, at: m.at || 0 }
     }
-    if (m.pin) pinEvents.push(m)
+    if (m.pin !== undefined) pinEvents.push(m)
   }
   const pinnedId = pinEvents.sort((a, b) => (b.at || 0) - (a.at || 0))[0]?.pin || ''
-  const isControl = (m) => m.re || m.del || m.ed || m.pin || m.ty || m.rd || m.gav
+  const isControl = (m) => m.re || m.del || m.ed || (m.pin !== undefined) || m.ty || m.rd || m.gav
   const messages = chatMsgs
     .filter((m) => !isControl(m) && !deleted.has(m.id) && !hidden.has(m.id))
     .map((m) => (edits[m.id] ? { ...m, x: edits[m.id].x, edited: true } : m))

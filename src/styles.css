@@ -77,7 +77,7 @@ button { cursor: pointer; }
 .chat-row:active { background: var(--panel); }
 .ava {
   width: 48px; height: 48px; border-radius: 50%; flex: 0 0 auto;
-  background: linear-gradient(135deg, #2563eb, #7c3aed);
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
   display: flex; align-items: center; justify-content: center;
   font-weight: 700; font-size: 18px; color: #fff;
 }
@@ -162,7 +162,7 @@ button { cursor: pointer; }
 }
 .msg.grouped .bubble { border-top-left-radius: 16px; }
 .msg.own .bubble {
-  background: linear-gradient(135deg, #2563eb, #4f46e5);
+  background: linear-gradient(135deg, var(--accent), var(--accent2));
   border-top-left-radius: 16px;
   border-top-right-radius: 6px;
 }
