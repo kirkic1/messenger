@@ -414,6 +414,19 @@ export default function App() {
         setTyping((t) => ({ ...t, [ev.pubkey]: { n: payload.n || 'Кто-то', until: Date.now() + 6000 } }))
         return
       }
+      if (payload.gav) {
+        setDb((s) => ({ ...s, chats: s.chats.map((c) => (c.id === chatId ? { ...c, avatar: payload.gav } : c)) }))
+        return
+      }
+      if (payload.rd) {
+        setDb((s) => {
+          const msgs = { ...s.msgs }
+          for (const [id, m] of Object.entries(msgs)) if (m.chatId === chatId && m.rd && m.pub === ev.pubkey) delete msgs[id]
+          msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, rd: payload.rd }
+          return { ...s, msgs }
+        })
+        return
+      }
       setDb((s) => {
         if (s.msgs[ev.id]) return s
         const unread = { ...(s.unread || {}) }
@@ -422,7 +435,6 @@ export default function App() {
         return { ...s, avatars, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
       })
       if (payload.rd) return
-      if (payload.gav) setDb((s) => ({ ...s, chats: s.chats.map((c) => (c.id === chatId ? { ...c, avatar: payload.gav } : c)) }))
       if (ev.pubkey !== pub && activeRef.current !== chatId && (payload.x || payload.a?.length)) {
         const c = dbRef.current.chats.find((x) => x.id === chatId)
         flash(`${payload.n || 'Сообщение'}${c ? ' · ' + c.name : ''}: ${(payload.x || 'вложение').slice(0, 50)}`)
@@ -478,7 +490,12 @@ export default function App() {
             const unread = { ...(s.unread || {}) }
             if (activeRef.current !== chatId && !p.re && !p.del && !p.ed && !p.pin && !p.ty && !p.rd) unread[chatId] = (unread[chatId] || 0) + 1
             const avatars = p.av ? { ...(s.avatars || {}), [ev.pubkey]: p.av } : s.avatars
-            return { ...s, chats, unread, avatars, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, av: p.av } } }
+            const msgs = { ...s.msgs }
+            if (p.rd) {
+              for (const [id, m] of Object.entries(msgs)) if (m.chatId === chatId && m.rd && m.pub === ev.pubkey) delete msgs[id]
+            }
+            msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, av: p.av }
+            return { ...s, chats, unread, avatars, msgs }
           })
           if (!p.rd && activeRef.current === chatId) sendRead()
         } catch {}
@@ -1053,13 +1070,17 @@ export default function App() {
       if (payload.ty) tags.push(['expiration', String(Math.floor(Date.now() / 1000) + 20)])
       ev = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags, content }, sk)
     }
-    setDb((s) => ({ ...s, msgs: { ...s.msgs, [ev.id]: { ...payload, id: ev.id, pub, chatId: chat.id, at: Date.now(), sent: false } } }))
+    const ephemeral = !!(payload.ty || payload.rd || payload.gav)
+    if (!ephemeral) setDb((s) => ({ ...s, msgs: { ...s.msgs, [ev.id]: { ...payload, id: ev.id, pub, chatId: chat.id, at: Date.now(), sent: false } } }))
     try {
       const ok = await publish(ev)
-      if (ok > 0) setDb((s) => (s.msgs[ev.id] ? { ...s, msgs: { ...s.msgs, [ev.id]: { ...s.msgs[ev.id], sent: true } } } : s))
-      else setDb((s) => ({ ...s, outbox: [...(s.outbox || []), ev] }))
+      if (ok > 0) {
+        if (!ephemeral) setDb((s) => (s.msgs[ev.id] ? { ...s, msgs: { ...s.msgs, [ev.id]: { ...s.msgs[ev.id], sent: true } } } : s))
+      } else if (!ephemeral) {
+        setDb((s) => ({ ...s, outbox: [...(s.outbox || []), ev] }))
+      }
     } catch {
-      setDb((s) => ({ ...s, outbox: [...(s.outbox || []), ev] }))
+      if (!ephemeral) setDb((s) => ({ ...s, outbox: [...(s.outbox || []), ev] }))
     }
   }
 
