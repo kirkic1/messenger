@@ -2,10 +2,6 @@
   "appId": "com.kirkic1.messenger",
   "appName": "Мессенджер",
   "webDir": "build-app",
-  "server": {
-    "url": "https://kirkic1.github.io/messenger/",
-    "cleartext": false
-  },
   "android": {
     "allowMixedContent": false,
     "backgroundColor": "#0e0f12"
