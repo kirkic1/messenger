@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools'
 import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/nip04'
-import { pool, publish, RELAYS } from './nostr'
+import { pool, publish, activeRelays } from './nostr'
 import { b64u, b64uDec, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
 import { compressImage, humanSize, mediaUrl, prime, renderEdited, storeBlob, uploadEncrypted } from './media'
@@ -557,7 +557,7 @@ export default function App() {
     }
 
     if (groups.length) {
-      closers.push(pool.subscribeMany(RELAYS, { kinds: [1], '#t': groups.map((c) => c.id), limit: 500 }, {
+      closers.push(pool.subscribeMany(activeRelays(), { kinds: [1], '#t': groups.map((c) => c.id), limit: 500 }, {
         onevent: async (ev) => {
           if (dead || dbRef.current.msgs[ev.id]) return
           const t = ev.tags.find((x) => x[0] === 't')?.[1]
@@ -574,7 +574,7 @@ export default function App() {
       }))
     }
 
-    closers.push(pool.subscribeMany(RELAYS, { kinds: [4], '#p': [pub], limit: 300 }, {
+    closers.push(pool.subscribeMany(activeRelays(), { kinds: [4], '#p': [pub], limit: 300 }, {
       onevent: async (ev) => {
         if (dead || dbRef.current.msgs[ev.id] || ev.pubkey === pub) return
         try {
@@ -635,7 +635,7 @@ export default function App() {
       }
     }))
 
-    closers.push(pool.subscribeMany(RELAYS, { kinds: [4], authors: [pub], limit: 300 }, {
+    closers.push(pool.subscribeMany(activeRelays(), { kinds: [4], authors: [pub], limit: 300 }, {
       onevent: async (ev) => {
         if (dead || dbRef.current.msgs[ev.id]) return
         const peer = ev.tags.find((t) => t[0] === 'p')?.[1]
@@ -658,7 +658,7 @@ export default function App() {
     const knownPubs = [...new Set(Object.values(dbRef.current.msgs).filter((m) => m.pub && m.pub !== pub).map((m) => m.pub))]
     if (knownPubs.length) {
       const since = Math.floor((Date.now() - 30 * 24 * 3600 * 1000) / 1000)
-      closers.push(pool.subscribeMany(RELAYS, { kinds: [1, 4], authors: knownPubs, since, limit: 500 }, {
+      closers.push(pool.subscribeMany(activeRelays(), { kinds: [1, 4], authors: knownPubs, since, limit: 500 }, {
         onevent: (ev) => {
           if (dead || dbRef.current.msgs[ev.id]) return
           for (const chat of dbRef.current.chats) {
@@ -1181,7 +1181,7 @@ export default function App() {
       if (!/^[a-z0-9_]{3,20}$/.test(u)) return resolve(null)
       const found = []
       let closed = false
-      const sub = pool.subscribeMany(RELAYS, { kinds: [1], '#t': ['msuser:' + u], limit: 20 }, {
+      const sub = pool.subscribeMany(activeRelays(), { kinds: [1], '#t': ['msuser:' + u], limit: 20 }, {
         onevent: (e) => {
           try {
             const c = JSON.parse(e.content)
@@ -1513,7 +1513,7 @@ export default function App() {
     if (!db.login) return flash('Сначала привяжи логин')
     try {
       const res = await fetch(WORKER + '/auth/otp/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: db.login }) })
-      flash(res.ok ? 'Код отправлен на ' + db.email : 'Не удалось отправить письмо')
+      flash(res.ok ? (db.tg ? 'Код отправлен в Telegram' : 'Код отправлен на ' + db.email) : 'Не удалось отправить')
     } catch { flash('Ошибка отправки') }
   }
 
@@ -1820,7 +1820,7 @@ export default function App() {
         let done = false
         let sub = null
         const finish = () => { if (done) return; done = true; try { sub && sub.close() } catch {}; resolve() }
-        sub = pool.subscribeMany(RELAYS, f, { onevent: (ev) => ingest(chat, ev), oneose: finish })
+        sub = pool.subscribeMany(activeRelays(), f, { onevent: (ev) => ingest(chat, ev), oneose: finish })
         setTimeout(finish, 4500)
       })
     }
@@ -3237,3 +3237,4 @@ export default function App() {
     </div>
   )
 }
+
