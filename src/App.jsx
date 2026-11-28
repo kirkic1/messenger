@@ -657,6 +657,9 @@ export default function App() {
   const recHoldRef = useRef(null)
   const recWasHoldRef = useRef(false)
   const recSwallowRef = useRef(false)
+  const recStartYRef = useRef(0)
+  const recLockedRef = useRef(false)
+  const [recLocked, setRecLocked] = useState(false)
   const sfxRef = useRef(null)
   const [profileUser, setProfileUser] = useState(null)
   const [remoteStream, setRemoteStream] = useState(null)
@@ -2793,10 +2796,12 @@ export default function App() {
   }
 
   function stopRec() {
+    setRecLocked(false); recLockedRef.current = false
     const r = recRef.current
     if (r && r.mr && r.mr.state === 'recording') r.mr.stop()
   }
   function cancelRec() {
+    setRecLocked(false); recLockedRef.current = false
     if (recRef.current) recRef.current.cancel()
     const r = recRef.current
     if (r && r.mr && r.mr.state === 'recording') r.mr.stop()
@@ -2805,6 +2810,7 @@ export default function App() {
   function onRecDown(e) {
     recWasHoldRef.current = false
     recSwallowRef.current = false
+    recStartYRef.current = e.clientY
     try { e.currentTarget.setPointerCapture(e.pointerId) } catch {}
     clearTimeout(recHoldRef.current)
     recHoldRef.current = setTimeout(() => {
@@ -2814,12 +2820,22 @@ export default function App() {
       else startVnote()
     }, 230)
   }
+  function onRecMove(e) {
+    if (!recWasHoldRef.current || recLockedRef.current) return
+    if (recStartYRef.current - e.clientY > 55) {
+      recLockedRef.current = true
+      setRecLocked(true)
+      sfx('tap')
+      try { navigator.vibrate?.(14) } catch {}
+    }
+  }
   function onRecUp() {
     clearTimeout(recHoldRef.current)
     recHoldRef.current = null
     if (!recWasHoldRef.current) return
     recWasHoldRef.current = false
     recSwallowRef.current = true
+    if (recLockedRef.current) { recLockedRef.current = false; return }
     sfx('tap')
     if (recModeRef.current === 'voice') stopRec()
     else stopVnote()
@@ -3249,7 +3265,7 @@ export default function App() {
                       touchRef.current = null
                       if (!t || t.moved || t.replied) return
                       const now = Date.now()
-                      if (lastTapRef.current.id === m.id && now - lastTapRef.current.t < 600) {
+                      if (lastTapRef.current.id === m.id && now - lastTapRef.current.t < 700) {
                         lastTapRef.current = { id: '', t: 0 }
                         const cur = reactions[m.id]?.['❤️']?.mine
                         react(m, cur ? '' : '❤️')
@@ -3341,10 +3357,12 @@ export default function App() {
                 <Icon name="attach" size={22} />
               </button>
               {recording ? (
-                <div className="rec-inline">
+                <div className={'rec-inline' + (recLocked ? ' locked' : '')}>
                   <span className="rec-dot" />
                   <span className="rec-time">{mmss(recSec)}</span>
-                  <span className="muted small">отпусти, чтобы отправить</span>
+                  {recLocked
+                    ? <span className="muted small">закреплено — можно не держать</span>
+                    : <span className="muted small rec-hint"><Icon name="chevron-up" size={14} /> вверх, чтобы закрепить</span>}
                 </div>
               ) : (
                 <textarea ref={inputRef} className="field composer-input" rows={1} placeholder="Сообщение" value={draft} onChange={(e) => { setDraft(e.target.value); sendTyping(); saveDraft(e.target.value) }} onKeyDown={(e) => { if (e.nativeEvent && e.nativeEvent.isComposing) return; if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }} maxLength={4000} />
@@ -3364,6 +3382,7 @@ export default function App() {
                     className="send mic"
                     type="button"
                     onPointerDown={onRecDown}
+                    onPointerMove={onRecMove}
                     onPointerUp={onRecUp}
                     onPointerCancel={onRecUp}
                     onClick={onRecTap}
