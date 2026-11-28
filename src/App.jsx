@@ -1035,22 +1035,31 @@ export default function App() {
     const name = nameArg || (active ? active.name : '')
     if (!peer) return
     if (call || incoming) return flash('Уже идёт звонок')
+    let stream = null
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: video ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' } : false
       })
-      localStreamRef.current = stream
+    } catch {
+      flash('Нет доступа к микрофону — звонок только на приём')
+    }
+    try {
       const pc = makePc(peer)
       pcRef.current = pc
-      stream.getTracks().forEach((t) => pc.addTrack(t, stream))
+      if (stream) {
+        localStreamRef.current = stream
+        stream.getTracks().forEach((t) => pc.addTrack(t, stream))
+      } else {
+        pc.addTransceiver('audio', { direction: 'recvonly' })
+      }
       tuneSenders(pc)
       const offer = await pc.createOffer()
       await pc.setLocalDescription(offer)
       await sendSignal(peer, { t: 'offer', sdp: offer.sdp, video })
       sendPush(db.sk, [peer], { title: video ? 'Видеозвонок' : 'Входящий звонок', body: db.name || 'Звонок', chatId: dmId(peer), tag: 'call' })
       setCall({ peer, name, state: 'outgoing', muted: false, video, facing: 'user' })
-    } catch { flash('Нет доступа к камере/микрофону') }
+    } catch { flash('Не удалось начать звонок') }
   }
 
   async function handleCallSignal(peer, sig, name) {
@@ -1092,15 +1101,24 @@ export default function App() {
     await ensurePerms()
     const inc = incoming
     if (!inc) return
+    let stream = null
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
+      stream = await navigator.mediaDevices.getUserMedia({
         audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         video: inc.video ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' } : false
       })
-      localStreamRef.current = stream
+    } catch {
+      flash('Нет доступа к микрофону — звонок только на приём')
+    }
+    try {
       const pc = makePc(inc.peer)
       pcRef.current = pc
-      stream.getTracks().forEach((t) => pc.addTrack(t, stream))
+      if (stream) {
+        localStreamRef.current = stream
+        stream.getTracks().forEach((t) => pc.addTrack(t, stream))
+      } else {
+        pc.addTransceiver('audio', { direction: 'recvonly' })
+      }
       tuneSenders(pc)
       await pc.setRemoteDescription({ type: 'offer', sdp: inc.sdp })
       const queued = iceQueueRef.current

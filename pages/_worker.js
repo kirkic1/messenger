@@ -91,7 +91,7 @@ async function sha256Hex(str) {
 
 async function getFcmAccessToken(env) {
   const now = Math.floor(Date.now() / 1000)
-  const cached = await env.PUSH_KV.get('fcm:access', 'json').catch(() => null)
+  const cached = await env.PUSH_KV.get('oauth:fcm', 'json').catch(() => null)
   if (cached && cached.exp > now + 60) return cached.token
   let sa = null
   try { sa = JSON.parse(env.FCM_SERVICE_ACCOUNT) } catch { return '' }
@@ -117,7 +117,7 @@ async function getFcmAccessToken(env) {
     })
     const data = await res.json().catch(() => null)
     if (!data || !data.access_token) return ''
-    await env.PUSH_KV.put('fcm:access', JSON.stringify({ token: data.access_token, exp: now + (data.expires_in || 3500) }), { expirationTtl: 3500 }).catch(() => {})
+    await env.PUSH_KV.put('oauth:fcm', JSON.stringify({ token: data.access_token, exp: now + (data.expires_in || 3500) }), { expirationTtl: 3500 }).catch(() => {})
     return data.access_token
   } catch {
     return ''
