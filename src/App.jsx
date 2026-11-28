@@ -457,6 +457,7 @@ export default function App() {
   const recModeRef = useRef('voice')
   const recHoldRef = useRef(null)
   const recWasHoldRef = useRef(false)
+  const recSwallowRef = useRef(false)
   const sfxRef = useRef(null)
   const [profileUser, setProfileUser] = useState(null)
   const [remoteStream, setRemoteStream] = useState(null)
@@ -2483,6 +2484,7 @@ export default function App() {
 
   function onRecDown(e) {
     recWasHoldRef.current = false
+    recSwallowRef.current = false
     try { e.currentTarget.setPointerCapture(e.pointerId) } catch {}
     clearTimeout(recHoldRef.current)
     recHoldRef.current = setTimeout(() => {
@@ -2497,12 +2499,13 @@ export default function App() {
     recHoldRef.current = null
     if (!recWasHoldRef.current) return
     recWasHoldRef.current = false
+    recSwallowRef.current = true
     sfx('tap')
     if (recModeRef.current === 'voice') stopRec()
     else stopVnote()
   }
   function onRecTap() {
-    if (recWasHoldRef.current) { recWasHoldRef.current = false; return }
+    if (recSwallowRef.current) { recSwallowRef.current = false; return }
     const next = recModeRef.current === 'voice' ? 'video' : 'voice'
     recModeRef.current = next
     setRecMode(next)
