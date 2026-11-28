@@ -347,7 +347,7 @@ export default function App() {
   const [online, setOnline] = useState(false)
   const [nameInput, setNameInput] = useState('')
   const [nsecInput, setNsecInput] = useState('')
-  const [authMode, setAuthMode] = useState('create')
+  const [authMode, setAuthMode] = useState('account')
   const [joinInput, setJoinInput] = useState('')
   const [chatName, setChatName] = useState('')
   const [showKey, setShowKey] = useState(false)
@@ -2059,8 +2059,15 @@ export default function App() {
       url, status: 'uploading', path: '', k: ''
     }
     if (!autoSend) setPending((list) => [...list, item])
+    const doUpload = async () => {
+      let lastErr = null
+      for (let i = 0; i < 3; i++) {
+        try { return await uploadEncrypted(blob, db.sk) } catch (e) { lastErr = e; await new Promise((r) => setTimeout(r, 1200 * (i + 1))) }
+      }
+      throw lastErr
+    }
     try {
-      const up = await uploadEncrypted(blob, db.sk)
+      const up = await doUpload()
       prime(up.path, url)
       storeBlob(up.path, blob)
       if (autoSend) {
@@ -2492,7 +2499,7 @@ export default function App() {
           <>
             <textarea className="field mono" rows={3} placeholder="nsec1..." value={nsecInput} onChange={(e) => setNsecInput(e.target.value)} />
             <button className="btn wide" onClick={loginWithKey}>Войти по ключу</button>
-            <button className="link" onClick={() => setAuthMode('create')}>Создать новый аккаунт</button>
+            <button className="link" onClick={() => { setAuthMode('account'); setAccountMode('register') }}>Создать новый аккаунт</button>
             <button className="link" onClick={() => setAuthMode('account')}>Войти по логину и паролю</button>
           </>
         ) : authMode === 'recover' ? (
@@ -2521,13 +2528,13 @@ export default function App() {
             <button className="link" onClick={() => setAccountMode(accountMode === 'register' ? 'login' : 'register')}>
               {accountMode === 'register' ? 'У меня уже есть аккаунт' : 'Создать новый аккаунт'}
             </button>
-            <button className="link" onClick={() => setAuthMode('create')}>Другие способы входа</button>
+            <button className="link" onClick={() => setAuthMode('login')}>У меня есть ключ доступа</button>
             {accountMode === 'login' && <button className="link" onClick={() => setAuthMode('recover')}>Забыли пароль?</button>}
             <p className="muted small">Один аккаунт на всех устройствах: логин и пароль восстанавливают ключ и чаты. Пароль не хранится — восстановить его нельзя.</p>
             <p className="muted small">Аккаунт создаётся один раз: нажми «Создать новый аккаунт», заполни имя и @username.</p>
           </>
         )}
-        <div className="foot muted small">Никаких серверов и регистраций. Только ключ.</div>
+        <div className="foot muted small">Сообщения шифруются на устройстве. Аккаунт восстанавливается по паролю или коду.</div>
         </div>
         {busy && <div className="busy"><span className="spinner" /> {busy}</div>}
         {toast && <div className="toast">{toast}</div>}
