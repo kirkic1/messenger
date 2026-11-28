@@ -148,6 +148,7 @@ input, textarea { outline: none; }
 }
 .avatar-btn:active { transform: scale(.9); }
 .avatar-btn .ava, .avatar-btn .ava-img { width: 38px !important; height: 38px !important; box-shadow: none; }
+.pin-mini { vertical-align: -1px; margin-right: 3px; color: var(--accent); }
 
 .icon {
   background: transparent; border: none; color: var(--text);

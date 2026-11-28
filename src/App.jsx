@@ -218,6 +218,13 @@ async function makePoster(file) {
   } catch { return '' }
 }
 
+function nameHue(name) {
+  const s = String(name || '?')
+  let h = 0
+  for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360
+  return h
+}
+
 function Avatar({ av, name, size = 48, sk }) {
   const [url, setUrl] = useState('')
   useEffect(() => {
@@ -227,7 +234,18 @@ function Avatar({ av, name, size = 48, sk }) {
     return () => { dead = true }
   }, [av?.path, sk])
   if (url) return <img className="ava-img" style={{ width: size, height: size }} src={url} alt="" />
-  return <div className="ava" style={{ width: size, height: size, fontSize: Math.round(size / 2.7) }}>{initials(name)}</div>
+  const hue = nameHue(name)
+  return (
+    <div
+      className="ava"
+      style={{
+        width: size, height: size, fontSize: Math.round(size / 2.7),
+        background: `linear-gradient(135deg, hsl(${hue} 68% 56%), hsl(${(hue + 42) % 360} 70% 46%))`
+      }}
+    >
+      {initials(name)}
+    </div>
+  )
 }
 
 function PendingItem({ p, onRemove }) {
