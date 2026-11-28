@@ -209,7 +209,8 @@ export default {
       const list = (Array.isArray(prev) ? prev : []).filter((t) => t.exp > Date.now()).slice(-4)
       list.push({ h, exp: Date.now() + 30 * 24 * 3600 * 1000 })
       await env.PUSH_KV.put('trust:' + login, JSON.stringify(list))
-      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '', otp: !!rec.otp, token })
+      const tgId = await env.PUSH_KV.get('tg:' + login)
+      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '', otp: !!rec.otp, tg: !!tgId, token })
     }
 
     if (request.method === 'POST' && url.pathname === '/auth/recover') {

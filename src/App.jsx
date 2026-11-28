@@ -1733,6 +1733,31 @@ export default function App() {
     setBusy('')
   }
 
+  async function makeRecovery() {
+    if (!db.sk || !db.login || !accountKeyRef.current) return flash('Доступно только для входа по логину')
+    setBusy('Создаём код…')
+    try {
+      const code = b64u(crypto.getRandomValues(new Uint8Array(32)))
+      const data = { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: code }
+      const blob = await seal(accountKeyRef.current, data)
+      const rblob = await seal(await deriveRecoveryKey(code, db.login), data)
+      const target = WORKER + '/auth/put'
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
+        body: JSON.stringify({ login: db.login, salt: accountSaltRef.current, blob, rblob })
+      })
+      if (!res.ok) throw new Error('put')
+      setDb((s) => ({ ...s, recovery: code }))
+      setRecoveryCode(code)
+      setModal('recovery')
+      flash('Код восстановления создан')
+    } catch {
+      flash('Не удалось создать код')
+    }
+    setBusy('')
+  }
+
   async function createAccount() {
     const name = nameInput.trim()
     const uname = unameInput.trim().replace(/^@/, '').toLowerCase()
@@ -3231,6 +3256,11 @@ export default function App() {
                   <button className="btn ghost wide" onClick={() => setShowKey(true)}>Показать ключ</button>
                 )}
                 <p className="muted small">Ключ = доступ к аккаунту. Сохрани его: после очистки браузера без ключа чаты не вернуть.</p>
+                {db.login ? (db.recovery ? (
+                  <p className="muted small">Код восстановления сохранён. Он нужен, если забудешь пароль.</p>
+                ) : (
+                  <button className="btn ghost wide" onClick={makeRecovery}>Создать код восстановления</button>
+                )) : null}
 
                 <div className="stats">
                   <div><span className="muted small">Чатов</span><b>{db.chats.length}</b></div>
