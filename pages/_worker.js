@@ -472,6 +472,51 @@ export default {
       return json({ ok: true })
     }
 
+    if (request.method === 'POST' && url.pathname === '/push/test') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      const web = await env.PUSH_KV.get('sub:' + pub, 'json')
+      const fcm = await env.PUSH_KV.get('fcm:' + pub, 'json')
+      const webList = Array.isArray(web) ? web : []
+      const fcmList = Array.isArray(fcm) ? fcm : []
+      const out = { web: webList.length, fcm: fcmList.length, webStatus: [], fcmStatus: [] }
+      const message = { data: { title: 'Проверка', body: 'Уведомления работают', chatId: 'test', tag: 'test' }, options: { ttl: 60, urgency: 'high' } }
+      if (webList.length && env.VAPID_PUBLIC && env.VAPID_PRIVATE) {
+        const vapid = { subject: env.VAPID_SUBJECT, publicKey: env.VAPID_PUBLIC, privateKey: env.VAPID_PRIVATE }
+        for (const s of webList) {
+          try {
+            const p = await buildPushPayload(message, s, vapid)
+            const r = await fetch(s.endpoint, p)
+            out.webStatus.push(r.status)
+          } catch { out.webStatus.push('err') }
+        }
+      }
+      if (fcmList.length && env.FCM_SERVICE_ACCOUNT) {
+        const access = await getFcmAccessToken(env)
+        let projectId = ''
+        try { projectId = JSON.parse(env.FCM_SERVICE_ACCOUNT).project_id } catch {}
+        if (!access) out.fcmStatus.push('no-access')
+        for (const t of fcmList) {
+          try {
+            const r = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
+              method: 'POST',
+              headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                message: {
+                  token: t,
+                  notification: { title: 'Проверка', body: 'Уведомления работают' },
+                  data: { chatId: 'test' },
+                  android: { priority: 'high', notification: { sound: 'default' } }
+                }
+              })
+            })
+            const txt = await r.text()
+            out.fcmStatus.push(r.status + ' ' + txt.slice(0, 90))
+          } catch { out.fcmStatus.push('err') }
+        }
+      }
+      return json({ ok: true, ...out })
+    }
+
     const token = env.YANDEX_TOKEN
     if (!token) return json({ error: 'storage not configured' }, 500)
 

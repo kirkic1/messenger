@@ -360,6 +360,7 @@ export default function App() {
   const [otpLogin, setOtpLogin] = useState('')
   const [tgUrl, setTgUrl] = useState('')
   const [highlightId, setHighlightId] = useState('')
+  const [diag, setDiag] = useState(null)
   const [searchInput, setSearchInput] = useState('')
   const [searchResult, setSearchResult] = useState(null)
   const [searching, setSearching] = useState(false)
@@ -516,6 +517,8 @@ export default function App() {
 
     const store = (chatId, ev, payload) => {
       if (payload.ty) {
+        const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
+        if (age > 30) return
         setTyping((t) => ({ ...t, [ev.pubkey]: { n: payload.n || 'Кто-то', until: Date.now() + 4500 } }))
         return
       }
@@ -582,9 +585,21 @@ export default function App() {
             return
           }
           const chatId = dmId(ev.pubkey)
-          if (p.call) { callHandlerRef.current?.(ev.pubkey, p.call, p.n); return }
-          if (p.pr) { setPresence((prev) => ({ ...prev, [ev.pubkey]: Date.now() })); return }
+          if (p.call) {
+            const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
+            if (age > 120) return
+            callHandlerRef.current?.(ev.pubkey, p.call, p.n)
+            return
+          }
+          if (p.pr) {
+            const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
+            if (age > 180) return
+            setPresence((prev) => ({ ...prev, [ev.pubkey]: Date.now() }))
+            return
+          }
           if (p.ty) {
+            const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
+            if (age > 30) return
             setTyping((t) => ({ ...t, [ev.pubkey]: { n: p.n || 'Кто-то', until: Date.now() + 4500 } }))
             return
           }
@@ -1475,6 +1490,22 @@ export default function App() {
       setDb((s) => ({ ...s, otp: next }))
       flash(next ? 'Код при входе включён' : 'Код при входе отключён')
     } catch { flash('Ошибка') }
+  }
+
+  async function testPush() {
+    try {
+      const target = WORKER + '/push/test'
+      const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) } })
+      const d = await res.json()
+      setDiag([
+        'Веб-подписок: ' + (d.web || 0) + (d.webStatus?.length ? ' (' + d.webStatus.join(',') + ')' : ''),
+        'Android (FCM): ' + (d.fcm || 0),
+        'FCM-ответ: ' + ((d.fcmStatus || []).join(' | ').slice(0, 120) || '—'),
+        'Токен на этом устройстве: ' + (localStorage.getItem('ms.fcmToken') ? 'есть' : 'нет'),
+        'Разрешение (веб): ' + (typeof Notification !== 'undefined' ? Notification.permission : 'нет')
+      ])
+      setModal('diag')
+    } catch { flash('Ошибка проверки пушей') }
   }
 
   async function testEmail() {
@@ -2761,6 +2792,14 @@ export default function App() {
               </>
             )}
 
+            {modal === 'diag' && diag && (
+              <>
+                <h3>Диагностика уведомлений</h3>
+                {diag.map((line, i) => <p key={i} className="muted small">{line}</p>)}
+                <button className="btn wide" onClick={() => { setDiag(null); setModal(null) }}>Понятно</button>
+              </>
+            )}
+
             {modal === 'tg' && (
               <>
                 <h3>Привязка Telegram</h3>
@@ -2839,6 +2878,9 @@ export default function App() {
                   </button>
                   <button className="settings-row" onClick={testEmail}>
                     <span>Отправить тестовый код</span><span className="settings-arrow">›</span>
+                  </button>
+                  <button className="settings-row" onClick={testPush}>
+                    <span>Отправить тестовый пуш</span><span className="settings-arrow">›</span>
                   </button>
                   {!db.login ? (
                     <button className="settings-row" onClick={() => { setLoginInput(''); setPassInput(''); setModal('bind') }}>
