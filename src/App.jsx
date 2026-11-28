@@ -814,7 +814,7 @@ function VideoPlayer({ url, trim, muted: initMuted, autoPlay, loop, bare }) {
       <div className="player-ctl">
         <button type="button" onClick={toggle}>{playing ? <Icon name="pause" size={20} /> : <Icon name="play" size={20} />}</button>
         <div className="player-seek" onClick={seek}><i style={{ width: prog * 100 + '%' }} /></div>
-        <span className="player-time">{mmss(Math.floor(total * prog))} / {mmss(Math.floor(total))}</span>
+        <span className="player-time">{total ? mmss(Math.floor(total * prog)) + ' / ' + mmss(Math.floor(total)) : '— / —'}</span>
         <button type="button" onClick={() => { const v = ref.current; if (v) { v.muted = !v.muted; setMuted(v.muted) } }}>{muted ? <Icon name="volume-off" size={19} /> : <Icon name="volume" size={19} />}</button>
         <button type="button" onClick={fs}><Icon name="fullscreen" size={19} /></button>
       </div>
@@ -2957,11 +2957,14 @@ export default function App() {
   const [gallerySel, setGallerySel] = useState([])
   const [galleryLoading, setGalleryLoading] = useState(false)
   const [galleryTried, setGalleryTried] = useState(false)
+  const [galTile, setGalTile] = useState(110)
 
   async function openGallery() {
     setAttachOpen(false)
     if (!Capacitor.isNativePlatform()) { photoRef.current?.click(); return }
     setGalleryOpen(true)
+    const gridW = Math.min(window.innerWidth || 390, 520) - 36
+    setGalTile(Math.max(72, Math.floor((gridW - 8) / 3)))
     if (galleryTried) return
     setGalleryTried(true)
     setGalleryLoading(true)
@@ -4603,7 +4606,7 @@ export default function App() {
                 {galleryItems.map((it) => {
                   const sel = gallerySel.includes(it.uri)
                   return (
-                    <button key={it.uri} className={'gal-item' + (sel ? ' sel' : '')} onClick={() => toggleGal(it.uri)}>
+                    <button key={it.uri} className={'gal-item' + (sel ? ' sel' : '')} style={{ height: galTile }} onClick={() => toggleGal(it.uri)}>
                       {it.thumbSrc
                         ? <img src={it.thumbSrc} alt="" loading="lazy" />
                         : it.kind === 'video'
