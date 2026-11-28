@@ -14,6 +14,9 @@ const NativeGallery = registerPlugin('Gallery')
 
 const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭', '😡', '🥳', '🔥', '❤️', '👍', '👎', '🎉', '🐱', '🐶', '🦊', '🐻', '🍕', '☕', '⚽', '🎮', '💯', '🤝', '🙏', '💪', '✨', '💩', '🤡']
 
+// Open schedule API for ТКПСТ (Tyumen). Public, CORS-enabled.
+const SCHED_API = 'https://api.thisishyum.ru/schedule_api/tyumen'
+
 const ACCENTS = [
   { id: 'blue', a: '#3b82f6', b: '#8b5cf6' },
   { id: 'green', a: '#10b981', b: '#22c55e' },
@@ -517,6 +520,123 @@ function Camera({ onClose, onShot }) {
   )
 }
 
+function Schedule({ group, onPick }) {
+  const [campuses, setCampuses] = useState(null)
+  const [q, setQ] = useState('')
+  const [week, setWeek] = useState('current')
+  const [data, setData] = useState(null)
+  const [loading, setLoading] = useState(false)
+  const [err, setErr] = useState('')
+  const [picking, setPicking] = useState(false)
+
+  useEffect(() => {
+    if (!group && !campuses) {
+      fetch(`${SCHED_API}/colleges/1/campuses`)
+        .then((r) => r.json())
+        .then((c) => setCampuses(Array.isArray(c) ? c : []))
+        .catch(() => setCampuses([]))
+    }
+  }, [group, campuses])
+
+  useEffect(() => {
+    if (!group) return
+    let dead = false
+    setLoading(true); setErr(''); setData(null)
+    fetch(`${SCHED_API}/groups/${group.id}/schedules?week=${week}`)
+      .then((r) => (r.ok ? r.json() : Promise.reject(new Error('http ' + r.status))))
+      .then((d) => { if (!dead) { setData(Array.isArray(d) ? d : []); setLoading(false) } })
+      .catch(() => { if (!dead) { setErr('Не удалось загрузить расписание'); setLoading(false) } })
+    return () => { dead = true }
+  }, [group && group.id, week])
+
+  if (!group || picking) {
+    const query = q.trim().toLowerCase()
+    return (
+      <div className="sched">
+        <div className="sched-head">
+          <h2>Расписание</h2>
+          {group && <button className="link" style={{ marginLeft: 'auto' }} onClick={() => setPicking(false)}>Назад</button>}
+        </div>
+        <p className="muted small" style={{ marginBottom: 10 }}>Выбери свою группу — расписание подтянется из открытого API колледжа ТКПСТ.</p>
+        <input className="field grp-search" placeholder="Поиск группы (например, ИС-24-1)" value={q} onChange={(e) => setQ(e.target.value)} />
+        {campuses === null ? (
+          <div className="sched-empty"><span className="spinner" /> Загружаю группы…</div>
+        ) : (
+          campuses.map((c) => {
+            const gs = (c.groups || []).filter((g) => !query || g.name.toLowerCase().includes(query))
+            if (!gs.length) return null
+            return (
+              <div key={c.campusId}>
+                <div className="grp-campus">{c.name}</div>
+                {gs.map((g) => (
+                  <button
+                    key={g.studentGroupId}
+                    className={'grp-item' + (group && group.id === g.studentGroupId ? ' on' : '')}
+                    onClick={() => { onPick({ id: g.studentGroupId, name: g.name, campus: c.name }); setPicking(false) }}
+                  >
+                    {g.name}
+                  </button>
+                ))}
+              </div>
+            )
+          })
+        )}
+      </div>
+    )
+  }
+
+  return (
+    <div className="sched">
+      <div className="sched-head">
+        <div className="grow">
+          <h2>Расписание</h2>
+          <button className="sched-group-btn" onClick={() => setPicking(true)}>
+            <Icon name="users" size={14} /> {group.name} <span className="muted">· сменить</span>
+          </button>
+        </div>
+      </div>
+      <div className="sched-week">
+        <div className="seg">
+          {[['previous', 'Пред.'], ['current', 'Эта неделя'], ['next', 'След.']].map(([v, l]) => (
+            <button key={v} className={week === v ? 'on' : ''} onClick={() => setWeek(v)}>{l}</button>
+          ))}
+        </div>
+      </div>
+      {loading && <div className="sched-empty"><span className="spinner" /> Загружаю…</div>}
+      {err && <div className="sched-empty">{err}</div>}
+      {data && !data.length && <div className="sched-empty">На эту неделю занятий нет.</div>}
+      {data && data.map((day) => {
+        const d = new Date(day.date)
+        const today = d.toDateString() === new Date().toDateString()
+        const lessons = [...(day.lessons || [])].sort((a, b) => (a.order || 0) - (b.order || 0))
+        return (
+          <div key={d.toISOString().slice(0, 10)} className={'sched-day' + (today ? ' today' : '')}>
+            <div className="sched-day-title">
+              <b>{d.toLocaleDateString('ru-RU', { weekday: 'long' })}</b>
+              <span>{today ? 'сегодня' : d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}</span>
+            </div>
+            {lessons.map((l, i) => (
+              <div key={i} className={'sched-lesson' + (today ? ' today' : '')}>
+                <div className="sched-num">{l.order || i + 1}</div>
+                <div className="sched-body">
+                  <div className="sched-title">{l.title || '—'}</div>
+                  <div className="sched-meta">
+                    {l.startTime && <span><Icon name="clock" size={12} /> {l.startTime.slice(0, 5)}–{(l.endTime || '').slice(0, 5)}</span>}
+                    {l.cabinet && <span><Icon name="location" size={12} /> {l.cabinet}</span>}
+                    {l.teacher && <span><Icon name="user" size={12} /> {l.teacher}</span>}
+                  </div>
+                  {l.replace && <div className="sched-repl">Замена: {[l.replace.title, l.replace.teacher, l.replace.cabinet].filter(Boolean).join(' · ')}</div>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )
+      })}
+      <p className="muted small center" style={{ marginTop: 14 }}>Данные: OpenScheduleApi · ТКПСТ</p>
+    </div>
+  )
+}
+
 function GeoItem({ at }) {
   const z = 15
   const n = Math.pow(2, z)
@@ -587,7 +707,7 @@ function VnZoom({ at, rect, sk, onClose }) {
     <div className="vn-zoom" onClick={onClose}>
       <div className={'vn-zoom-bg' + (on ? ' on' : '')} />
       <div className="vn-zoom-inner" style={{ width: size, height: size, ...style }} onClick={(e) => e.stopPropagation()}>
-        {url ? <video src={url} playsInline autoPlay loop controls /> : <span className="spinner" />}
+        {url ? <VideoPlayer url={url} autoPlay loop bare /> : <span className="spinner" />}
       </div>
       <button className="vn-viewer-close" onClick={onClose}><Icon name="close" size={24} /></button>
     </div>
@@ -605,14 +725,14 @@ function VnViewer({ at, sk, onClose }) {
   return (
     <div className="vn-viewer" onClick={onClose}>
       <div className="vn-viewer-inner" onClick={(e) => e.stopPropagation()}>
-        {url ? <video src={url} playsInline autoPlay loop controls /> : <span className="spinner" />}
+        {url ? <VideoPlayer url={url} autoPlay loop bare /> : <span className="spinner" />}
       </div>
       <button className="vn-viewer-close" onClick={onClose}><Icon name="close" size={24} /></button>
     </div>
   )
 }
 
-function VideoPlayer({ url, trim, muted: initMuted }) {
+function VideoPlayer({ url, trim, muted: initMuted, autoPlay, loop, bare }) {
   const ref = useRef(null)
   const [playing, setPlaying] = useState(false)
   const [prog, setProg] = useState(0)
@@ -654,12 +774,14 @@ function VideoPlayer({ url, trim, muted: initMuted }) {
   }
   const total = span || dur || 0
   return (
-    <div className={'player' + (idle && playing ? ' idle' : '')} onMouseMove={bump} onTouchStart={bump}>
+    <div className={'player' + (idle && playing ? ' idle' : '') + (bare ? ' bare' : '')} onMouseMove={bump} onTouchStart={bump}>
       <video
         ref={ref}
         src={url}
         playsInline
         preload="metadata"
+        autoPlay={autoPlay}
+        loop={loop}
         muted={muted}
         onLoadedMetadata={(e) => { const v = e.currentTarget; setDur(v.duration || 0); if (span) { try { v.currentTime = t0 } catch {} } }}
         onTimeUpdate={(e) => {
@@ -675,6 +797,7 @@ function VideoPlayer({ url, trim, muted: initMuted }) {
         onClick={toggle}
       />
       {!playing && <span className="player-big"><Icon name="play" size={30} /></span>}
+      {!bare && (
       <div className="player-ctl">
         <button type="button" onClick={toggle}>{playing ? <Icon name="pause" size={20} /> : <Icon name="play" size={20} />}</button>
         <div className="player-seek" onClick={seek}><i style={{ width: prog * 100 + '%' }} /></div>
@@ -682,6 +805,7 @@ function VideoPlayer({ url, trim, muted: initMuted }) {
         <button type="button" onClick={() => { const v = ref.current; if (v) { v.muted = !v.muted; setMuted(v.muted) } }}>{muted ? <Icon name="volume-off" size={19} /> : <Icon name="volume" size={19} />}</button>
         <button type="button" onClick={fs}><Icon name="fullscreen" size={19} /></button>
       </div>
+      )}
     </div>
   )
 }
@@ -767,6 +891,7 @@ function MediaItem({ at, sk, onPhoto, onVnote }) {
 export default function App() {
   const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], avatars: {}, avatar: null, sound: true, notify: true, drafts: {} })
   const [view, setView] = useState('list')
+  const [tab, setTab] = useState('chats')
   const [activeId, setActiveId] = useState(null)
   const [modal, setModal] = useState(null)
   const [draft, setDraft] = useState('')
@@ -3423,6 +3548,8 @@ export default function App() {
             </div>
           </header>
 
+          {tab === 'chats' ? (
+          <>
           <main className="list">
             {!db.username && (
               <div className="banner" onClick={() => { setNameInput(db.name); setUnameInput(''); setShowKey(false); setModal('profile') }}>
@@ -3491,6 +3618,15 @@ export default function App() {
           <div className="fab-row">
             <button className="fab" onClick={() => setModal('new')} title="Новое"><Icon name="plus" size={26} stroke={2.2} /></button>
           </div>
+          </>
+          ) : (
+            <Schedule group={db.scheduleGroup} onPick={(g) => setDb((s) => ({ ...s, scheduleGroup: g }))} />
+          )}
+
+          <nav className="tabbar">
+            <button className={tab === 'chats' ? 'on' : ''} onClick={() => setTab('chats')}><Icon name="chat" size={22} /> Чаты</button>
+            <button className={tab === 'schedule' ? 'on' : ''} onClick={() => setTab('schedule')}><Icon name="clock" size={22} /> Расписание</button>
+          </nav>
         </>
       )}
 
