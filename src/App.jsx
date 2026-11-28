@@ -1017,6 +1017,7 @@ export default function App() {
   const olderRef = useRef(false)
   const anchorRef = useRef(null)
   const galGenRef = useRef(0)
+  const galGridRef = useRef(null)
   const handledCallsRef = useRef(new Set())
   const accountKeyRef = useRef(null)
   const accountSaltRef = useRef('')
@@ -1108,6 +1109,16 @@ export default function App() {
     if (d > 0) el.scrollTop += d
     a.h = el.scrollHeight
   }, [Object.keys(db.msgs).length])
+
+  // Gallery tiles: measure the real grid width so tiles are exactly square
+  // (the Android WebView does not honour aspect-ratio).
+  useLayoutEffect(() => {
+    if (!galleryOpen) return
+    const g = galGridRef.current
+    if (!g) return
+    const w = g.clientWidth
+    if (w) setGalTile(Math.max(72, Math.floor((w - 8) / 3)))
+  }, [galleryOpen, galleryItems.length])
 
   // invite link on open
   useEffect(() => {
@@ -4602,7 +4613,7 @@ export default function App() {
             {galleryLoading ? (
               <div className="gal-loading"><span className="spinner" /> Загружаю…</div>
             ) : galleryItems.length ? (
-              <div className="gal-grid">
+              <div className="gal-grid" ref={galGridRef}>
                 {galleryItems.map((it) => {
                   const sel = gallerySel.includes(it.uri)
                   return (
