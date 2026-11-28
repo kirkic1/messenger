@@ -1203,6 +1203,8 @@ export default function App() {
   const galGenRef = useRef(0)
   const galGridRef = useRef(null)
   const noAnimRef = useRef(new Set())
+  const openedAtRef = useRef(0)
+  const lastActiveRef = useRef(null)
   const handledCallsRef = useRef(new Set())
   const accountKeyRef = useRef(null)
   const accountSaltRef = useRef('')
@@ -1289,7 +1291,7 @@ export default function App() {
         const d = await res.json()
         const vt = Date.parse(d.version || '')
         const bt = typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : 0
-        if (!dead && vt && bt && vt > bt + 90000) setUpdateInfo(d)
+        if (!dead && vt && bt && vt > bt + 1800000) setUpdateInfo(d)
       } catch {}
     }
     check()
@@ -3721,6 +3723,8 @@ export default function App() {
     .filter((m) => !isControl(m) && !deleted.has(m.id) && !hidden.has(m.id))
     .map((m) => (edits[m.id] ? { ...m, x: edits[m.id].x, edited: true } : m))
     .sort((a, b) => (a.at || 0) - (b.at || 0))
+  // Animate only messages that arrive while the chat is open, not the whole history on open.
+  if (lastActiveRef.current !== activeId) { lastActiveRef.current = activeId; openedAtRef.current = Date.now() }
   const pinnedMsg = messages.find((m) => m.id === pinnedId) || null
   const reactions = {}
   {
@@ -4032,7 +4036,7 @@ export default function App() {
                 <div key={m.id} id={'m-' + m.id}>
                   {newDay && <div className="day">{dayLabel(m.at)}</div>}
                   <div
-                    className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''} ${tail ? 'tail' : ''} ${highlightId === m.id ? 'highlight' : ''} ${noAnimRef.current.has(m.id) ? 'no-anim' : ''}`}
+                    className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''} ${tail ? 'tail' : ''} ${highlightId === m.id ? 'highlight' : ''} ${(!((m.at || 0) > openedAtRef.current - 2000) || noAnimRef.current.has(m.id)) ? 'no-anim' : ''}`}
                     onContextMenu={(e) => { e.preventDefault(); setSheet(m) }}
                     onDoubleClick={() => { const cur = reactions[m.id]?.['❤️']?.mine; react(m, cur ? '' : '❤️'); if (!cur) burstHeart(m.id) }}
                     onTouchStart={(e) => {
