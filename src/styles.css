@@ -270,6 +270,7 @@ input, textarea { outline: none; }
   background-size: 160px 160px;
 }
 .msg { display: flex; flex-direction: column; align-items: flex-start; max-width: 100%; animation: bubbleIn .32s var(--ease-out) both; }
+.msg.no-anim { animation: none !important; }
 .msg.own { align-items: flex-end; animation-name: bubbleOut; }
 .msg.grouped { margin-top: -1px; }
 @keyframes bubbleIn { from { opacity: 0; transform: translate(-26px, 12px) scale(.92) } to { opacity: 1; transform: none } }
@@ -319,6 +320,9 @@ input, textarea { outline: none; }
 .bubble.has-media .text { padding: 2px 6px; }
 .bubble.has-media .meta { padding: 0 4px; }
 .bubble.sticker-bubble { background: transparent !important; box-shadow: none; padding: 2px; }
+.bubble:has(.videonote) { background: transparent !important; box-shadow: none !important; padding: 0 !important; }
+.bubble:has(.videonote)::before, .bubble:has(.videonote)::after { display: none !important; }
+.msg:has(.videonote) .meta { background: rgba(0, 0, 0, .45); border-radius: var(--pill); padding: 0 6px; }
 .msg .bubble .fwd { font-size: 12px; opacity: .85; border-left: 2px solid currentColor; padding-left: 8px; margin-bottom: 4px; }
 
 .attachments { display: flex; flex-direction: column; gap: 4px; }
@@ -348,7 +352,7 @@ input, textarea { outline: none; }
 
 /* voice */
 .voice-wrap { display: flex; flex-direction: column; }
-.voice { display: flex; align-items: center; gap: 10px; min-width: 210px; padding: 2px; }
+.voice { display: flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 2px; }
 .voice-play {
   width: 42px; height: 42px; border-radius: 50%; flex: 0 0 auto;
   background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff;
@@ -357,11 +361,11 @@ input, textarea { outline: none; }
 }
 .voice-play:active { transform: scale(.9); }
 .msg.own .voice-play { background: rgba(255, 255, 255, .24); }
-.voice-bars { flex: 1; display: flex; align-items: center; gap: 2px; height: 26px; cursor: pointer; }
-.voice-bars span { width: 2.5px; border-radius: 2px; background: currentColor; transition: opacity .18s; }
-.voice-time { font-size: 11.5px; color: var(--muted); }
+.voice-bars { flex: 1 1 0; min-width: 0; overflow: hidden; display: flex; align-items: center; gap: 2px; height: 26px; cursor: pointer; }
+.voice-bars span { width: 2.5px; flex: 0 0 auto; border-radius: 2px; background: currentColor; transition: opacity .18s; }
+.voice-time { flex: 0 0 auto; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .msg.own .voice-time { color: rgba(255, 255, 255, .82); }
-.voice-rate { font-size: 11px; font-weight: 700; background: rgba(127, 139, 158, .22); padding: 2px 7px; border-radius: var(--pill); }
+.voice-rate { flex: 0 0 auto; font-size: 11px; font-weight: 700; background: rgba(127, 139, 158, .22); padding: 2px 7px; border-radius: var(--pill); }
 .voice-tr { font-size: 11.5px; color: var(--muted); margin-top: 4px; text-align: left; }
 .msg.own .voice-tr { color: rgba(255, 255, 255, .8); }
 .voice-text { font-size: 13px; margin-top: 6px; padding: 8px 10px; background: rgba(127, 139, 158, .12); border-radius: 10px; }
@@ -730,6 +734,7 @@ input, textarea { outline: none; }
 .profile-row { display: flex; align-items: center; gap: 14px; padding: 6px 2px 14px; }
 .profile-name { font-weight: 700; font-size: 18px; }
 .banner { background: var(--panel2); border-radius: var(--r); padding: 14px; margin-bottom: 12px; }
+.update-banner { display: flex; align-items: center; justify-content: center; gap: 8px; width: 100%; background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; border: none; font-size: 14px; font-weight: 600; text-align: center; animation: popIn .3s var(--spring); }
 
 /* auth */
 .auth {
@@ -758,7 +763,22 @@ input, textarea { outline: none; }
 .editor-top { display: flex; align-items: center; justify-content: space-between; padding: calc(10px + var(--safe-t)) 12px 10px; }
 .editor-title { font-weight: 650; }
 .editor-stage { flex: 1; display: flex; align-items: center; justify-content: center; overflow: hidden; padding: 10px; }
-.editor-stage img { max-width: 100%; max-height: 100%; border-radius: 12px; transition: transform .25s var(--ease), filter .25s; }
+.editor-canvas-wrap { position: relative; display: inline-flex; max-width: 100%; max-height: 100%; transition: transform .25s var(--ease); }
+.editor-stage img { max-width: 100%; max-height: 100%; border-radius: 12px; transition: filter .25s; display: block; user-select: none; -webkit-user-drag: none; }
+.editor-canvas { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 12px; touch-action: none; }
+.editor-canvas.active { cursor: crosshair; }
+.editor-tools { display: flex; gap: 8px; padding: 8px 12px 0; justify-content: center; }
+.tool-btn { width: 44px; height: 44px; border-radius: 12px; background: var(--panel2); border: 1px solid var(--line); color: var(--text); display: flex; align-items: center; justify-content: center; transition: transform .16s var(--spring), background .18s; }
+.tool-btn.on { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; border-color: transparent; }
+.tool-btn:disabled { opacity: .4; }
+.editor-opt { display: flex; align-items: center; gap: 10px; padding: 10px 12px 0; }
+.editor-opt .field { flex: 1; }
+.swatches { display: flex; gap: 6px; flex: 0 0 auto; }
+.swatch { width: 26px; height: 26px; border-radius: 50%; border: 2px solid transparent; transition: transform .15s var(--spring); }
+.swatch.on { border-color: #fff; box-shadow: 0 0 0 2px var(--accent); }
+.emoji-row { display: flex; gap: 4px; overflow-x: auto; }
+.emoji-btn { font-size: 24px; padding: 4px 6px; border-radius: 10px; background: none; border: none; }
+.emoji-btn.on { background: var(--panel2); }
 .editor-filters { display: flex; gap: 8px; overflow-x: auto; padding: 12px; }
 .editor-bottom { display: flex; gap: 10px; align-items: center; padding: 10px 12px calc(16px + var(--safe-b)); }
 .trim-wrap { padding: 12px 16px calc(18px + var(--safe-b)); display: flex; flex-direction: column; gap: 12px; animation: slideUp .3s var(--ease-out); }

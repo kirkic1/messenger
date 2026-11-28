@@ -5,7 +5,7 @@ import Icon from './Icons'
 import { pool, publish, activeRelays } from './nostr'
 import { b64u, b64uDec, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
-import { compressImage, humanSize, mediaUrl, prime, renderEdited, storeBlob, uploadEncrypted } from './media'
+import { compressImage, humanSize, mediaUrl, prime, renderAnnotated, renderEdited, storeBlob, uploadEncrypted } from './media'
 import { registerPush, registerFcmToken, sendPush, pushStatus, unsubscribePush, nip98Header, WORKER } from './push'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 
@@ -137,11 +137,12 @@ function Voice({ at, sk }) {
   const bars = at.wv && at.wv.length ? at.wv : pseudoWave(at.path || 'x')
 
   useEffect(() => {
+    if (at.url) { setUrl(at.url); return }
     if (!sk) return
     let dead = false
     mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
     return () => { dead = true }
-  }, [sk, at.path])
+  }, [sk, at.path, at.url])
 
   useEffect(() => {
     const a = audioRef.current
@@ -650,6 +651,184 @@ function Schedule({ group, onPick }) {
   )
 }
 
+const BRUSH_COLORS = ['#ff3b30', '#ffcc00', '#34c759', '#0a84ff', '#af52de', '#ffffff', '#111111']
+const EDITOR_EMOJI = ['😀', '😂', '😍', '😎', '🤔', '😭', '😡', '🔥', '❤️', '👍', '👎', '🎉', '✨', '💩', '🐱', '🍕']
+
+function PhotoEditor({ ed, onCancel, onSend }) {
+  const imgRef = useRef(null)
+  const canvasRef = useRef(null)
+  const drawRef = useRef(null)
+  const [rot, setRot] = useState(ed.rot || 0)
+  const [filter, setFilter] = useState(ed.filter || 'none')
+  const [caption, setCaption] = useState(ed.caption || '')
+  const [tool, setTool] = useState('none')
+  const [color, setColor] = useState('#ff3b30')
+  const [size, setSize] = useState(8)
+  const [annos, setAnnos] = useState([])
+  const [emoji, setEmoji] = useState('😀')
+  const [textVal, setTextVal] = useState('')
+  const [dim, setDim] = useState({ w: 0, h: 0 })
+  const fcss = (PHOTO_FILTERS.find((x) => x.id === filter) || PHOTO_FILTERS[0]).css
+
+  function sizeCanvas() {
+    const img = imgRef.current
+    const c = canvasRef.current
+    if (!img || !c) return
+    const w = img.clientWidth || 0
+    const h = img.clientHeight || 0
+    if (w && h && (c.width !== w || c.height !== h)) { c.width = w; c.height = h; setDim({ w, h }) }
+  }
+  useEffect(() => {
+    const t = setTimeout(sizeCanvas, 60)
+    window.addEventListener('resize', sizeCanvas)
+    return () => { clearTimeout(t); window.removeEventListener('resize', sizeCanvas) }
+  }, [ed.url])
+  useEffect(() => { const t = setTimeout(sizeCanvas, 30); return () => clearTimeout(t) }, [rot])
+
+  useEffect(() => {
+    const c = canvasRef.current
+    if (!c) return
+    const ctx = c.getContext('2d')
+    ctx.clearRect(0, 0, c.width, c.height)
+    for (const a of annos) {
+      if (a.t === 'draw' && a.pts.length) {
+        ctx.strokeStyle = a.color; ctx.lineWidth = a.size; ctx.lineJoin = 'round'; ctx.lineCap = 'round'
+        ctx.beginPath()
+        a.pts.forEach(([u, v], i) => { const x = u * c.width, y = v * c.height; if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y) })
+        ctx.stroke()
+      } else if (a.t === 'text') {
+        ctx.font = `600 ${a.size}px -apple-system, "Segoe UI", Roboto, sans-serif`
+        ctx.fillStyle = a.color; ctx.textBaseline = 'top'
+        ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = a.size * 0.18
+        a.text.split('\n').forEach((line, li) => ctx.fillText(line, a.x * c.width, a.y * c.height + li * a.size))
+        ctx.shadowBlur = 0
+      } else if (a.t === 'emoji') {
+        ctx.font = `${a.size}px sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
+        ctx.fillText(a.e, a.x * c.width, a.y * c.height)
+        ctx.textAlign = 'left'
+      }
+    }
+  }, [annos, dim])
+
+  function uv(e) {
+    const c = canvasRef.current
+    const r = c.getBoundingClientRect()
+    const cx = r.left + r.width / 2, cy = r.top + r.height / 2
+    const dx = e.clientX - cx, dy = e.clientY - cy
+    const a = -(rot * Math.PI) / 180
+    const lx = dx * Math.cos(a) - dy * Math.sin(a)
+    const ly = dx * Math.sin(a) + dy * Math.cos(a)
+    return [Math.max(0, Math.min(1, (lx + c.width / 2) / c.width)), Math.max(0, Math.min(1, (ly + c.height / 2) / c.height))]
+  }
+
+  function onDown(e) {
+    const c = canvasRef.current
+    if (!c) return
+    if (tool === 'brush') {
+      e.preventDefault()
+      try { c.setPointerCapture(e.pointerId) } catch {}
+      const [u, v] = uv(e)
+      const stroke = { t: 'draw', color, size, pts: [[u, v]] }
+      drawRef.current = stroke
+      setAnnos((a) => [...a, stroke])
+      const ctx = c.getContext('2d')
+      ctx.strokeStyle = color; ctx.lineWidth = size; ctx.lineJoin = 'round'; ctx.lineCap = 'round'
+      ctx.beginPath(); ctx.moveTo(u * c.width, v * c.height); ctx.lineTo(u * c.width + 0.01, v * c.height + 0.01); ctx.stroke()
+    } else if (tool === 'text' && textVal.trim()) {
+      const [u, v] = uv(e)
+      setAnnos((a) => [...a, { t: 'text', x: u, y: v, text: textVal.trim(), color, size: 26 }])
+      setTextVal('')
+    } else if (tool === 'emoji') {
+      const [u, v] = uv(e)
+      setAnnos((a) => [...a, { t: 'emoji', x: u, y: v, e: emoji, size: 44 }])
+    }
+  }
+  function onMove(e) {
+    if (tool !== 'brush' || !drawRef.current) return
+    e.preventDefault()
+    const c = canvasRef.current
+    const [u, v] = uv(e)
+    drawRef.current.pts.push([u, v])
+    const ctx = c.getContext('2d')
+    ctx.strokeStyle = color; ctx.lineWidth = size; ctx.lineJoin = 'round'; ctx.lineCap = 'round'
+    ctx.lineTo(u * c.width, v * c.height); ctx.stroke()
+  }
+  function onUp() { drawRef.current = null }
+
+  const canSend = !!(annos.length || rot !== (ed.rot || 0) || filter !== 'none' || caption.trim())
+
+  return (
+    <div className="editor">
+      <div className="editor-top">
+        <button className="icon" onClick={onCancel}><Icon name="close" size={20} /></button>
+        <span className="editor-title">Редактор</span>
+        <button className="btn small" onClick={() => onSend({ rot, filter, caption, annos, displayW: dim.w })}>Отправить</button>
+      </div>
+      <div className="editor-stage">
+        <div className="editor-canvas-wrap" style={{ transform: `rotate(${rot}deg)` }}>
+          <img ref={imgRef} src={ed.url} alt="" onLoad={sizeCanvas} style={{ filter: fcss }} draggable={false} />
+          <canvas
+            ref={canvasRef}
+            className={'editor-canvas' + (tool !== 'none' ? ' active' : '')}
+            onPointerDown={onDown}
+            onPointerMove={onMove}
+            onPointerUp={onUp}
+            onPointerCancel={onUp}
+          />
+        </div>
+      </div>
+
+      <div className="editor-tools">
+        <button className={'tool-btn' + (tool === 'brush' ? ' on' : '')} onClick={() => setTool(tool === 'brush' ? 'none' : 'brush')}><Icon name="edit" size={20} /></button>
+        <button className={'tool-btn' + (tool === 'text' ? ' on' : '')} onClick={() => setTool(tool === 'text' ? 'none' : 'text')}><Icon name="transcribe" size={20} /></button>
+        <button className={'tool-btn' + (tool === 'emoji' ? ' on' : '')} onClick={() => setTool(tool === 'emoji' ? 'none' : 'emoji')}><Icon name="smile" size={20} /></button>
+        <button className="tool-btn" onClick={() => setRot((r) => (r + 90) % 360)} title="Повернуть"><Icon name="flip" size={20} /></button>
+        <button className="tool-btn" disabled={!annos.length} onClick={() => setAnnos((a) => a.slice(0, -1))} title="Отменить"><Icon name="reply" size={20} /></button>
+        <button className="tool-btn" disabled={!annos.length} onClick={() => setAnnos([])} title="Очистить"><Icon name="trash" size={20} /></button>
+      </div>
+
+      {tool === 'brush' && (
+        <div className="editor-opt">
+          <div className="swatches">
+            {BRUSH_COLORS.map((c) => (
+              <button key={c} className={'swatch' + (color === c ? ' on' : '')} style={{ background: c }} onClick={() => setColor(c)} />
+            ))}
+          </div>
+          <input type="range" min="3" max="26" value={size} onChange={(e) => setSize(Number(e.target.value))} />
+        </div>
+      )}
+      {tool === 'text' && (
+        <div className="editor-opt">
+          <input className="field" placeholder="Текст — потом ткни на фото" value={textVal} onChange={(e) => setTextVal(e.target.value)} />
+          <div className="swatches">
+            {BRUSH_COLORS.map((c) => (
+              <button key={c} className={'swatch' + (color === c ? ' on' : '')} style={{ background: c }} onClick={() => setColor(c)} />
+            ))}
+          </div>
+        </div>
+      )}
+      {tool === 'emoji' && (
+        <div className="editor-opt">
+          <div className="emoji-row">
+            {EDITOR_EMOJI.map((e) => (
+              <button key={e} className={'emoji-btn' + (emoji === e ? ' on' : '')} onClick={() => setEmoji(e)}>{e}</button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      <div className="editor-filters">
+        {PHOTO_FILTERS.map((f) => (
+          <button key={f.id} className={`chip ${filter === f.id ? 'active' : ''}`} onClick={() => setFilter(f.id)}>{f.name}</button>
+        ))}
+      </div>
+      <div className="editor-bottom">
+        <input className="field" placeholder="Подпись к фото" value={caption} onChange={(e) => setCaption(e.target.value)} />
+      </div>
+    </div>
+  )
+}
+
 function GeoItem({ at }) {
   const z = 15
   const n = Math.pow(2, z)
@@ -675,11 +854,12 @@ function VideoNote({ at, sk, onExpand }) {
   const [playing, setPlaying] = useState(false)
   const ref = useRef(null)
   useEffect(() => {
+    if (at.url) { setUrl(at.url); return }
     if (!sk) return
     let dead = false
     mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
     return () => { dead = true }
-  }, [sk, at.path])
+  }, [sk, at.path, at.url])
   const open = () => {
     if (!onExpand) return
     const r = ref.current?.getBoundingClientRect()
@@ -698,11 +878,12 @@ function VnZoom({ at, rect, sk, onClose }) {
   const [url, setUrl] = useState('')
   const [on, setOn] = useState(false)
   useEffect(() => {
+    if (at.url) { setUrl(at.url); return }
     if (!sk) return
     let dead = false
     mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
     return () => { dead = true }
-  }, [sk, at.path])
+  }, [sk, at.path, at.url])
   useEffect(() => { const t = setTimeout(() => setOn(true), 24); return () => clearTimeout(t) }, [])
   const vw = window.innerWidth
   const vh = window.innerHeight
@@ -730,11 +911,12 @@ function VnZoom({ at, rect, sk, onClose }) {
 function VnViewer({ at, sk, onClose }) {
   const [url, setUrl] = useState('')
   useEffect(() => {
+    if (at.url) { setUrl(at.url); return }
     if (!sk) return
     let dead = false
     mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
     return () => { dead = true }
-  }, [sk, at.path])
+  }, [sk, at.path, at.url])
   return (
     <div className="vn-viewer" onClick={onClose}>
       <div className="vn-viewer-inner" onClick={(e) => e.stopPropagation()}>
@@ -905,6 +1087,7 @@ export default function App() {
   const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], avatars: {}, avatar: null, sound: true, notify: true, drafts: {} })
   const [view, setView] = useState('list')
   const [tab, setTab] = useState('chats')
+  const [updateInfo, setUpdateInfo] = useState(null)
   const [activeId, setActiveId] = useState(null)
   const [modal, setModal] = useState(null)
   const [draft, setDraft] = useState('')
@@ -1019,6 +1202,7 @@ export default function App() {
   const anchorRef = useRef(null)
   const galGenRef = useRef(0)
   const galGridRef = useRef(null)
+  const noAnimRef = useRef(new Set())
   const handledCallsRef = useRef(new Set())
   const accountKeyRef = useRef(null)
   const accountSaltRef = useRef('')
@@ -1094,6 +1278,24 @@ export default function App() {
     const t = setTimeout(() => { const el = messagesRef.current; if (el) el.scrollTop = el.scrollHeight }, 90)
     return () => clearTimeout(t)
   }, [activeId])
+
+  // Check for a new build and offer an in-app update.
+  useEffect(() => {
+    let dead = false
+    const check = async () => {
+      try {
+        const res = await fetch(WORKER + '/latest')
+        if (!res.ok) return
+        const d = await res.json()
+        const vt = Date.parse(d.version || '')
+        const bt = typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : 0
+        if (!dead && vt && bt && vt > bt + 90000) setUpdateInfo(d)
+      } catch {}
+    }
+    check()
+    const t = setInterval(check, 3 * 60 * 60 * 1000)
+    return () => { dead = true; clearInterval(t) }
+  }, [])
   useEffect(() => {
     if (!atBottom) return
     const el = messagesRef.current
@@ -2514,7 +2716,7 @@ export default function App() {
     return payload.a?.length ? 'вложение' : ''
   }
 
-  async function sendRaw(payload, chatArg) {
+  async function sendRaw(payload, chatArg, replaceId) {
     const chat = chatArg || active
     if (!chat || !db.sk) return
     const sk = hexToBytes(db.sk)
@@ -2534,7 +2736,13 @@ export default function App() {
       ev = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags, content }, sk)
     }
     const ephemeral = !!(payload.ty || payload.rd || payload.gav || (payload.av && !payload.x && !payload.a))
-    if (!ephemeral) setDb((s) => ({ ...s, msgs: { ...s.msgs, [ev.id]: { ...payload, id: ev.id, pub, chatId: chat.id, at: Date.now(), sent: false } } }))
+    if (replaceId) noAnimRef.current.add(ev.id)
+    if (!ephemeral) setDb((s) => {
+      const msgs = { ...s.msgs }
+      if (replaceId) delete msgs[replaceId]
+      msgs[ev.id] = { ...payload, id: ev.id, pub, chatId: chat.id, at: Date.now(), sent: false }
+      return { ...s, msgs }
+    })
     try {
       const ok = await publish(ev)
       if (ok > 0) {
@@ -2753,18 +2961,36 @@ export default function App() {
       }
       throw lastErr
     }
+
+    // Auto-send (voice / video note): show the message instantly with the local file,
+    // then upload in the background and swap in the real attachment.
+    if (autoSend) {
+      const chatId = activeRef.current
+      const chat = (dbRef.current.chats || []).find((c) => c.id === chatId)
+      const localId = 'local_' + id
+      const att = { kind, url, name: item.name, mime: item.mime, size: item.size, w, h, dur: extra.dur, wv: extra.wv, tr: extra.tr, poster: extra.poster }
+      setDb((s) => ({ ...s, msgs: { ...s.msgs, [localId]: { id: localId, pub, chatId, at: Date.now(), sent: false, uploading: true, n: dbRef.current.name || 'Без имени', u: dbRef.current.username || '', a: [att] } } }))
+      try {
+        const up = await doUpload()
+        prime(up.path, url)
+        storeBlob(up.path, blob)
+        const realAtt = { kind, path: up.path, k: up.k, name: item.name, mime: item.mime, size: item.size, w, h, dur: extra.dur, wv: extra.wv, tr: extra.tr }
+        if (chat) await sendRaw({ n: dbRef.current.name || 'Без имени', u: dbRef.current.username || '', x: '', ts: Date.now(), i: randomId(6), a: [realAtt] }, chat, localId)
+        else setDb((s) => { const c = { ...s.msgs }; delete c[localId]; return { ...s, msgs: c } })
+      } catch {
+        setDb((s) => ({ ...s, msgs: { ...s.msgs, [localId]: { ...(s.msgs[localId] || {}), uploading: false, failed: true } } }))
+        flash('Не удалось отправить — проверь связь')
+      }
+      return
+    }
+
     try {
       const up = await doUpload()
       prime(up.path, url)
       storeBlob(up.path, blob)
-      if (autoSend) {
-        await send('', [{ kind, path: up.path, k: up.k, name: item.name, mime: item.mime, size: item.size, w, h, dur: extra.dur, wv: extra.wv, tr: extra.tr }])
-      } else {
-        setPending((list) => list.map((p) => (p.id === id ? { ...p, ...up, status: 'ready' } : p)))
-      }
+      setPending((list) => list.map((p) => (p.id === id ? { ...p, ...up, status: 'ready' } : p)))
     } catch {
-      if (autoSend) flash('Не удалось отправить голосовое')
-      else setPending((list) => list.map((p) => (p.id === id ? { ...p, status: 'error' } : p)))
+      setPending((list) => list.map((p) => (p.id === id ? { ...p, status: 'error' } : p)))
     }
   }
 
@@ -2932,22 +3158,35 @@ export default function App() {
     }
   }
 
-  async function sendEditor() {
-    if (!editor) return
-    const { file, rot, filter, caption } = editor
-    const f = PHOTO_FILTERS.find((x) => x.id === filter) || PHOTO_FILTERS[0]
+  async function sendEditor(opts) {
+    const ed = editor
+    if (!ed) return
     setEditor(null)
     setBusy('Отправка фото…')
     try {
-      const blob = await renderEdited(file, rot, f.css)
+      const fcss = (PHOTO_FILTERS.find((x) => x.id === (opts?.filter || ed.filter)) || PHOTO_FILTERS[0]).css
+      const blob = await renderAnnotated(ed.file, opts?.rot ?? ed.rot, fcss, opts?.annos || [], opts?.displayW || 0)
       const up = await uploadEncrypted(blob, db.sk)
       storeBlob(up.path, blob)
       setBusy('')
-      await send(caption, [{ kind: 'photo', ...up, name: 'photo.jpg', mime: 'image/jpeg', size: blob.size }])
+      await send(opts?.caption || '', [{ kind: 'photo', ...up, name: 'photo.jpg', mime: 'image/jpeg', size: blob.size }])
     } catch {
       setBusy('')
       flash('Не удалось отправить фото')
     }
+  }
+
+  async function updateApp() {
+    const url = (updateInfo && updateInfo.url) || (WORKER + '/apk')
+    if (Capacitor.isNativePlatform()) {
+      setBusy('Скачиваю обновление…')
+      try {
+        await Perms.install({ url })
+        setBusy('')
+        return
+      } catch { setBusy('') }
+    }
+    try { window.open(url, '_blank') } catch {}
   }
 
   async function clearMediaCache() {
@@ -2964,16 +3203,7 @@ export default function App() {
     if (!blob) return
     if (blob.size < 1000) { setVnote(null); return flash('Кружок пустой — попробуй ещё раз') }
     setVnote(null)
-    setBusy('Отправка кружка…')
-    try {
-      const up = await uploadEncrypted(blob, db.sk)
-      storeBlob(up.path, blob)
-      setBusy('')
-      await send('', [{ kind: 'videonote', ...up, name: 'videonote', mime: blob.type || 'video/webm', size: blob.size, dur }])
-    } catch {
-      setBusy('')
-      flash('Не удалось отправить кружок')
-    }
+    await addPending('videonote', blob, { dur, name: 'videonote', autoSend: true })
   }
 
   const [galleryOpen, setGalleryOpen] = useState(false)
@@ -3675,6 +3905,11 @@ export default function App() {
                 Придумай @username — чтобы друзья могли найти тебя и написать.
               </div>
             )}
+            {updateInfo && (
+              <button className="banner update-banner" onClick={updateApp}>
+                <Icon name="arrow-down" size={18} /> Доступно обновление мессенджера — нажми, чтобы скачать
+              </button>
+            )}
             {db.chats.length === 0 && (
               <div className="empty">
                 <div className="empty-icon"><Icon name="chat" size={38} /></div>
@@ -3797,7 +4032,7 @@ export default function App() {
                 <div key={m.id} id={'m-' + m.id}>
                   {newDay && <div className="day">{dayLabel(m.at)}</div>}
                   <div
-                    className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''} ${tail ? 'tail' : ''} ${highlightId === m.id ? 'highlight' : ''}`}
+                    className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''} ${tail ? 'tail' : ''} ${highlightId === m.id ? 'highlight' : ''} ${noAnimRef.current.has(m.id) ? 'no-anim' : ''}`}
                     onContextMenu={(e) => { e.preventDefault(); setSheet(m) }}
                     onDoubleClick={() => { const cur = reactions[m.id]?.['❤️']?.mine; react(m, cur ? '' : '❤️'); if (!cur) burstHeart(m.id) }}
                     onTouchStart={(e) => {
@@ -4443,27 +4678,7 @@ export default function App() {
         </div>
       )}
 
-      {editor && (
-        <div className="editor">
-          <div className="editor-top">
-            <button className="icon" onClick={() => setEditor(null)}><Icon name="close" size={20} /></button>
-            <span className="editor-title">Редактор</span>
-            <button className="btn small" onClick={sendEditor}>Отправить</button>
-          </div>
-          <div className="editor-stage">
-            <img src={editor.url} alt="" style={{ transform: `rotate(${editor.rot}deg)`, filter: (PHOTO_FILTERS.find((x) => x.id === editor.filter) || PHOTO_FILTERS[0]).css }} />
-          </div>
-          <div className="editor-filters">
-            {PHOTO_FILTERS.map((f) => (
-              <button key={f.id} className={`chip ${editor.filter === f.id ? 'active' : ''}`} onClick={() => setEditor((e) => ({ ...e, filter: f.id }))}>{f.name}</button>
-            ))}
-          </div>
-          <div className="editor-bottom">
-            <button className="btn ghost small" onClick={() => setEditor((e) => ({ ...e, rot: (e.rot + 90) % 360 }))}>⟳ Повернуть</button>
-            <input className="field" placeholder="Подпись к фото" value={editor.caption} onChange={(e) => setEditor((ed) => ({ ...ed, caption: e.target.value }))} />
-          </div>
-        </div>
-      )}
+      {editor && <PhotoEditor ed={editor} onCancel={() => setEditor(null)} onSend={sendEditor} />}
 
       {incoming && (
         <div className="call-screen">

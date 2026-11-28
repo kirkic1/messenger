@@ -228,9 +228,37 @@ export default {
       return json({ rblob: rec.rblob || '' })
     }
 
+    // Public update endpoints: serve the latest APK through Cloudflare so it is
+    // reachable from anywhere (GitHub can be slow/blocked for some Russian ISPs).
+    if (request.method === 'GET' && url.pathname === '/latest') {
+      try {
+        const r = await fetch('https://api.github.com/repos/kirkic1/messenger/releases/tags/apk-latest', {
+          headers: { 'User-Agent': 'messenger-update', Accept: 'application/vnd.github+json' }
+        })
+        if (!r.ok) return json({ error: 'latest', status: r.status }, 502)
+        const rel = await r.json()
+        const asset = (rel.assets || [])[0] || {}
+        return json({ version: rel.updated_at || rel.published_at || '', size: asset.size || 0, url: url.origin + '/apk' })
+      } catch {
+        return json({ error: 'latest failed' }, 502)
+      }
+    }
+
+    if (request.method === 'GET' && url.pathname === '/apk') {
+      const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk', { redirect: 'follow' })
+      if (!r.ok) return json({ error: 'apk', status: r.status }, 502)
+      return new Response(r.body, {
+        headers: {
+          ...CORS,
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Content-Disposition': 'attachment; filename="messenger.apk"',
+          'Cache-Control': 'no-store'
+        }
+      })
+    }
+
     const pub = checkAuth(request, url)
     if (!pub) return json({ error: 'unauthorized' }, 401)
-
     // Voice transcription via Groq Whisper (key stored as a worker secret).
     if (request.method === 'POST' && url.pathname === '/transcribe') {
       if (!env.GROQ_KEY) return json({ error: 'transcribe not configured' }, 500)

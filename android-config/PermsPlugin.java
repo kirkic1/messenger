@@ -1,6 +1,12 @@
 package com.kirkic1.messenger;
 
 import android.Manifest;
+import android.content.Context;
+import android.content.Intent;
+import android.net.Uri;
+import android.os.Build;
+
+import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PermissionState;
@@ -10,6 +16,12 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 @CapacitorPlugin(
     name = "Perms",
@@ -38,5 +50,58 @@ public class PermsPlugin extends Plugin {
         ret.put("microphone", getPermissionState("microphone") == PermissionState.GRANTED);
         ret.put("camera", getPermissionState("camera") == PermissionState.GRANTED);
         call.resolve(ret);
+    }
+
+    // Downloads an APK and opens the system installer. Used for in-app updates.
+    @PluginMethod
+    public void install(PluginCall call) {
+        final String url = call.getString("url");
+        if (url == null || url.isEmpty()) { call.reject("no url"); return; }
+        final Context ctx = getContext();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    File dir = new File(ctx.getExternalFilesDir(null), "apk");
+                    if (!dir.exists()) dir.mkdirs();
+                    File out = new File(dir, "messenger-update.apk");
+                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                    c.setInstanceFollowRedirects(true);
+                    c.setConnectTimeout(20000);
+                    c.setReadTimeout(60000);
+                    c.connect();
+                    int code = c.getResponseCode();
+                    if (code >= 400) { call.reject("download " + code); return; }
+                    InputStream in = c.getInputStream();
+                    FileOutputStream fo = new FileOutputStream(out);
+                    byte[] buf = new byte[65536];
+                    int r;
+                    while ((r = in.read(buf)) > 0) fo.write(buf, 0, r);
+                    fo.close();
+                    in.close();
+                    if (out.length() < 10000) { call.reject("bad apk"); return; }
+                    final File apk = out;
+                    getActivity().runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apk);
+                                Intent i = new Intent(Intent.ACTION_VIEW);
+                                i.setDataAndType(uri, "application/vnd.android.package-archive");
+                                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                                ctx.startActivity(i);
+                                JSObject ret = new JSObject();
+                                ret.put("ok", true);
+                                call.resolve(ret);
+                            } catch (Exception e) {
+                                call.reject("install: " + e.getMessage());
+                            }
+                        }
+                    });
+                } catch (Exception e) {
+                    call.reject("download: " + e.getMessage());
+                }
+            }
+        }).start();
     }
 }

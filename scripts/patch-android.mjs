@@ -1,4 +1,4 @@
-import { writeFileSync, mkdirSync, copyFileSync, existsSync, rmSync } from 'node:fs'
+import { writeFileSync, mkdirSync, copyFileSync, existsSync, rmSync, readFileSync } from 'node:fs'
 
 const dir = 'android/app/src/main/java/com/kirkic1/messenger'
 mkdirSync(dir, { recursive: true })
@@ -53,6 +53,46 @@ public class MainActivity extends BridgeActivity {
 `
 writeFileSync(dir + '/MainActivity.java', mainActivity)
 console.log('MainActivity written')
+
+// FileProvider so the in-app updater can hand the downloaded APK to the installer.
+const xmlDir = 'android/app/src/main/res/xml'
+mkdirSync(xmlDir, { recursive: true })
+writeFileSync(
+  xmlDir + '/file_paths.xml',
+  `<?xml version="1.0" encoding="utf-8"?>
+<paths>
+  <external-files-path name="apk" path="." />
+  <cache-path name="cache" path="." />
+  <files-path name="files" path="." />
+</paths>
+`
+)
+console.log('file_paths.xml written')
+
+try {
+  const manifestPath = 'android/app/src/main/AndroidManifest.xml'
+  let m = readFileSync(manifestPath, 'utf8')
+  if (!m.includes('FileProvider')) {
+    const provider =
+      `    <provider
+      android:name="androidx.core.content.FileProvider"
+      android:authorities="\${applicationId}.fileprovider"
+      android:exported="false"
+      android:grantUriPermissions="true">
+      <meta-data
+        android:name="android.support.FILE_PROVIDER_PATHS"
+        android:resource="@xml/file_paths" />
+    </provider>
+`
+    m = m.replace('</application>', provider + '  </application>')
+    writeFileSync(manifestPath, m)
+    console.log('FileProvider added to manifest')
+  } else {
+    console.log('FileProvider already present')
+  }
+} catch (e) {
+  console.log('manifest patch failed:', e.message)
+}
 
 const mipmaps = { mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 }
 for (const name of Object.keys(mipmaps)) {

@@ -201,6 +201,81 @@ export async function renderEdited(file, rotation = 0, filterCss = 'none', max =
   return blob || file
 }
 
+// Renders the photo with rotation/filter plus the editor annotations (brush strokes,
+// text, emoji). Annotation coordinates are normalised (0..1) in the image's own space.
+export async function renderAnnotated(file, rotation = 0, filterCss = 'none', annos = [], displayW = 0, max = 1600, quality = 0.85) {
+  let bmp
+  try { bmp = await createImageBitmap(file) } catch { return file }
+  const rot = ((rotation % 360) + 360) % 360
+  const swap = rot === 90 || rot === 270
+  const srcW = bmp.width
+  const srcH = bmp.height
+  const outW0 = swap ? srcH : srcW
+  const outH0 = swap ? srcW : srcH
+  const scale = Math.min(1, max / Math.max(outW0, outH0))
+  const w = Math.max(1, Math.round(outW0 * scale))
+  const h = Math.max(1, Math.round(outH0 * scale))
+  const canvas = document.createElement('canvas')
+  canvas.width = w
+  canvas.height = h
+  const ctx = canvas.getContext('2d')
+  ctx.fillStyle = '#000'
+  ctx.fillRect(0, 0, w, h)
+  try { ctx.filter = filterCss } catch {}
+  ctx.translate(w / 2, h / 2)
+  ctx.rotate((rot * Math.PI) / 180)
+  const dw = (swap ? h : w)
+  const dh = (swap ? w : h)
+  ctx.drawImage(bmp, -dw / 2, -dh / 2, dw, dh)
+  ctx.setTransform(1, 0, 0, 1, 0, 0)
+  ctx.filter = 'none'
+
+  const mapUV = (u, v) => {
+    const lx = u * dw - dw / 2
+    const ly = v * dh - dh / 2
+    const r = (rot * Math.PI) / 180
+    return [w / 2 + (lx * Math.cos(r) - ly * Math.sin(r)), h / 2 + (lx * Math.sin(r) + ly * Math.cos(r))]
+  }
+  const k = displayW ? dw / displayW : 1
+  for (const a of annos) {
+    if (a.t === 'draw' && a.pts && a.pts.length) {
+      ctx.strokeStyle = a.color || '#ff3b30'
+      ctx.lineWidth = Math.max(1, (a.size || 8) * k)
+      ctx.lineJoin = 'round'
+      ctx.lineCap = 'round'
+      ctx.beginPath()
+      a.pts.forEach(([u, v], i) => {
+        const [x, y] = mapUV(u, v)
+        if (i === 0) ctx.moveTo(x, y)
+        else ctx.lineTo(x, y)
+      })
+      ctx.stroke()
+    } else if (a.t === 'text' && a.text) {
+      const size = Math.max(8, (a.size || 26) * k)
+      ctx.font = `600 ${size}px -apple-system, "Segoe UI", Roboto, sans-serif`
+      ctx.fillStyle = a.color || '#fff'
+      ctx.textBaseline = 'top'
+      ctx.shadowColor = 'rgba(0,0,0,.55)'
+      ctx.shadowBlur = size * 0.18
+      a.text.split('\n').forEach((line, li) => {
+        const [x, y] = mapUV(a.x, a.y + (li * size) / (dh || 1))
+        ctx.fillText(line, x, y)
+      })
+      ctx.shadowBlur = 0
+    } else if (a.t === 'emoji' && a.e) {
+      const size = Math.max(12, (a.size || 44) * k)
+      const [x, y] = mapUV(a.x, a.y)
+      ctx.font = `${size}px sans-serif`
+      ctx.textAlign = 'center'
+      ctx.textBaseline = 'middle'
+      ctx.fillText(a.e, x, y)
+      ctx.textAlign = 'left'
+    }
+  }
+  const blob = await new Promise((res) => canvas.toBlob((b) => res(b), 'image/jpeg', quality))
+  return blob || file
+}
+
 export function humanSize(n) {
   if (!n) return ''
   if (n < 1024) return n + ' Б'
