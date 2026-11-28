@@ -87,6 +87,11 @@ input, textarea { outline: none; }
   100% { transform: translate3d(5%, -2%, 0) scale(1.1) rotate(-5deg) }
 }
 .list, .messages, .composer, .top, .fab { position: relative; z-index: 1; }
+.chat-screen { flex: 1; display: flex; flex-direction: column; min-height: 0; animation: chatIn .34s var(--ease-out); }
+@keyframes chatIn {
+  from { opacity: 0; transform: translateX(22px) scale(.985) }
+  to { opacity: 1; transform: none }
+}
 
 /* ============ ripple ============ */
 .icon, .btn, .call-btn, .sticker-btn, .react-btn, .send, .chip, .fab, .chat-row, .settings-row, .member-row, .search-item { position: relative; }

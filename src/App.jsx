@@ -3186,7 +3186,7 @@ export default function App() {
       )}
 
       {view === 'chat' && active && (
-        <>
+        <div className="chat-screen" key={active.id}>
           <header className="top">
             <button className="icon" onClick={() => { sfx('close'); persistDraft(draft); setView('list'); setActiveId(null); setDraft(''); setPending([]); setReplyTo(null); setEditing(null) }}><Icon name="back" size={22} /></button>
             <div className="chat-title" onClick={() => { if (isDm(active)) openUser(active.peer, active.name); else { setChatName(active.name); setModal(active.type === 'saved' ? 'chatsaved' : 'chat') } }}>
@@ -3261,9 +3261,12 @@ export default function App() {
                     onTouchCancel={() => { clearTimeout(lpRef.current); touchRef.current = null }}
                     onTouchEnd={() => {
                       clearTimeout(lpRef.current)
-                      const t = touchRef.current
                       touchRef.current = null
-                      if (!t || t.moved || t.replied) return
+                    }}
+                  >
+                    {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
+                    <div className={`bubble ${m.a?.length ? 'has-media' : ''} ${isSticker ? 'sticker-bubble' : ''}`} onClick={() => {
+                      if (own && m.failed) { retryMsg(m); return }
                       const now = Date.now()
                       if (lastTapRef.current.id === m.id && now - lastTapRef.current.t < 700) {
                         lastTapRef.current = { id: '', t: 0 }
@@ -3273,10 +3276,7 @@ export default function App() {
                       } else {
                         lastTapRef.current = { id: m.id, t: now }
                       }
-                    }}
-                  >
-                    {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
-                    <div className={`bubble ${m.a?.length ? 'has-media' : ''} ${isSticker ? 'sticker-bubble' : ''}`} onClick={() => { if (own && m.failed) retryMsg(m) }}>
+                    }}>
                       {m.st ? <div className="sticker">{m.st}</div> : null}
                       {m.r && (
                         <div className="quote" onClick={() => { setHighlightId(m.r.id); document.getElementById('m-' + m.r.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(() => setHighlightId(''), 1300) }}>
@@ -3373,7 +3373,7 @@ export default function App() {
                 if (canSend && uploading) return <button className="send" type="button" disabled><span className="spinner" /></button>
                 if (canSend) return <button className="send" type="submit"><Icon name="send" size={21} /></button>
                 if (recording) return (
-                  <button className="send rec" type="button" onPointerUp={onRecUp} onPointerCancel={onRecUp} onClick={stopRec} title="Отправить">
+                  <button className="send rec" type="button" onPointerMove={onRecMove} onPointerUp={onRecUp} onPointerCancel={onRecUp} onClick={stopRec} title="Отправить">
                     <Icon name="send" size={21} />
                   </button>
                 )
@@ -3417,7 +3417,7 @@ export default function App() {
           <input ref={groupAvRef} type="file" accept="image/*" hidden onChange={onPickGroupAvatar} />
             </>
           )}
-        </>
+        </div>
       )}
 
       <input ref={avatarRef} type="file" accept="image/*" hidden onChange={onPickAvatar} />
