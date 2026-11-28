@@ -128,7 +128,7 @@ export default {
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
       const token = String((body && body.token) || '')
-      if (rec.email) {
+      if (rec.email && rec.otp) {
         let trusted = false
         if (token) {
           const list = await env.PUSH_KV.get('trust:' + login, 'json')
@@ -139,7 +139,7 @@ export default {
         }
         if (!trusted) return json({ otp: true, hint: maskEmail(rec.email) })
       }
-      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '' })
+      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '', otp: !!rec.otp })
     }
 
     if (request.method === 'POST' && url.pathname === '/auth/otp/request') {
@@ -182,7 +182,7 @@ export default {
       const list = (Array.isArray(prev) ? prev : []).filter((t) => t.exp > Date.now()).slice(-4)
       list.push({ h, exp: Date.now() + 30 * 24 * 3600 * 1000 })
       await env.PUSH_KV.put('trust:' + login, JSON.stringify(list))
-      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '', token })
+      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '', otp: !!rec.otp, token })
     }
 
     if (request.method === 'POST' && url.pathname === '/auth/recover') {
@@ -213,7 +213,7 @@ export default {
       const key = 'acct:' + login
       const exists = await env.PUSH_KV.get(key)
       if (exists) return json({ error: 'login taken' }, 409)
-      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || '', email: normEmail(body.email), pub, updatedAt: Date.now() }))
+      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || '', email: normEmail(body.email), otp: body.otp === true, pub, updatedAt: Date.now() }))
       return json({ ok: true })
     }
 
@@ -344,7 +344,7 @@ export default {
       const rec = await env.PUSH_KV.get(key, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
       if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
-      await env.PUSH_KV.put(key, JSON.stringify({ ...rec, email, updatedAt: Date.now() }))
+      await env.PUSH_KV.put(key, JSON.stringify({ ...rec, email, otp: body.otp === true ? true : body.otp === false ? false : (rec.otp === true), updatedAt: Date.now() }))
       return json({ ok: true })
     }
 

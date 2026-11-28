@@ -70,6 +70,7 @@ const normalize = (d) => {
     login: d.login || '',
     recovery: d.recovery || '',
     email: d.email || '',
+    otp: d.otp === true,
     chats: (d.chats || []).map((c) => ({ type: 'group', ...c })),
     msgs: d.msgs || {},
     outbox: d.outbox || [],
@@ -1234,7 +1235,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', sk) },
-        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), pub: pubHex })
+        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub: pubHex })
       })
       if (res.status === 409) { setBusy(''); setAccountMode('login'); return flash('Этот логин уже занят. Переключил на вход — введи пароль.') }
       if (!res.ok) throw new Error('register')
@@ -1259,7 +1260,7 @@ export default function App() {
     if (!acc || !acc.sk) return flash('Неверный пароль')
     accountKeyRef.current = key
     accountSaltRef.current = data.salt
-    setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, email: data.email || s.email || '' }))
+    setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, email: data.email || s.email || '', otp: data.otp === true }))
     flash('Вход выполнен')
   }
 
@@ -1328,7 +1329,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
-        body: JSON.stringify({ login: db.login, email })
+        body: JSON.stringify({ login: db.login, email, otp: db.otp === true })
       })
       if (!res.ok) return flash('Не удалось сохранить почту')
       setDb((s) => ({ ...s, email }))
@@ -1391,6 +1392,32 @@ export default function App() {
     }
   }
 
+  async function toggleOtp() {
+    if (!db.login) return flash('Сначала привяжи логин')
+    if (!db.email) return flash('Сначала добавь почту')
+    const next = !db.otp
+    try {
+      const target = WORKER + '/auth/email'
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
+        body: JSON.stringify({ login: db.login, email: db.email, otp: next })
+      })
+      if (!res.ok) return flash('Не удалось изменить')
+      setDb((s) => ({ ...s, otp: next }))
+      flash(next ? 'Код при входе включён' : 'Код при входе отключён')
+    } catch { flash('Ошибка') }
+  }
+
+  async function testEmail() {
+    if (!db.email) return flash('Сначала добавь почту')
+    if (!db.login) return flash('Сначала привяжи логин')
+    try {
+      const res = await fetch(WORKER + '/auth/otp/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: db.login }) })
+      flash(res.ok ? 'Код отправлен на ' + db.email : 'Не удалось отправить письмо')
+    } catch { flash('Ошибка отправки') }
+  }
+
   async function bindAccount() {
     if (!db.sk) return
     const login = loginInput.trim().toLowerCase()
@@ -1408,7 +1435,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
-        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), pub })
+        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub })
       })
       if (res.status === 409) { setBusy(''); return flash('Этот логин уже занят') }
       if (!res.ok) throw new Error('bind')
@@ -2223,6 +2250,18 @@ export default function App() {
         </div>
         {busy && <div className="busy"><span className="spinner" /> {busy}</div>}
         {toast && <div className="toast">{toast}</div>}
+        {modal === 'otp' && (
+          <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setModal(null) }}>
+            <div className="sheet">
+              <h3>Код из письма</h3>
+              <p className="muted small">Отправили код на {otpHint}. Действует 10 минут. Это устройство запомним на 30 дней.</p>
+              <input className="field mono" placeholder="6 цифр" inputMode="numeric" maxLength={6} value={otpCode} onChange={(e) => setOtpCode(e.target.value)} />
+              <button className="btn wide" onClick={verifyOtp}>Войти</button>
+              <button className="link" onClick={resendOtp}>Отправить код ещё раз</button>
+              <button className="link" onClick={() => { setModal(null); setBusy('') }}>Отмена</button>
+            </div>
+          </div>
+        )}
       </>
     )
   }
@@ -2697,6 +2736,12 @@ export default function App() {
                   <div className="settings-row"><span>Почта</span><span className="settings-value">{db.email || 'не задана'}</span></div>
                   <button className="settings-row" onClick={() => { setEmailInput(db.email || ''); setModal('email') }}>
                     <span>{db.email ? 'Сменить почту' : 'Добавить почту для кодов'}</span><span className="settings-arrow">›</span>
+                  </button>
+                  <button className="settings-row" onClick={toggleOtp}>
+                    <span>Код при входе</span><span className="settings-value">{db.otp ? 'вкл' : 'выкл'}</span>
+                  </button>
+                  <button className="settings-row" onClick={testEmail}>
+                    <span>Отправить тестовый код</span><span className="settings-arrow">›</span>
                   </button>
                   {!db.login ? (
                     <button className="settings-row" onClick={() => { setLoginInput(''); setPassInput(''); setModal('bind') }}>
