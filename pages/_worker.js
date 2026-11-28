@@ -263,7 +263,8 @@ export default {
       if (body.email !== undefined) next.email = normEmail(body.email)
       next.updatedAt = Date.now()
       await env.PUSH_KV.put(key, JSON.stringify(next))
-      return json({ ok: true })
+      const tgNow = await env.PUSH_KV.get('tg:' + login)
+      return json({ ok: true, otp: next.otp === true, tg: !!tgNow, email: next.email || '' })
     }
 
     if (request.method === 'POST' && url.pathname === '/push/subscribe') {

@@ -1622,11 +1622,13 @@ export default function App() {
         body: JSON.stringify({ login, salt, blob, rblob })
       })
       if (!res.ok) throw new Error('put')
+      let flags = {}
+      try { flags = await res.json() } catch {}
       accountKeyRef.current = key
       accountSaltRef.current = salt
       await rememberAccountKey(key)
       rememberRecovery(login, newCode)
-      setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: newCode }))
+      setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: newCode, otp: flags.otp === true, tg: flags.tg === true, email: flags.email || s.email || '' }))
       setRecoveryCode(newCode)
       setRecCodeInput('')
       setNewPass('')
