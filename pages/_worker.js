@@ -231,6 +231,15 @@ export default {
     // Public update endpoints: serve the latest APK through Cloudflare so it is
     // reachable from anywhere (GitHub can be slow/blocked for some Russian ISPs).
     if (request.method === 'GET' && url.pathname === '/latest') {
+      // Prefer the asset's Last-Modified (no GitHub API rate limit).
+      try {
+        const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk', { method: 'HEAD', redirect: 'follow' })
+        if (r.ok) {
+          const lastMod = r.headers.get('last-modified') || ''
+          const size = Number(r.headers.get('content-length') || 0)
+          if (lastMod) return json({ version: lastMod, size, url: url.origin + '/apk' })
+        }
+      } catch {}
       try {
         const r = await fetch('https://api.github.com/repos/kirkic1/messenger/releases/tags/apk-latest', {
           headers: { 'User-Agent': 'messenger-update', Accept: 'application/vnd.github+json' }
