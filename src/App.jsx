@@ -788,6 +788,33 @@ export default function App() {
   }, [call?.state, call?.startedAt])
 
   useEffect(() => {
+    if (!call) return
+    const iv = setInterval(async () => {
+      const pc = pcRef.current
+      if (!pc) return
+      try {
+        const stats = await pc.getStats()
+        const out = { cs: pc.connectionState, ice: pc.iceConnectionState }
+        const cands = {}
+        stats.forEach((s) => { if (s.type === 'local-candidate' || s.type === 'remote-candidate') cands[s.id] = s.candidateType })
+        stats.forEach((s) => {
+          if (s.type === 'inbound-rtp' && s.kind === 'audio') out.inA = s.bytesReceived
+          if (s.type === 'inbound-rtp' && s.kind === 'video') { out.inV = s.bytesReceived; out.vw = s.frameWidth; out.vh = s.frameHeight; out.fps = Math.round(s.framesPerSecond || 0) }
+          if (s.type === 'outbound-rtp' && s.kind === 'audio') out.outA = s.bytesSent
+          if (s.type === 'outbound-rtp' && s.kind === 'video') out.outV = s.bytesSent
+          if (s.type === 'transport') out.dtls = s.dtlsState
+          if (s.type === 'candidate-pair' && s.state === 'succeeded' && s.nominated) {
+            out.local = cands[s.localCandidateId] || '?'
+            out.remote = cands[s.remoteCandidateId] || '?'
+          }
+        })
+        console.log('MS_STATS ' + JSON.stringify(out))
+      } catch (e) { console.log('MS_STATS_ERR ' + e.message) }
+    }, 3000)
+    return () => clearInterval(iv)
+  }, [call?.peer, call?.state])
+
+  useEffect(() => {
     if (!('serviceWorker' in navigator)) return
     const onMsg = (e) => { if (e.data?.openChat) { openChat(e.data.openChat) } }
     navigator.serviceWorker.addEventListener('message', onMsg)
