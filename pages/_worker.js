@@ -511,6 +511,10 @@ export default {
             })
             const txt = await r.text()
             out.fcmStatus.push(r.status + ' ' + txt.slice(0, 90))
+            if (r.status === 404 || r.status === 410) {
+              const rest = fcmList.filter((x) => x !== t)
+              await env.PUSH_KV.put('fcm:' + pub, JSON.stringify(rest))
+            }
           } catch { out.fcmStatus.push('err') }
         }
       }

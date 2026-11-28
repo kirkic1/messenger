@@ -441,6 +441,12 @@ export default function App() {
 
   useEffect(() => { save(db) }, [db])
   useEffect(() => {
+    if (!pub || !db.avatar) return
+    if ((db.avatars || {})[pub]) return
+    setDb((s) => ({ ...s, avatars: { ...(s.avatars || {}), [pub]: db.avatar } }))
+  }, [pub, db.avatar])
+
+  useEffect(() => {
     if (!db.sk || !db.login || !accountKeyRef.current) return
     clearTimeout(syncTimerRef.current)
     syncTimerRef.current = setTimeout(async () => {
@@ -546,6 +552,10 @@ export default function App() {
         const avatars = payload.av ? { ...(s.avatars || {}), [ev.pubkey]: payload.av } : s.avatars
         return { ...s, avatars, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
       })
+      if (payload.av && !payload.x && !payload.a && !payload.st) {
+        setDb((s) => ({ ...s, avatars: { ...(s.avatars || {}), [ev.pubkey]: payload.av } }))
+        return
+      }
       if (payload.rd) return
       const isMsg = !payload.re && !payload.del && !payload.ed && payload.pin === undefined && !payload.ty && !payload.gav && (payload.x || payload.a?.length || payload.st)
       if (ev.pubkey !== pub && isMsg) {
@@ -583,8 +593,7 @@ export default function App() {
         if (dead || dbRef.current.msgs[ev.id] || ev.pubkey === pub) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, ev.pubkey, ev.content))
-          if (p.inv && p.inv.id && p.inv.key) {
-            setDb((s) => (s.chats.some((c) => c.id === p.inv.id) ? s : { ...s, chats: [{ id: p.inv.id, key: p.inv.key, name: p.inv.name || 'Чат', type: p.inv.type === 'channel' ? 'channel' : 'group', ts: Date.now() }, ...s.chats] }))
+          if (p.inv && p.inv.id && p.inv.key) {            setDb((s) => (s.chats.some((c) => c.id === p.inv.id) ? s : { ...s, chats: [{ id: p.inv.id, key: p.inv.key, name: p.inv.name || 'Чат', type: p.inv.type === 'channel' ? 'channel' : 'group', ts: Date.now() }, ...s.chats] }))
             flash('Приглашение: «' + (p.inv.name || 'чат') + '»')
             return
           }
@@ -605,6 +614,10 @@ export default function App() {
             const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
             if (age > 30) return
             setTyping((t) => ({ ...t, [ev.pubkey]: { n: p.n || 'Кто-то', until: Date.now() + 4500 } }))
+            return
+          }
+          if (p.av && !p.x && !p.a && !p.st) {
+            setDb((s) => ({ ...s, avatars: { ...(s.avatars || {}), [ev.pubkey]: p.av } }))
             return
           }
           setDb((s) => {
@@ -1694,7 +1707,7 @@ export default function App() {
       if (payload.ty) tags.push(['expiration', String(Math.floor(Date.now() / 1000) + 20)])
       ev = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags, content }, sk)
     }
-    const ephemeral = !!(payload.ty || payload.rd || payload.gav)
+    const ephemeral = !!(payload.ty || payload.rd || payload.gav || (payload.av && !payload.x && !payload.a))
     if (!ephemeral) setDb((s) => ({ ...s, msgs: { ...s.msgs, [ev.id]: { ...payload, id: ev.id, pub, chatId: chat.id, at: Date.now(), sent: false } } }))
     try {
       const ok = await publish(ev)
@@ -1767,8 +1780,11 @@ export default function App() {
       const { blob } = await compressImage(f, 320, 0.8)
       const up = await uploadEncrypted(blob, db.sk)
       storeBlob(up.path, blob)
-      setDb((s) => ({ ...s, avatar: up }))
+      setDb((s) => ({ ...s, avatar: up, avatars: { ...(s.avatars || {}), [pub]: up } }))
       publishDirectory(hexToBytes(db.sk), db.username, db.name, up)
+      for (const c of dbRef.current.chats) {
+        sendRaw({ n: db.name || '', u: db.username || '', ts: Date.now(), i: randomId(6), av: up }, c).catch(() => {})
+      }
       flash('Аватар обновлён')
     } catch {
       flash('Не удалось загрузить аватар')
@@ -2215,7 +2231,7 @@ export default function App() {
     if (m.pin !== undefined) pinEvents.push(m)
   }
   const pinnedId = pinEvents.sort((a, b) => (b.at || 0) - (a.at || 0))[0]?.pin || ''
-  const isControl = (m) => m.re || m.del || m.ed || (m.pin !== undefined) || m.ty || m.rd || m.gav
+  const isControl = (m) => m.re || m.del || m.ed || (m.pin !== undefined) || m.ty || m.rd || m.gav || (m.av && !m.x && !m.a)
   const messages = chatMsgs
     .filter((m) => !isControl(m) && !deleted.has(m.id) && !hidden.has(m.id))
     .map((m) => (edits[m.id] ? { ...m, x: edits[m.id].x, edited: true } : m))
@@ -2287,7 +2303,7 @@ export default function App() {
         onTouchMove={() => clearTimeout(lpRef.current)}
         onClick={() => { if (suppressClickRef.current) { suppressClickRef.current = false; return } openChat(c.id) }}
       >
-        <Avatar av={isDm(c) ? db.avatars[c.peer] : c.avatar} name={c.name} sk={db.sk} />
+        <Avatar av={isDm(c) ? db.avatars[c.peer] : (c.avatar || db.avatars[[...Object.values(db.msgs)].find((m) => m.chatId === c.id && m.pub && m.pub !== pub)?.pub])} name={c.name} sk={db.sk} />
         <div className="chat-meta">
           <div className="chat-name">
             {c.pinned ? '📌 ' : ''}{c.name}
