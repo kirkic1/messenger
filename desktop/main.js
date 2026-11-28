@@ -11,7 +11,7 @@ function createWindow() {
     height: 820,
     minWidth: 380,
     minHeight: 520,
-    title: 'Мессенджер',
+    title: 'CornGram',
     backgroundColor: '#0e0f12',
     autoHideMenuBar: true,
     webPreferences: {

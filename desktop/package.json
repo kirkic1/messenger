@@ -13,12 +13,12 @@
   },
   "build": {
     "appId": "com.kirkic1.messenger",
-    "productName": "Messenger",
+    "productName": "CornGram",
     "directories": { "output": "dist" },
     "files": ["main.js", "package.json"],
     "win": {
       "target": ["portable", "zip"]
     },
-    "portable": { "artifactName": "Messenger.exe" }
+    "portable": { "artifactName": "CornGram.exe" }
   }
 }

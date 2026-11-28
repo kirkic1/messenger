@@ -3818,7 +3818,7 @@ export default function App() {
       <>
         <div className="auth">
         <div className="logo"><Icon name="chat" size={40} /></div>
-        <h1>Мессенджер</h1>
+        <h1>CornGram</h1>
         <p className="muted center">Приватный чат для своих.<br />Сообщения шифруются на устройстве.</p>
         {authMode === 'create' ? (
           <>
@@ -3894,7 +3894,7 @@ export default function App() {
       {view === 'list' && (
         <>
           <header className="top">
-            <div className="brand"><span className="dot" data-on={online ? '1' : ''} /> Мессенджер</div>
+            <div className="brand"><span className="dot" data-on={online ? '1' : ''} /> CornGram</div>
             <div className="top-actions">
               <button className="icon" onClick={() => setModal('settings')} title="Настройки"><Icon name="settings" size={21} /></button>
               <button className="avatar-btn" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}><Avatar av={db.avatar} name={db.name} size={38} sk={db.sk} /></button>

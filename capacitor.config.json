@@ -1,6 +1,6 @@
 {
   "appId": "com.kirkic1.messenger",
-  "appName": "Мессенджер",
+  "appName": "CornGram",
   "webDir": "build-app",
   "android": {
     "allowMixedContent": false,
