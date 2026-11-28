@@ -416,7 +416,7 @@ function VideoEditor({ v, onCancel, onSend }) {
   const [start, setStart] = useState(0)
   const [end, setEnd] = useState(0)
   const [muted, setMuted] = useState(false)
-  const [compress, setCompress] = useState(true)
+  const [compress, setCompress] = useState(() => (v.size || 0) > 12 * 1024 * 1024)
   const [cur, setCur] = useState(0)
   useEffect(() => {
     const el = ref.current
@@ -2638,7 +2638,7 @@ export default function App() {
       if (f.type.startsWith('image/')) return addPending('photo', f)
       if (f.type.startsWith('video/')) {
         if (f.size > 300 * 1024 * 1024) return flash('Видео больше 300 МБ')
-        setVideoEdit({ file: f, url: URL.createObjectURL(f), name: f.name, mime: f.type })
+        setVideoEdit({ file: f, url: URL.createObjectURL(f), name: f.name, mime: f.type, size: f.size })
         return
       }
       if (f.size > 300 * 1024 * 1024) return flash('Файл больше 300 МБ')
@@ -2815,7 +2815,7 @@ export default function App() {
     const single = items.length === 1 ? items[0] : null
     // A single video goes through the editor (streamed from disk — never loaded fully into memory).
     if (single && single.kind === 'video') {
-      setVideoEdit({ uri: single.uri, url: Capacitor.convertFileSrc(single.uri), name: single.name, mime: single.mime })
+      setVideoEdit({ uri: single.uri, url: Capacitor.convertFileSrc(single.uri), name: single.name, mime: single.mime, size: single.size })
       return
     }
     // A single photo opens the photo editor (rotate / filter / caption).
