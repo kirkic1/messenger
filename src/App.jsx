@@ -453,10 +453,10 @@ export default function App() {
     clearTimeout(syncTimerRef.current)
     syncTimerRef.current = setTimeout(async () => {
       try {
-        const blob = await seal(accountKeyRef.current, { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats })
+        const blob = await seal(accountKeyRef.current, { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: db.recovery || '' })
         let rblob = ''
         if (db.recovery) {
-          try { rblob = await seal(await deriveRecoveryKey(db.recovery, db.login), { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats }) } catch {}
+          try { rblob = await seal(await deriveRecoveryKey(db.recovery, db.login), { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: db.recovery || '' }) } catch {}
         }
         const target = WORKER + '/auth/put'
         await fetch(target, {
@@ -1409,9 +1409,9 @@ export default function App() {
       const pubHex = getPublicKey(hexToBytes(sk))
       const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
       const key = await deriveAccountKey(password, salt)
-      const accData = { sk, name, username: uname, avatar: null, chats: [] }
-      const blob = await seal(key, accData)
       const recCode = b64u(crypto.getRandomValues(new Uint8Array(32)))
+      const accData = { sk, name, username: uname, avatar: null, chats: [], recovery: recCode }
+      const blob = await seal(key, accData)
       const rblob = await seal(await deriveRecoveryKey(recCode, login), accData)
       const target = WORKER + '/auth/register'
       const res = await fetch(target, {
@@ -1442,7 +1442,7 @@ export default function App() {
     if (!acc || !acc.sk) return flash('Неверный пароль')
     accountKeyRef.current = key
     accountSaltRef.current = data.salt
-    setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, email: data.email || s.email || '', otp: data.otp === true, tg: data.tg === true }))
+    setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: acc.recovery || s.recovery || '', email: data.email || s.email || '', otp: data.otp === true, tg: data.tg === true }))
     flash('Вход выполнен')
   }
 
@@ -1549,9 +1549,10 @@ export default function App() {
       if (!acc || !acc.sk) { setBusy(''); return flash('Неверный код восстановления') }
       const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
       const key = await deriveAccountKey(newPass, salt)
-      const blob = await seal(key, { ...acc })
       const newCode = b64u(crypto.getRandomValues(new Uint8Array(32)))
-      const rblob = await seal(await deriveRecoveryKey(newCode, login), { ...acc })
+      const accData = { ...acc, recovery: newCode }
+      const blob = await seal(key, accData)
+      const rblob = await seal(await deriveRecoveryKey(newCode, login), accData)
       const target = WORKER + '/auth/put'
       const res = await fetch(target, {
         method: 'POST',
@@ -1705,7 +1706,7 @@ export default function App() {
     try {
       const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
       const key = await deriveAccountKey(newPass, salt)
-      const blob = await seal(key, { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats })
+      const blob = await seal(key, { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: db.recovery || '' })
       const target = WORKER + '/auth/put'
       const res = await fetch(target, {
         method: 'POST',

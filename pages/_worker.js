@@ -255,7 +255,7 @@ export default {
       const rec = await env.PUSH_KV.get(key, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
       if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
-      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || rec.rblob || '', email: body.email !== undefined ? normEmail(body.email) : (rec.email || ''), pub, updatedAt: Date.now() }))
+      await env.PUSH_KV.put(key, JSON.stringify({ ...rec, salt: body.salt, blob: body.blob, rblob: body.rblob || rec.rblob || '', email: body.email !== undefined ? normEmail(body.email) : (rec.email || ''), pub, updatedAt: Date.now() }))
       return json({ ok: true })
     }
 
@@ -384,7 +384,7 @@ export default {
       if (!rec) return json({ error: 'not found' }, 404)
       if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
       const code = Array.from(crypto.getRandomValues(new Uint8Array(8))).map((b) => b.toString(16).padStart(2, '0')).join('')
-      await env.PUSH_KV.put('tglink:' + code, JSON.stringify({ login, exp: Date.now() + 600000 }), { expirationTtl: 600 })
+      await env.PUSH_KV.put('tglink:' + code, JSON.stringify({ login, exp: Date.now() + 3600000 }), { expirationTtl: 3600 })
       return json({ url: 'https://t.me/' + env.TG_BOT + '?start=' + code, code })
     }
 
@@ -405,12 +405,20 @@ export default {
         const msg = u.message
         if (!msg || !msg.text) continue
         const m = msg.text.match(/^\/start\s+(\S+)/)
-        if (!m) continue
+        if (!m) {
+          if (/^\/start\b/.test(msg.text)) {
+            await tgApi(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Привет! Чтобы привязать аккаунт: открой приложение → Настройки → «Telegram для кодов» → «привязать», и перейди по ссылке оттуда.' }).catch(() => {})
+          }
+          continue
+        }
         const link = await env.PUSH_KV.get('tglink:' + m[1], 'json')
         if (link && link.exp > Date.now()) {
           await env.PUSH_KV.put('tg:' + link.login, String(msg.chat.id))
           await env.PUSH_KV.delete('tglink:' + m[1])
+          await tgApi(env, 'sendMessage', { chat_id: msg.chat.id, text: '✅ Готово! Аккаунт привязан. Сюда будут приходить коды входа.' }).catch(() => {})
           if (link.login === login) linked = true
+        } else {
+          await tgApi(env, 'sendMessage', { chat_id: msg.chat.id, text: '⚠️ Ссылка устарела. Вернись в приложение, нажми «привязать» заново и открой новую ссылку.' }).catch(() => {})
         }
       }
       await env.PUSH_KV.put('tg:offset', String(off))
