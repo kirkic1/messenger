@@ -647,6 +647,7 @@ export default function App() {
   const [vnZoom, setVnZoom] = useState(null)
   const [videoEdit, setVideoEdit] = useState(null)
   const [packName, setPackName] = useState('')
+  const [stickerTab, setStickerTab] = useState('emoji')
   const [packLinkInput, setPackLinkInput] = useState('')
   const packInputRef = useRef(null)
   const [loadingOlder, setLoadingOlder] = useState(false)
@@ -680,6 +681,11 @@ export default function App() {
   const iceQueueRef = useRef([])
   const touchRef = useRef(null)
   const lastTapRef = useRef({ id: '', t: 0 })
+  const [bursts, setBursts] = useState({})
+  function burstHeart(id) {
+    setBursts((b) => ({ ...b, [id]: (b[id] || 0) + 1 }))
+    setTimeout(() => setBursts((b) => { const c = { ...b }; delete c[id]; return c }), 950)
+  }
   const attemptsRef = useRef({})
   const olderRef = useRef(false)
   const handledCallsRef = useRef(new Set())
@@ -754,11 +760,13 @@ export default function App() {
   }, [draft])
   useEffect(() => {
     setAtBottom(true)
-    const t = setTimeout(() => endRef.current?.scrollIntoView({ block: 'end' }), 60)
+    const t = setTimeout(() => { const el = messagesRef.current; if (el) el.scrollTop = el.scrollHeight }, 90)
     return () => clearTimeout(t)
   }, [activeId])
   useEffect(() => {
-    if (atBottom) endRef.current?.scrollIntoView({ block: 'end' })
+    if (!atBottom) return
+    const el = messagesRef.current
+    if (el) el.scrollTop = el.scrollHeight
   }, [Object.keys(db.msgs).length, atBottom])
 
   // invite link on open
@@ -3180,34 +3188,37 @@ export default function App() {
             {messages.map((m, i) => {
               const own = m.pub === pub
               const prev = messages[i - 1]
+              const next = messages[i + 1]
               const grouped = prev && prev.pub === m.pub && (m.at - prev.at) < 5 * 60 * 1000
+              const tail = !next || next.pub !== m.pub || (next.at - m.at) > 5 * 60 * 1000
               const newDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString()
               const isSticker = m.st || (m.a?.length === 1 && (m.a[0]?.kind === 'sticker' || m.a[0]?.kind === 'videonote'))
               return (
                 <div key={m.id} id={'m-' + m.id}>
                   {newDay && <div className="day">{dayLabel(m.at)}</div>}
                   <div
-                    className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''} ${highlightId === m.id ? 'highlight' : ''}`}
+                    className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''} ${tail ? 'tail' : ''} ${highlightId === m.id ? 'highlight' : ''}`}
                     onContextMenu={(e) => { e.preventDefault(); setSheet(m) }}
-                    onDoubleClick={() => { const cur = reactions[m.id]?.['❤️']?.mine; react(m, cur ? '' : '❤️') }}
+                    onDoubleClick={() => { const cur = reactions[m.id]?.['❤️']?.mine; react(m, cur ? '' : '❤️'); if (!cur) burstHeart(m.id) }}
                     onTouchStart={(e) => {
                       const t = e.touches[0]
                       touchRef.current = { x: t.clientX, y: t.clientY, moved: false, replied: false, m }
                       clearTimeout(lpRef.current)
                       lpRef.current = setTimeout(() => {
-                        if (touchRef.current && !touchRef.current.moved) { setSheet(m); navigator.vibrate?.(12) }
-                      }, 450)
+                        if (touchRef.current && !touchRef.current.moved) { setSheet(m); sfx('tap'); navigator.vibrate?.(12) }
+                      }, 430)
                     }}
                     onTouchMove={(e) => {
                       const t = touchRef.current
                       if (!t) return
                       const dx = e.touches[0].clientX - t.x
                       const dy = e.touches[0].clientY - t.y
-                      if (Math.abs(dx) > 8 || Math.abs(dy) > 8) t.moved = true
-                      if (dx > 70 && Math.abs(dy) < 45 && !t.replied) {
+                      if (Math.abs(dx) > 14 || Math.abs(dy) > 14) t.moved = true
+                      if (dx > 64 && Math.abs(dy) < 50 && !t.replied) {
                         t.replied = true
                         clearTimeout(lpRef.current)
                         setReplyTo(m)
+                        sfx('pop')
                         navigator.vibrate?.(10)
                       }
                     }}
@@ -3217,10 +3228,11 @@ export default function App() {
                       touchRef.current = null
                       if (!t || t.moved || t.replied) return
                       const now = Date.now()
-                      if (lastTapRef.current.id === m.id && now - lastTapRef.current.t < 320) {
+                      if (lastTapRef.current.id === m.id && now - lastTapRef.current.t < 430) {
+                        lastTapRef.current = { id: '', t: 0 }
                         const cur = reactions[m.id]?.['❤️']?.mine
                         react(m, cur ? '' : '❤️')
-                        lastTapRef.current = { id: '', t: 0 }
+                        if (!cur) burstHeart(m.id)
                       } else {
                         lastTapRef.current = { id: m.id, t: now }
                       }
@@ -3243,6 +3255,7 @@ export default function App() {
                       {m.fwd ? <div className="fwd">Переслано от {m.fwd.n || 'пользователя'}</div> : null}
                       {m.x ? <TextWithLinks text={m.x} /> : null}
                       <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (i <= maxReadIdx ? <Icon name="check-double" size={15} /> : <Icon name="check" size={15} />) : m.failed ? <Icon name="alert" size={14} /> : <Icon name="clock" size={14} />) : ''}</span>
+                      {bursts[m.id] ? <span key={bursts[m.id]} className="heart-burst">❤️</span> : null}
                     </div>
                     {reactions[m.id] && (
                       <div className="reactions">
@@ -3261,7 +3274,7 @@ export default function App() {
           </main>
 
           {!atBottom && (
-            <button className="scroll-down" onClick={() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); setAtBottom(true) }}><Icon name="arrow-down" size={20} /></button>
+            <button className="scroll-down" onClick={() => { const el = messagesRef.current; if (el) el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' }); setAtBottom(true) }}><Icon name="arrow-down" size={20} /></button>
           )}
 
           {pending.length > 0 && !(active.type === 'channel' && active.owner !== pub) && (
@@ -3368,6 +3381,7 @@ export default function App() {
       )}
 
       <input ref={avatarRef} type="file" accept="image/*" hidden onChange={onPickAvatar} />
+      <input ref={packInputRef} type="file" accept="image/*" multiple hidden onChange={(e) => { const fs = [...(e.target.files || [])]; e.target.value = ''; createPack(fs) }} />
 
       {modal && (
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setModal(null) }}>
@@ -3881,34 +3895,52 @@ export default function App() {
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setStickerOpen(false) }}>
           <div className="sheet">
             <h3>Стикеры</h3>
-            <div className="sticker-grid">
-              {STICKERS.map((e) => <button key={e} className="sticker-btn" onClick={() => sendSticker(e)}>{e}</button>)}
+            <div className="sticker-tabs">
+              <button className={'chip' + (stickerTab === 'emoji' ? ' active' : '')} onClick={() => { setStickerTab('emoji'); sfx('tap') }}>Смайлы</button>
+              {(db.stickerPacks || []).map((pk) => (
+                <button key={pk.id} className={'chip' + (stickerTab === pk.id ? ' active' : '')} onClick={() => { setStickerTab(pk.id); sfx('tap') }}>{pk.name}</button>
+              ))}
+              <button className={'chip' + (stickerTab === 'new' ? ' active' : '')} onClick={() => { setStickerTab('new'); sfx('tap') }}><Icon name="plus" size={15} /> Набор</button>
             </div>
 
-            {(db.stickerPacks || []).map((pk) => (
-              <div key={pk.id} className="pack-block">
-                <div className="pack-head">
-                  <span className="pack-name">{pk.name}</span>
-                  <span className="muted small">{pk.stickers.length}</span>
-                  <button className="icon" title="Скопировать ссылку" onClick={() => { copy(packLink(pk)); flash('Ссылка скопирована') }}><Icon name="forward" size={16} /></button>
-                  {pk.owner !== pub && <button className="icon" title="Удалить" onClick={() => removePack(pk.id)}><Icon name="trash" size={16} /></button>}
-                </div>
-                <div className="sticker-grid">
-                  {pk.stickers.map((st, i) => <PackSticker key={i} st={st} sk={db.sk} onClick={() => sendPackSticker(st)} />)}
-                </div>
+            {stickerTab === 'emoji' && (
+              <div className="sticker-grid">
+                {STICKERS.map((e) => <button key={e} className="sticker-btn" onClick={() => sendSticker(e)}>{e}</button>)}
               </div>
-            ))}
+            )}
 
-            <label className="label">Новый набор стикеров</label>
-            <input className="field" placeholder="Название набора" value={packName} onChange={(e) => setPackName(e.target.value)} maxLength={40} />
-            <button className="btn ghost wide" onClick={() => packInputRef.current?.click()}><Icon name="plus" size={18} /> Выбрать картинки</button>
-            <input ref={packInputRef} type="file" accept="image/*" multiple hidden onChange={(e) => { const fs = [...(e.target.files || [])]; e.target.value = ''; createPack(fs) }} />
+            {stickerTab === 'new' && (
+              <>
+                <label className="label">Название набора</label>
+                <input className="field" placeholder="Мой набор" value={packName} onChange={(e) => setPackName(e.target.value)} maxLength={40} />
+                <button className="btn wide" onClick={() => packInputRef.current?.click()}><Icon name="image" size={18} /> Выбрать картинки</button>
+                <p className="muted small">Выбери несколько картинок — они станут стикерами. Потом можно скопировать ссылку и поделиться набором.</p>
+                <label className="label">Добавить чужой набор по ссылке</label>
+                <div className="copy-row">
+                  <input className="field mono small" placeholder="#pack=…" value={packLinkInput} onChange={(e) => setPackLinkInput(e.target.value)} />
+                  <button className="btn small" onClick={() => addPackByLink(packLinkInput)}>Добавить</button>
+                </div>
+              </>
+            )}
 
-            <label className="label">Добавить набор по ссылке</label>
-            <div className="copy-row">
-              <input className="field mono small" placeholder="#pack=…" value={packLinkInput} onChange={(e) => setPackLinkInput(e.target.value)} />
-              <button className="btn small" onClick={() => addPackByLink(packLinkInput)}>Добавить</button>
-            </div>
+            {(() => {
+              const pk = (db.stickerPacks || []).find((p) => p.id === stickerTab)
+              if (!pk) return null
+              return (
+                <div className="pack-block">
+                  <div className="pack-head">
+                    <span className="pack-name">{pk.name}</span>
+                    <span className="muted small">{pk.stickers.length} шт.</span>
+                    <button className="icon" title="Скопировать ссылку" onClick={() => { copy(packLink(pk)); flash('Ссылка скопирована') }}><Icon name="forward" size={16} /></button>
+                    <button className="icon" title="Удалить набор" onClick={() => { removePack(pk.id); setStickerTab('emoji') }}><Icon name="trash" size={16} /></button>
+                  </div>
+                  <div className="sticker-grid">
+                    {pk.stickers.map((st, i) => <PackSticker key={i} st={st} sk={db.sk} onClick={() => sendPackSticker(st)} />)}
+                  </div>
+                </div>
+              )
+            })()}
+
             <button className="link" onClick={() => setStickerOpen(false)}>Закрыть</button>
           </div>
         </div>

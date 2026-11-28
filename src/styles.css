@@ -217,10 +217,10 @@ input, textarea { outline: none; }
 .messages {
   flex: 1; overflow-y: auto; overflow-x: hidden;
   padding: 10px 10px 6px; display: flex; flex-direction: column; gap: 3px;
-  scroll-behavior: smooth; position: relative;
+  position: relative; overflow-anchor: none;
   background-color: #0e1621;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140' viewBox='0 0 140 140'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.035' stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='24' cy='22' r='8'/%3E%3Cpath d='M66 12l10 10-10 10-10-10z'/%3E%3Ccircle cx='112' cy='44' r='6'/%3E%3Cpath d='M22 76q10-13 20 0t20 0'/%3E%3Cpath d='M78 84h30'/%3E%3Ccircle cx='96' cy='110' r='9'/%3E%3Cpath d='M12 116l8-8 8 8-8 8z'/%3E%3Cpath d='M56 118q8-10 16 0'/%3E%3C/g%3E%3C/svg%3E");
-  background-size: 140px 140px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160' viewBox='0 0 160 160'%3E%3Cg fill='none' stroke='%23ffffff' stroke-opacity='0.045' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='26' cy='24' r='9'/%3E%3Cpath d='M74 12l11 11-11 11-11-11z'/%3E%3Ccircle cx='126' cy='48' r='6.5'/%3E%3Cpath d='M22 84q11-14 22 0t22 0'/%3E%3Cpath d='M88 92h34'/%3E%3Ccircle cx='108' cy='124' r='10'/%3E%3Cpath d='M14 128l9-9 9 9-9 9z'/%3E%3Cpath d='M62 132q9-11 18 0'/%3E%3Cpath d='M132 108l7 7-7 7'/%3E%3Ccircle cx='60' cy='64' r='4.5'/%3E%3Cpath d='M118 140l6-6 6 6'/%3E%3C/g%3E%3C/svg%3E");
+  background-size: 160px 160px;
 }
 .msg { display: flex; flex-direction: column; align-items: flex-start; max-width: 100%; animation: bubbleIn .32s var(--ease-out) both; }
 .msg.own { align-items: flex-end; animation-name: bubbleOut; }
@@ -242,6 +242,19 @@ input, textarea { outline: none; }
 }
 .msg.grouped .bubble { border-top-left-radius: 8px; }
 .msg.own.grouped .bubble { border-top-right-radius: 8px; }
+.msg.tail .bubble { border-bottom-left-radius: 6px; }
+.msg.own.tail .bubble { border-bottom-right-radius: 6px; }
+.msg.tail .bubble::before {
+  content: ''; position: absolute; bottom: 0; left: -7px;
+  width: 0; height: 0; border-bottom: 13px solid var(--bubble-in);
+  border-left: 11px solid transparent;
+}
+.msg.own.tail .bubble::before {
+  left: auto; right: -7px;
+  border-bottom-color: var(--bubble-out-b);
+  border-left: none; border-right: 11px solid transparent;
+}
+.msg.tail .bubble.sticker-bubble::before { display: none; }
 .bubble .text { white-space: pre-wrap; word-break: break-word; }
 .bubble .meta {
   font-size: 11px; color: var(--muted); margin-left: 8px; float: right; margin-top: 4px;
@@ -347,6 +360,14 @@ input, textarea { outline: none; }
 .react:active { transform: scale(.9); }
 .react.mine { background: rgba(79, 141, 214, .22); border-color: rgba(79, 141, 214, .6); animation: reactPop .5s var(--spring); }
 @keyframes reactPop { 0% { transform: scale(.35); opacity: .4 } 55% { transform: scale(1.22) } 100% { transform: scale(1); opacity: 1 } }
+.heart-burst { position: absolute; right: 10px; bottom: 4px; font-size: 26px; pointer-events: none; z-index: 4; animation: heartBurst .95s var(--ease-out) forwards; }
+@keyframes heartBurst {
+  0% { opacity: 0; transform: scale(.3) translateY(6px) }
+  25% { opacity: 1; transform: scale(1.35) translateY(-6px) }
+  55% { transform: scale(1) translateY(-18px) }
+  100% { opacity: 0; transform: scale(1.1) translateY(-56px) }
+}
+.msg.own .heart-burst { right: auto; left: 10px; }
 
 /* pinned bar */
 .pinned-bar {
@@ -622,6 +643,8 @@ input, textarea { outline: none; }
 .sticker-btn.pack { width: 100%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; background: var(--panel2); overflow: hidden; }
 .sticker-btn.pack img { width: 100%; height: 100%; object-fit: contain; }
 .pack-block { margin-top: 14px; }
+.sticker-tabs { display: flex; gap: 6px; overflow-x: auto; padding: 0 0 12px; }
+.sticker-tabs .chip { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; flex: 0 0 auto; }
 .pack-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
 .pack-name { font-weight: 650; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pack-head .icon { width: 32px; height: 32px; }
