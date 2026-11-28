@@ -292,6 +292,49 @@ export default {
       }
     }
 
+    // AI assistant (Groq chat) for fixing / rewriting / composing text.
+    if (request.method === 'POST' && url.pathname === '/ai') {
+      if (!env.GROQ_KEY) return json({ error: 'ai not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const text = String((body && body.text) || '').slice(0, 4000)
+      const prompt = String((body && body.prompt) || '').slice(0, 600)
+      const mode = String((body && body.mode) || 'fix')
+      if (!text.trim() && !prompt.trim()) return json({ error: 'empty' }, 400)
+      const sys = 'Ты — встроенный помощник в мессенджере CornGram. Отвечай только готовым текстом сообщения, без пояснений, без кавычек и без markdown. Пиши на том же языке, что и исходный текст (или на русском, если текста нет).'
+      let user = ''
+      if (mode === 'fix') user = `Исправь грамматические, пунктуационные и орфографические ошибки. Сохрани смысл и стиль:\n\n${text}`
+      else if (mode === 'short') user = `Сократи текст, оставь самое главное:\n\n${text}`
+      else if (mode === 'formal') user = `Перепиши официально-деловым стилем:\n\n${text}`
+      else if (mode === 'friendly') user = `Перепиши дружелюбно и тепло:\n\n${text}`
+      else if (mode === 'style') user = prompt ? `Перепиши текст в таком стиле: ${prompt}. Сохрани смысл:\n\n${text}` : `Стилизуй текст ярко и выразительно, но сохрани смысл:\n\n${text}`
+      else if (mode === 'continue') user = `Естественно продолжи текст:\n\n${text}`
+      else if (mode === 'reply') user = `Напиши короткий уместный ответ на это сообщение:\n\n${text}`
+      else if (mode === 'write') user = `Напиши сообщение: ${prompt}`
+      else user = prompt ? `${prompt}${text ? '\n\nТекст: ' + text : ''}` : text
+      try {
+        const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + env.GROQ_KEY, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: 'openai/gpt-oss-120b',
+            temperature: 0.6,
+            max_tokens: 1200,
+            messages: [{ role: 'system', content: sys }, { role: 'user', content: user }]
+          })
+        })
+        if (!r.ok) {
+          const detail = (await r.text()).slice(0, 200)
+          return json({ error: 'ai', status: r.status, detail }, 502)
+        }
+        const d = await r.json()
+        const out = (((d.choices || [])[0] || {}).message || {}).content || ''
+        return json({ text: out.trim() })
+      } catch {
+        return json({ error: 'ai failed' }, 502)
+      }
+    }
+
     // Free machine translation, proxied so the app avoids CORS. Google first, MyMemory as fallback.
     if (request.method === 'GET' && url.pathname === '/translate') {
       const q = url.searchParams.get('q') || ''

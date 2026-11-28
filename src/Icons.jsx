@@ -63,7 +63,8 @@ const P = {
   'transcribe': <><path d="M5 6.5h14" /><path d="M5 11h9" /><path d="M5 15.5h11" /></>,
   'chat': <path d="M20.5 11.5a8 8 0 01-11.6 7.1L4 20.5l1.9-4.9A8 8 0 1120.5 11.5z" />,
   'filter': <path d="M4 6h16l-6.2 7.2v5.3l-3.6-1.8v-3.5z" />,
-  'send-circle': <><circle cx="12" cy="12" r="9" /><path d="M15.5 8.5l-6.8 2.4 2.3 2.3 4.5-4.7z" fill="currentColor" stroke="none" /></>
+  'send-circle': <><circle cx="12" cy="12" r="9" /><path d="M15.5 8.5l-6.8 2.4 2.3 2.3 4.5-4.7z" fill="currentColor" stroke="none" /></>,
+  'ai': <><path d="M11 3.2l1.7 4.4 4.4 1.7-4.4 1.7L11 15.4 9.3 11 4.9 9.3l4.4-1.7z" /><path d="M17.8 14.4l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8z" /></>
 }
 
 export function Icon({ name, size = 22, stroke = 1.8, className = '', style, ...rest }) {

@@ -1100,6 +1100,10 @@ export default function App() {
   const [chatName, setChatName] = useState('')
   const [showKey, setShowKey] = useState(false)
   const [attachOpen, setAttachOpen] = useState(false)
+  const [aiOpen, setAiOpen] = useState(false)
+  const [aiMode, setAiMode] = useState(null)
+  const [aiInput, setAiInput] = useState('')
+  const [aiBusy, setAiBusy] = useState(false)
   const [busy, setBusy] = useState('')
   const [recording, setRecording] = useState(false)
   const [recSec, setRecSec] = useState(0)
@@ -3098,6 +3102,26 @@ export default function App() {
     setVnote(null)
   }
 
+  async function runAi(mode, extra) {
+    const text = mode === 'write' ? '' : draft
+    const prompt = (mode === 'style' || mode === 'write') ? String(extra || '').trim() : ''
+    if (mode !== 'write' && !text.trim()) { flash('Сначала напиши текст'); return }
+    setAiOpen(false); setAiMode(null); setAiInput('')
+    setAiBusy(true)
+    const target = WORKER + '/ai'
+    try {
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { Authorization: nip98Header(target, 'POST', dbRef.current.sk), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ mode, text, prompt })
+      })
+      if (!res.ok) throw new Error('ai')
+      const d = await res.json()
+      if (d.text) { setDraft(d.text); saveDraft(d.text); sfx('tap') }
+    } catch { flash('ИИ не ответил — попробуй позже') }
+    setAiBusy(false)
+  }
+
   async function translateMsg(m) {
     setSheet(null)
     const text = m && m.x
@@ -4177,6 +4201,52 @@ export default function App() {
             <div className="readonly-bar">В канале публикует только автор</div>
           ) : (
             <>
+            {aiBusy && (
+              <div className="ai-thinking">
+                <span className="ai-spark"><Icon name="ai" size={18} /></span>
+                <span className="ai-dots"><i /><i /><i /></span>
+                <span className="ai-think-t">ИИ думает…</span>
+              </div>
+            )}
+            {aiOpen && !aiBusy && (
+              <div className="ai-sheet">
+                {!aiMode ? (
+                  <div className="ai-opts">
+                    <button className="ai-opt" onClick={() => runAi('fix')}>
+                      <span className="ai-ico"><Icon name="check" size={20} /></span>
+                      <span className="ai-opt-t">Исправить ошибки</span>
+                      <span className="ai-opt-d">Орфография и пунктуация в тексте выше</span>
+                    </button>
+                    <button className="ai-opt" onClick={() => { setAiMode('style'); setAiInput('') }}>
+                      <span className="ai-ico"><Icon name="palette" size={20} /></span>
+                      <span className="ai-opt-t">Стилизовать</span>
+                      <span className="ai-opt-d">Опиши, как переписать текст</span>
+                    </button>
+                    <button className="ai-opt" onClick={() => { setAiMode('write'); setAiInput('') }}>
+                      <span className="ai-ico"><Icon name="edit" size={20} /></span>
+                      <span className="ai-opt-t">Придумать текст</span>
+                      <span className="ai-opt-d">Опиши, что нужно написать</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="ai-input">
+                    <div className="ai-input-title">{aiMode === 'style' ? 'Как стилизовать текст?' : 'Какой текст придумать?'}</div>
+                    <textarea
+                      className="field"
+                      autoFocus
+                      rows={2}
+                      placeholder={aiMode === 'style' ? 'Например: официально, дружелюбно, весело, коротко' : 'Например: поздравление с днём рождения другу'}
+                      value={aiInput}
+                      onChange={(e) => setAiInput(e.target.value)}
+                    />
+                    <div className="ai-input-actions">
+                      <button className="btn ghost" onClick={() => setAiMode(null)}>Назад</button>
+                      <button className="btn" disabled={!aiInput.trim()} onClick={() => runAi(aiMode, aiInput)}>Готово</button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
             <form className="composer" onSubmit={(e) => { e.preventDefault(); submit() }}>
               <button
                 type="button"
@@ -4186,6 +4256,15 @@ export default function App() {
                 title="Вложение"
               >
                 <Icon name="attach" size={22} />
+              </button>
+              <button
+                type="button"
+                className={'icon ai-btn' + (aiOpen ? ' on' : '')}
+                style={recording ? { visibility: 'hidden' } : undefined}
+                onClick={() => { setAttachOpen(false); setAiOpen((v) => !v); setAiMode(null); setAiInput('') }}
+                title="ИИ-помощник"
+              >
+                <Icon name="ai" size={22} />
               </button>
               {recording ? (
                 <div className={'rec-inline' + (recLocked ? ' locked' : '')}>
