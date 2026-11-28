@@ -777,7 +777,7 @@ export default function App() {
   function persistDraft(v) {
     const id = activeRef.current
     if (!id) return
-    setDb((s) => ({ ...s, drafts: { ...(s.drafts || {}), [id]: v } }))
+    setDb((s) => ({ ...s, drafts: { ...(s.drafts || {}), [id]: { t: v, at: Date.now() } } }))
   }
 
   function saveDraft(v) {
@@ -785,7 +785,7 @@ export default function App() {
     draftTimer.current = setTimeout(() => {
       const id = activeRef.current
       if (!id) return
-      setDb((s) => ({ ...s, drafts: { ...(s.drafts || {}), [id]: v } }))
+      setDb((s) => ({ ...s, drafts: { ...(s.drafts || {}), [id]: { t: v, at: Date.now() } } }))
     }, 500)
   }
 
