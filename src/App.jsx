@@ -1270,7 +1270,7 @@ export default function App() {
     setBusy('Вход…')
     try {
       const res = await fetch(WORKER + '/auth/get', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, token: localStorage.getItem('ms.trust.' + login) || '' }) })
-      if (res.status === 404) { setBusy(''); return flash('Аккаунт не найден') }
+      if (res.status === 404) { setBusy(''); return flash('Аккаунт не найден. Нажми «Создать новый аккаунт».') }
       if (res.status === 429) { setBusy(''); return flash('Слишком много попыток, подожди 10 минут') }
       if (!res.ok) throw new Error('get')
       const data = await res.json()
@@ -2166,7 +2166,8 @@ export default function App() {
 
   if (!pub) {
     return (
-      <div className="auth">
+      <>
+        <div className="auth">
         <div className="logo">💬</div>
         <h1>Мессенджер</h1>
         <p className="muted center">Приватный чат для своих.<br />Сообщения шифруются на устройстве.</p>
@@ -2218,7 +2219,10 @@ export default function App() {
           </>
         )}
         <div className="foot muted small">Никаких серверов и регистраций. Только ключ.</div>
-      </div>
+        </div>
+        {busy && <div className="busy"><span className="spinner" /> {busy}</div>}
+        {toast && <div className="toast">{toast}</div>}
+      </>
     )
   }
 
