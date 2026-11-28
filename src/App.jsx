@@ -231,6 +231,8 @@ async function compressVideo(url, opts = {}) {
       const AC = window.AudioContext || window.webkitAudioContext
       ac = new AC()
       audioDest = ac.createMediaStreamDestination()
+      // Resume inside the gesture so the recorded audio is not silent.
+      ac.resume().catch(() => {})
     } catch { ac = null }
   }
   const v = document.createElement('video')
@@ -276,8 +278,11 @@ async function compressVideo(url, opts = {}) {
         const srcNode = ac.createMediaElementSource(v)
         srcNode.connect(audioDest)
         await ac.resume().catch(() => {})
+        if (ac.state !== 'running') throw new Error('audio suspended')
         audioDest.stream.getAudioTracks().forEach((t) => stream.addTrack(t))
-      } catch {}
+      } catch (e) {
+        if (!muted) throw e // silent re-encode is worse than the original — let the caller fall back
+      }
     }
     const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus') ? 'video/webm;codecs=vp9,opus'
       : MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus'
