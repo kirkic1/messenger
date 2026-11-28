@@ -24,6 +24,8 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - uses: gradle/actions/setup-gradle@v4
+
       - run: npm ci
 
       - name: Build web app (relative paths)
@@ -52,9 +54,12 @@ jobs:
 
       - name: Use Maven mirror
         run: |
-          for f in android/build.gradle android/app/build.gradle; do
-            [ -f "$f" ] && sed -i 's#mavenCentral()#maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }#g' "$f"
+          for f in android/build.gradle android/app/build.gradle android/settings.gradle; do
+            [ -f "$f" ] || continue
+            sed -i 's#mavenCentral()#maven { url "https://maven.aliyun.com/repository/public" }; maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }#g' "$f"
+            sed -i 's#https://plugins.gradle.org/m2#https://maven.aliyun.com/repository/gradle-plugin#g' "$f"
           done
+          cat android/build.gradle | head -30
 
       - name: Build APK
         env:
@@ -62,14 +67,14 @@ jobs:
         run: |
           cd android
           chmod +x gradlew
-          for i in 1 2 3; do
+          for i in 1 2 3 4 5; do
             if ./gradlew assembleRelease --no-daemon \
               -Pandroid.injected.signing.store.file="$GITHUB_WORKSPACE/android-signing/release.keystore" \
               -Pandroid.injected.signing.store.password="$KEYSTORE_PASSWORD" \
               -Pandroid.injected.signing.key.alias="messenger" \
               -Pandroid.injected.signing.key.password="$KEYSTORE_PASSWORD"; then exit 0; fi
             echo "gradle failed, retry $i"
-            sleep 30
+            sleep 45
           done
           exit 1
 
