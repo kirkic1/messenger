@@ -505,7 +505,8 @@ input, textarea { outline: none; }
 /* custom gallery */
 .gallery-sheet { height: 86dvh; max-height: 86dvh; display: flex; flex-direction: column; overflow: hidden; }
 .gal-grid { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; overflow-y: auto; -webkit-overflow-scrolling: touch; padding-bottom: 8px; align-content: start; }
-.gal-item { position: relative; aspect-ratio: 1; align-self: start; width: 100%; border-radius: 10px; overflow: hidden; background: var(--panel2); animation: popIn .3s var(--spring) both; }
+.gal-item { position: relative; width: 100%; border-radius: 10px; overflow: hidden; background: var(--panel2); animation: popIn .3s var(--spring) both; }
+.gal-item::before { content: ''; display: block; padding-top: 100%; }
 .gal-item img, .gal-item video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; display: block; }
 .gal-item.sel { outline: 3px solid var(--accent); outline-offset: -3px; }
 .gal-item.sel::after { content: ''; position: absolute; inset: 0; background: rgba(79, 141, 214, .3); }
