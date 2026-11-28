@@ -381,6 +381,7 @@ export default function App() {
   const [editor, setEditor] = useState(null)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [, setPresenceTick] = useState(0)
+  const [netTick, setNetTick] = useState(0)
   const [pending, setPending] = useState([])
 
   const dbRef = useRef(db)
@@ -484,6 +485,19 @@ export default function App() {
     setActiveId(chat.id)
     setView('chat')
     history.replaceState(null, '', location.pathname + location.search)
+  }, [])
+
+  useEffect(() => {
+    const bump = () => setNetTick((t) => t + 1)
+    const iv = setInterval(bump, 60000)
+    const onVis = () => { if (document.visibilityState === 'visible') bump() }
+    window.addEventListener('online', bump)
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      clearInterval(iv)
+      window.removeEventListener('online', bump)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [])
 
   // subscriptions
@@ -607,9 +621,26 @@ export default function App() {
       }
     }))
 
+    const knownPubs = [...new Set(Object.values(dbRef.current.msgs).filter((m) => m.pub && m.pub !== pub).map((m) => m.pub))]
+    if (knownPubs.length) {
+      const since = Math.floor((Date.now() - 30 * 24 * 3600 * 1000) / 1000)
+      closers.push(pool.subscribeMany(RELAYS, { kinds: [1, 4], authors: knownPubs, since, limit: 500 }, {
+        onevent: (ev) => {
+          if (dead || dbRef.current.msgs[ev.id]) return
+          for (const chat of dbRef.current.chats) {
+            if (isDm(chat)) {
+              if (ev.kind === 4 && (ev.pubkey === chat.peer || ev.tags.some((t) => t[0] === 'p' && t[1] === chat.peer))) { ingest(chat, ev); break }
+            } else {
+              ingest(chat, ev)
+            }
+          }
+        }
+      }))
+    }
+
     const t = setTimeout(() => { if (!dead) setOnline(true) }, 1500)
     return () => { dead = true; clearTimeout(t); closers.forEach((c) => c.close()) }
-  }, [pub, chatsKey])
+  }, [pub, chatsKey, netTick])
 
   // outbox
   useEffect(() => {
@@ -1539,10 +1570,13 @@ export default function App() {
       const ok = await publish(ev)
       if (ok > 0) {
         if (!ephemeral) setDb((s) => (s.msgs[ev.id] ? { ...s, msgs: { ...s.msgs, [ev.id]: { ...s.msgs[ev.id], sent: true } } } : s))
+        if (!ephemeral && ok < 3) {
+          setDb((s) => ((s.outbox || []).some((e) => e.id === ev.id) ? s : { ...s, outbox: [...(s.outbox || []), ev] }))
+        }
         if (!ephemeral && (payload.x || payload.a?.length || payload.st) && chat.type !== 'saved') {
           const recips = isDm(chat)
-            ? [chat.peer]
-            : [...new Set(Object.values(dbRef.current.msgs).filter((m) => m.chatId === chat.id && m.pub && m.pub !== pub).map((m) => m.pub))]
+            ? [chat.peer, pub]
+            : [...new Set([...Object.values(dbRef.current.msgs).filter((m) => m.chatId === chat.id && m.pub).map((m) => m.pub), pub])]
           if (recips.length) {
             sendPush(db.sk, recips, { title: db.name || 'Сообщение', body: pushPreview(payload).slice(0, 120), chatId: chat.id, tag: chat.id })
           }

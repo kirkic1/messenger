@@ -2,13 +2,15 @@ import { SimplePool } from 'nostr-tools'
 
 export const RELAYS = [
   'wss://nos.lol',
-  'wss://relay.primal.net',
   'wss://relay.snort.social',
-  'wss://offchain.pub',
   'wss://nostr.mom',
-  'wss://relay.nostrcheck.me',
   'wss://nostr.oxtr.dev',
-  'wss://nostr.bitcoiner.social'
+  'wss://relay.primal.net',
+  'wss://offchain.pub',
+  'wss://relay.nostrcheck.me',
+  'wss://nostr.bitcoiner.social',
+  'wss://relay.damus.io',
+  'wss://relay.nostr.band'
 ]
 
 export const pool = new SimplePool()
