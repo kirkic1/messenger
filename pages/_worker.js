@@ -70,6 +70,20 @@ async function sendEmail(env, to, subject, html) {
   }
 }
 
+const tgApi = async (env, method, body) => {
+  if (!env.TG_TOKEN) return null
+  try {
+    const res = await fetch('https://api.telegram.org/bot' + env.TG_TOKEN + '/' + method, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {})
+    })
+    return await res.json()
+  } catch {
+    return null
+  }
+}
+
 async function sha256Hex(str) {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str))
   return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, '0')).join('')
@@ -128,7 +142,9 @@ export default {
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
       const token = String((body && body.token) || '')
-      if (rec.email && rec.otp) {
+      const tgId = await env.PUSH_KV.get('tg:' + login)
+      const canOtp = !!tgId || !!rec.email
+      if (rec.otp && canOtp) {
         let trusted = false
         if (token) {
           const list = await env.PUSH_KV.get('trust:' + login, 'json')
@@ -137,9 +153,9 @@ export default {
             trusted = list.some((t) => t.h === h && t.exp > Date.now())
           }
         }
-        if (!trusted) return json({ otp: true, hint: maskEmail(rec.email) })
+        if (!trusted) return json({ otp: true, hint: tgId ? 'Telegram' : maskEmail(rec.email) })
       }
-      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '', otp: !!rec.otp })
+      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '', otp: !!rec.otp, tg: !!tgId })
     }
 
     if (request.method === 'POST' && url.pathname === '/auth/otp/request') {
@@ -150,16 +166,27 @@ export default {
       const login = String((body && body.login) || '').trim().toLowerCase()
       if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
-      if (!rec || !rec.email) return json({ error: 'not found' }, 404)
+      if (!rec) return json({ error: 'not found' }, 404)
+      const tgId = await env.PUSH_KV.get('tg:' + login)
+      if (!tgId && !rec.email) return json({ error: 'no channel' }, 400)
       const rlKey = 'otprl:' + login
       const n = parseInt((await env.PUSH_KV.get(rlKey)) || '0', 10)
       if (n >= 5) return json({ error: 'too many codes' }, 429)
       await env.PUSH_KV.put(rlKey, String(n + 1), { expirationTtl: 600 })
       const code = String(Math.floor(100000 + Math.random() * 900000))
       await env.PUSH_KV.put('otp:' + login, JSON.stringify({ h: await sha256Hex(code), exp: Date.now() + 600000 }), { expirationTtl: 600 })
-      const ok = await sendEmail(env, rec.email, 'Код входа в мессенджер', `<div style="font-family:sans-serif"><p>Код для входа:</p><p style="font-size:28px;font-weight:700;letter-spacing:4px">${code}</p><p>Код действует 10 минут. Если это не вы — просто игнорируйте письмо.</p></div>`)
+      let ok = false
+      let hint = ''
+      if (tgId) {
+        const sent = await tgApi(env, 'sendMessage', { chat_id: Number(tgId), text: 'Код входа в мессенджер: ' + code + '\nДействует 10 минут.' })
+        ok = !!(sent && sent.ok)
+        hint = 'Telegram'
+      } else {
+        ok = await sendEmail(env, rec.email, 'Код входа в мессенджер', `<div style="font-family:sans-serif"><p>Код для входа:</p><p style="font-size:28px;font-weight:700;letter-spacing:4px">${code}</p><p>Код действует 10 минут. Если это не вы — просто игнорируйте письмо.</p></div>`)
+        hint = maskEmail(rec.email)
+      }
       if (!ok) return json({ error: 'send failed' }, 502)
-      return json({ ok: true, hint: maskEmail(rec.email) })
+      return json({ ok: true, hint })
     }
 
     if (request.method === 'POST' && url.pathname === '/auth/otp/verify') {
@@ -345,6 +372,63 @@ export default {
       if (!rec) return json({ error: 'not found' }, 404)
       if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
       await env.PUSH_KV.put(key, JSON.stringify({ ...rec, email, otp: body.otp === true ? true : body.otp === false ? false : (rec.otp === true), updatedAt: Date.now() }))
+      return json({ ok: true })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/tg/link/start') {
+      if (!env.TG_TOKEN || !env.TG_BOT) return json({ error: 'telegram not configured' }, 503)
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      const rec = await env.PUSH_KV.get('acct:' + login, 'json')
+      if (!rec) return json({ error: 'not found' }, 404)
+      if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
+      const code = Array.from(crypto.getRandomValues(new Uint8Array(8))).map((b) => b.toString(16).padStart(2, '0')).join('')
+      await env.PUSH_KV.put('tglink:' + code, JSON.stringify({ login, exp: Date.now() + 600000 }), { expirationTtl: 600 })
+      return json({ url: 'https://t.me/' + env.TG_BOT + '?start=' + code, code })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/tg/link/check') {
+      if (!env.TG_TOKEN) return json({ error: 'telegram not configured' }, 503)
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      const rec = await env.PUSH_KV.get('acct:' + login, 'json')
+      if (!rec) return json({ error: 'not found' }, 404)
+      if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
+      await tgApi(env, 'deleteWebhook', {})
+      let off = parseInt((await env.PUSH_KV.get('tg:offset')) || '0', 10)
+      const r = await tgApi(env, 'getUpdates', { offset: off, timeout: 0, limit: 100 })
+      let linked = false
+      for (const u of (r && r.result) || []) {
+        off = Math.max(off, (u.update_id || 0) + 1)
+        const msg = u.message
+        if (!msg || !msg.text) continue
+        const m = msg.text.match(/^\/start\s+(\S+)/)
+        if (!m) continue
+        const link = await env.PUSH_KV.get('tglink:' + m[1], 'json')
+        if (link && link.exp > Date.now()) {
+          await env.PUSH_KV.put('tg:' + link.login, String(msg.chat.id))
+          await env.PUSH_KV.delete('tglink:' + m[1])
+          if (link.login === login) linked = true
+        }
+      }
+      await env.PUSH_KV.put('tg:offset', String(off))
+      if (linked) {
+        return json({ ok: true })
+      }
+      const already = await env.PUSH_KV.get('tg:' + login)
+      return json({ ok: !!already })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/tg/unlink') {
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      const rec = await env.PUSH_KV.get('acct:' + login, 'json')
+      if (!rec) return json({ error: 'not found' }, 404)
+      if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
+      await env.PUSH_KV.delete('tg:' + login)
       return json({ ok: true })
     }
 

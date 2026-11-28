@@ -71,6 +71,7 @@ const normalize = (d) => {
     recovery: d.recovery || '',
     email: d.email || '',
     otp: d.otp === true,
+    tg: d.tg === true,
     chats: (d.chats || []).map((c) => ({ type: 'group', ...c })),
     msgs: d.msgs || {},
     outbox: d.outbox || [],
@@ -355,6 +356,7 @@ export default function App() {
   const [otpCode, setOtpCode] = useState('')
   const [otpHint, setOtpHint] = useState('')
   const [otpLogin, setOtpLogin] = useState('')
+  const [tgUrl, setTgUrl] = useState('')
   const [searchInput, setSearchInput] = useState('')
   const [searchResult, setSearchResult] = useState(null)
   const [searching, setSearching] = useState(false)
@@ -1260,7 +1262,7 @@ export default function App() {
     if (!acc || !acc.sk) return flash('Неверный пароль')
     accountKeyRef.current = key
     accountSaltRef.current = data.salt
-    setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, email: data.email || s.email || '', otp: data.otp === true }))
+    setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, email: data.email || s.email || '', otp: data.otp === true, tg: data.tg === true }))
     flash('Вход выполнен')
   }
 
@@ -1392,9 +1394,57 @@ export default function App() {
     }
   }
 
+  async function linkTelegram() {
+    if (!db.login) return flash('Сначала привяжи логин и пароль')
+    try {
+      const target = WORKER + '/tg/link/start'
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
+        body: JSON.stringify({ login: db.login })
+      })
+      if (!res.ok) return flash('Telegram-бот ещё не настроен')
+      const data = await res.json()
+      setTgUrl(data.url)
+      setModal('tg')
+    } catch { flash('Ошибка') }
+  }
+
+  async function checkTelegram() {
+    try {
+      const target = WORKER + '/tg/link/check'
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
+        body: JSON.stringify({ login: db.login })
+      })
+      const data = await res.json()
+      if (data.ok) {
+        setDb((s) => ({ ...s, tg: true }))
+        setModal(null)
+        flash('Telegram привязан')
+      } else {
+        flash('Пока не вижу. Нажми Start в боте и проверь снова.')
+      }
+    } catch { flash('Ошибка проверки') }
+  }
+
+  async function unlinkTelegram() {
+    try {
+      const target = WORKER + '/tg/unlink'
+      await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
+        body: JSON.stringify({ login: db.login })
+      })
+      setDb((s) => ({ ...s, tg: false }))
+      flash('Telegram отвязан')
+    } catch { flash('Ошибка') }
+  }
+
   async function toggleOtp() {
     if (!db.login) return flash('Сначала привяжи логин')
-    if (!db.email) return flash('Сначала добавь почту')
+    if (!db.email && !db.tg) return flash('Сначала добавь почту или привяжи Telegram')
     const next = !db.otp
     try {
       const target = WORKER + '/auth/email'
@@ -1410,7 +1460,7 @@ export default function App() {
   }
 
   async function testEmail() {
-    if (!db.email) return flash('Сначала добавь почту')
+    if (!db.email && !db.tg) return flash('Сначала добавь почту или привяжи Telegram')
     if (!db.login) return flash('Сначала привяжи логин')
     try {
       const res = await fetch(WORKER + '/auth/otp/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: db.login }) })
@@ -2680,6 +2730,19 @@ export default function App() {
               </>
             )}
 
+            {modal === 'tg' && (
+              <>
+                <h3>Привязка Telegram</h3>
+                <p className="muted small">Открой ссылку, нажми в боте «Start» и вернись сюда нажать «Проверить».</p>
+                <div className="copy-row">
+                  <input className="field mono small" readOnly value={tgUrl} onFocus={(e) => e.target.select()} />
+                  <button className="btn small" onClick={() => copy(tgUrl)}>Копировать</button>
+                </div>
+                <a className="btn wide" href={tgUrl} target="_blank" rel="noreferrer">Открыть Telegram</a>
+                <button className="btn ghost wide" onClick={checkTelegram}>Проверить привязку</button>
+              </>
+            )}
+
             {modal === 'bind' && (
               <>
                 <h3>Привязать логин</h3>
@@ -2736,6 +2799,9 @@ export default function App() {
                   <div className="settings-row"><span>Почта</span><span className="settings-value">{db.email || 'не задана'}</span></div>
                   <button className="settings-row" onClick={() => { setEmailInput(db.email || ''); setModal('email') }}>
                     <span>{db.email ? 'Сменить почту' : 'Добавить почту для кодов'}</span><span className="settings-arrow">›</span>
+                  </button>
+                  <button className="settings-row" onClick={db.tg ? unlinkTelegram : linkTelegram}>
+                    <span>Telegram для кодов</span><span className="settings-value">{db.tg ? 'привязан' : 'привязать'}</span>
                   </button>
                   <button className="settings-row" onClick={toggleOtp}>
                     <span>Код при входе</span><span className="settings-value">{db.otp ? 'вкл' : 'выкл'}</span>
