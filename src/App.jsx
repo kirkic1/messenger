@@ -1097,12 +1097,16 @@ export default function App() {
       if (sig.t === 'answer') {
         if (pcRef.current) {
           await pcRef.current.setRemoteDescription({ type: 'answer', sdp: sig.sdp })
+          const queued = iceQueueRef.current
+          iceQueueRef.current = []
+          for (const c of queued) await pcRef.current.addIceCandidate(c).catch(() => {})
           setCall((c) => (c ? { ...c, state: 'active', startedAt: Date.now() } : c))
         }
         return
       }
       if (sig.t === 'ice') {
-        if (pcRef.current) await pcRef.current.addIceCandidate(sig.c).catch(() => {})
+        const pc = pcRef.current
+        if (pc && pc.remoteDescription) await pc.addIceCandidate(sig.c).catch(() => {})
         else iceQueueRef.current.push(sig.c)
         return
       }
