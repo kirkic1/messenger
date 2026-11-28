@@ -231,6 +231,58 @@ export default {
     const pub = checkAuth(request, url)
     if (!pub) return json({ error: 'unauthorized' }, 401)
 
+    // Free machine translation, proxied so the app avoids CORS. Google first, MyMemory as fallback.
+    if (request.method === 'GET' && url.pathname === '/translate') {
+      const q = url.searchParams.get('q') || ''
+      const to = (url.searchParams.get('to') || 'ru').slice(0, 12)
+      if (!q.trim()) return json({ error: 'no text' }, 400)
+      if (q.length > 5000) return json({ error: 'too long' }, 400)
+
+      const UA = { 'User-Agent': 'Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130 Mobile Safari/537.36' }
+      let gStatus = 0
+      let mStatus = 0
+      let lStatus = 0
+      try {
+        const t = await fetch(
+          `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(to)}&dt=t&q=${encodeURIComponent(q)}`,
+          { headers: UA }
+        )
+        gStatus = t.status
+        if (t.ok) {
+          const data = await t.json()
+          const text = Array.isArray(data && data[0]) ? data[0].map((s) => (s && s[0]) || '').join('') : ''
+          if (text) return json({ text, from: (data && data[2]) || '' })
+        }
+      } catch (e) { gStatus = 'err' }
+
+      try {
+        const m = await fetch(
+          `https://api.mymemory.translated.net/get?q=${encodeURIComponent(q)}&langpair=${encodeURIComponent('Autodetect|' + to)}`,
+          { headers: UA }
+        )
+        mStatus = m.status
+        if (m.ok) {
+          const data = await m.json()
+          const text = (data && data.responseData && data.responseData.translatedText) || ''
+          const from = (data && data.responseData && data.responseData.detectedLanguage) || ''
+          if (text) return json({ text, from })
+        }
+      } catch (e) { mStatus = 'err' }
+
+      for (const base of ['https://lingva.ml', 'https://lingva.garudalinux.org']) {
+        try {
+          const r = await fetch(`${base}/api/v1/auto/${encodeURIComponent(to)}/${encodeURIComponent(q)}`, { headers: UA })
+          lStatus = r.status
+          if (r.ok) {
+            const data = await r.json()
+            if (data && data.translation) return json({ text: data.translation, from: (data.info && data.info.detectedSource) || '' })
+          }
+        } catch (e) { lStatus = 'err' }
+      }
+
+      return json({ error: 'translate failed', gStatus, mStatus, lStatus }, 502)
+    }
+
     if (request.method === 'POST' && url.pathname === '/auth/register') {
       if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
       let body = null

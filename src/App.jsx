@@ -16,6 +16,19 @@ const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭'
 
 // Open schedule API for ТКПСТ (Tyumen). Public, CORS-enabled.
 const SCHED_API = 'https://api.thisishyum.ru/schedule_api/tyumen'
+const SCHED_DEFAULT_GROUP = { id: 189, name: 'ЭМС-26-3', campus: 'Луначарского 1 курс' }
+
+const TRANS_LANGS = [
+  ['ru', 'Русский'], ['en', 'English'], ['de', 'Deutsch'], ['es', 'Español'],
+  ['fr', 'Français'], ['it', 'Italiano'], ['tr', 'Türkçe'], ['uk', 'Українська'],
+  ['kk', 'Қазақша'], ['zh-CN', '中文'], ['ar', 'العربية'], ['ja', '日本語']
+]
+const LANG_NAMES = {
+  ru: 'русского', en: 'английского', de: 'немецкого', es: 'испанского', fr: 'французского',
+  it: 'итальянского', tr: 'турецкого', uk: 'украинского', kk: 'казахского',
+  'zh-CN': 'китайского', zh: 'китайского', ar: 'арабского', ja: 'японского', ko: 'корейского',
+  pl: 'польского', pt: 'португальского', nl: 'нидерландского', sv: 'шведского'
+}
 
 const ACCENTS = [
   { id: 'blue', a: '#3b82f6', b: '#8b5cf6' },
@@ -926,6 +939,7 @@ export default function App() {
   const [searching, setSearching] = useState(false)
   const [viewer, setViewer] = useState('')
   const [sheet, setSheet] = useState(null)
+  const [trans, setTrans] = useState({})
   const [replyTo, setReplyTo] = useState(null)
   const [editing, setEditing] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -1002,6 +1016,7 @@ export default function App() {
   const attemptsRef = useRef({})
   const olderRef = useRef(false)
   const anchorRef = useRef(null)
+  const galGenRef = useRef(0)
   const handledCallsRef = useRef(new Set())
   const accountKeyRef = useRef(null)
   const accountSaltRef = useRef('')
@@ -2853,6 +2868,46 @@ export default function App() {
     setVnote(null)
   }
 
+  async function translateMsg(m) {
+    setSheet(null)
+    const text = m && m.x
+    if (!text) return
+    const to = dbRef.current.translateTo || 'ru'
+    setTrans((t) => ({ ...t, [m.id]: { loading: true, to } }))
+    let from = ''
+    // 1) Google Translate (public endpoint, CORS *). Works from the device IP.
+    try {
+      const parts = []
+      let rest = String(text)
+      let first = true
+      while (rest) {
+        let chunk = rest.slice(0, 1400)
+        if (rest.length > 1400) {
+          const cut = chunk.lastIndexOf(' ')
+          if (cut > 400) chunk = chunk.slice(0, cut)
+        }
+        rest = rest.slice(chunk.length)
+        const res = await fetch(`https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=${encodeURIComponent(to)}&dt=t&q=${encodeURIComponent(chunk)}`)
+        if (!res.ok) throw new Error('g')
+        const data = await res.json()
+        if (first) { from = (data && data[2]) || ''; first = false }
+        parts.push(Array.isArray(data && data[0]) ? data[0].map((s) => (s && s[0]) || '').join('') : '')
+      }
+      const out = parts.join(' ').trim()
+      if (out) { setTrans((t) => ({ ...t, [m.id]: { text: out, from, to } })); return }
+    } catch {}
+    // 2) MyMemory fallback (free, auto-detect, CORS *).
+    try {
+      const res = await fetch(`https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=${encodeURIComponent('Autodetect|' + to)}`)
+      if (res.ok) {
+        const data = await res.json()
+        const out = (data && data.responseData && data.responseData.translatedText) || ''
+        if (out) { setTrans((t) => ({ ...t, [m.id]: { text: out, from: (data.responseData.detectedLanguage) || '', to } })); return }
+      }
+    } catch {}
+    setTrans((t) => ({ ...t, [m.id]: { error: true } }))
+  }
+
   async function sendEditor() {
     if (!editor) return
     const { file, rot, filter, caption } = editor
@@ -2911,15 +2966,40 @@ export default function App() {
     setGalleryTried(true)
     setGalleryLoading(true)
     try {
-      const res = await NativeGallery.list({ limit: 160 })
+      const res = await NativeGallery.list({ limit: 600 })
       const items = (res.items || []).map((it) => ({
         ...it,
-        thumbSrc: it.thumb ? Capacitor.convertFileSrc(it.thumb) : '',
+        thumbSrc: '',
         uriSrc: Capacitor.convertFileSrc(it.uri)
       }))
       setGalleryItems(items)
-    } catch { flash('Нет доступа к галерее') }
-    setGalleryLoading(false)
+      setGalleryLoading(false)
+      loadGalleryThumbs(items)
+    } catch {
+      setGalleryLoading(false)
+      flash('Нет доступа к галерее')
+    }
+  }
+
+  async function loadGalleryThumbs(items) {
+    const gen = ++galGenRef.current
+    const BATCH = 24
+    for (let off = 0; off < items.length; off += BATCH) {
+      if (gen !== galGenRef.current) return
+      const chunk = items.slice(off, off + BATCH)
+      let thumbs = []
+      try {
+        const r = await NativeGallery.thumbs({ items: chunk.map((it) => ({ uri: it.uri, id: it.id })) })
+        thumbs = r.thumbs || []
+      } catch { return }
+      if (gen !== galGenRef.current) return
+      const map = {}
+      chunk.forEach((it, i) => { if (thumbs[i]) map[it.uri] = Capacitor.convertFileSrc(thumbs[i]) })
+      if (Object.keys(map).length) {
+        setGalleryItems((list) => list.map((it) => (map[it.uri] ? { ...it, thumbSrc: map[it.uri] } : it)))
+      }
+      await new Promise((r) => setTimeout(r, 0))
+    }
   }
 
   function toggleGal(uri) {
@@ -3620,7 +3700,7 @@ export default function App() {
           </div>
           </>
           ) : (
-            <Schedule group={db.scheduleGroup} onPick={(g) => setDb((s) => ({ ...s, scheduleGroup: g }))} />
+            <Schedule group={db.scheduleGroup || SCHED_DEFAULT_GROUP} onPick={(g) => setDb((s) => ({ ...s, scheduleGroup: g }))} />
           )}
 
           <nav className="tabbar">
@@ -3736,6 +3816,20 @@ export default function App() {
                       )}
                       {m.fwd ? <div className="fwd">Переслано от {m.fwd.n || 'пользователя'}</div> : null}
                       {m.x ? <TextWithLinks text={m.x} /> : null}
+                      {trans[m.id] && (
+                        <div className="msg-trans">
+                          {trans[m.id].loading
+                            ? <span className="muted small">Перевожу…</span>
+                            : trans[m.id].error
+                              ? <span className="muted small">Не удалось перевести</span>
+                              : (
+                                <>
+                                  <div className="msg-trans-text">{trans[m.id].text}</div>
+                                  <div className="msg-trans-src">перевод{trans[m.id].from && LANG_NAMES[trans[m.id].from] ? ' с ' + LANG_NAMES[trans[m.id].from] : ''}</div>
+                                </>
+                              )}
+                        </div>
+                      )}
                       <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (i <= maxReadIdx ? <Icon name="check-double" size={15} /> : <Icon name="check" size={15} />) : m.failed ? <Icon name="alert" size={14} /> : <Icon name="clock" size={14} />) : ''}</span>
                       {bursts[m.id] ? <span key={bursts[m.id]} className="heart-burst">❤️</span> : null}
                     </div>
@@ -4128,6 +4222,17 @@ export default function App() {
                   </button>
                 </div>
                 <div className="settings-group">
+                  <div className="settings-title">Перевод сообщений</div>
+                  <div className="settings-row">
+                    <span>Переводить на</span><span className="settings-value">{(TRANS_LANGS.find((l) => l[0] === (db.translateTo || 'ru')) || TRANS_LANGS[0])[1]}</span>
+                  </div>
+                  <div className="lang-chips">
+                    {TRANS_LANGS.map(([code, name]) => (
+                      <button key={code} className={'chip' + ((db.translateTo || 'ru') === code ? ' active' : '')} onClick={() => setDb((s) => ({ ...s, translateTo: code }))}>{name}</button>
+                    ))}
+                  </div>
+                </div>
+                <div className="settings-group">
                   <div className="settings-title">Данные</div>
                   <button className="settings-row" onClick={clearMediaCache}>
                     <span>Очистить кеш медиа</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
@@ -4460,6 +4565,7 @@ export default function App() {
             <button className="btn ghost wide" onClick={() => { setReplyTo(sheet); setSheet(null) }}>Ответить</button>
             {sheet.pub !== pub && <button className="btn ghost wide" onClick={() => { openUser(sheet.pub, sheet.n); setSheet(null) }}>Профиль</button>}
             <button className="btn ghost wide" onClick={() => { setForwarding(sheet); setSheet(null); setModal('forward') }}>Переслать</button>
+            {sheet.x ? <button className="btn ghost wide" onClick={() => translateMsg(sheet)}>Перевести</button> : null}
             {sheet.a?.[0]?.kind === 'photo' && (
               <button className="btn ghost wide" onClick={() => { sendRaw({ n: db.name || '', u: db.username || '', ts: Date.now(), i: randomId(6), a: [{ ...sheet.a[0], kind: 'sticker' }] }); setSheet(null) }}>Сделать стикером</button>
             )}
@@ -4501,7 +4607,7 @@ export default function App() {
                       {it.thumbSrc
                         ? <img src={it.thumbSrc} alt="" loading="lazy" />
                         : it.kind === 'video'
-                          ? <video src={it.uriSrc} muted playsInline preload="metadata" />
+                          ? <span className="gal-ph"><Icon name="video" size={22} /></span>
                           : <img src={it.uriSrc} alt="" loading="lazy" />}
                       {it.kind === 'video' && <span className="gal-dur"><Icon name="play" size={11} /> {mmss(Math.round((it.duration || 0) / 1000))}</span>}
                       {sel && <span className="gal-check"><Icon name="check" size={14} /></span>}

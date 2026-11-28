@@ -30,6 +30,8 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 
+import org.json.JSONObject;
+
 @CapacitorPlugin(
     name = "Gallery",
     permissions = {
@@ -85,7 +87,6 @@ public class GalleryPlugin extends Plugin {
     private void buildList(PluginCall call, int limit) {
         JSArray items = new JSArray();
         Cursor c = null;
-        long deadline = System.currentTimeMillis() + 9000;
         try {
             Uri collection = MediaStore.Files.getContentUri("external");
             String[] projection = new String[] {
@@ -119,6 +120,7 @@ public class GalleryPlugin extends Plugin {
                     long dur = c.getLong(8);
                     Uri uri = ContentUris.withAppendedId(collection, id);
                     JSObject o = new JSObject();
+                    o.put("id", id);
                     o.put("uri", uri.toString());
                     o.put("name", name == null ? "" : name);
                     o.put("mime", mime == null ? "" : mime);
@@ -128,14 +130,6 @@ public class GalleryPlugin extends Plugin {
                     o.put("height", h);
                     o.put("duration", dur);
                     o.put("kind", type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ? "video" : "photo");
-                    // Thumbnails make the grid fast, but stop generating if it drags on
-                    // (cached thumbs from a previous run are returned instantly).
-                    if (System.currentTimeMillis() < deadline) {
-                        try {
-                            String tp = makeThumb(uri, id);
-                            if (tp != null) o.put("thumb", tp);
-                        } catch (Exception ignored) {}
-                    }
                     items.put(o);
                     n++;
                 }
@@ -150,6 +144,36 @@ public class GalleryPlugin extends Plugin {
         ret.put("items", items);
         ret.put("granted", hasAccess());
         call.resolve(ret);
+    }
+
+    // Thumbnails are generated on demand in small batches so the list shows every photo
+    // immediately and the grid fills in as it loads.
+    @PluginMethod
+    public void thumbs(PluginCall call) {
+        JSArray items = call.getArray("items");
+        if (items == null) { call.reject("no items"); return; }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                JSArray out = new JSArray();
+                try {
+                    for (int i = 0; i < items.length(); i++) {
+                        JSONObject o = items.getJSONObject(i);
+                        String uriStr = o.optString("uri", "");
+                        long id = o.optLong("id", 0);
+                        String tp = null;
+                        try { tp = makeThumb(Uri.parse(uriStr), id); } catch (Exception ignored) {}
+                        out.put(tp == null ? JSONObject.NULL : tp);
+                    }
+                } catch (Exception e) {
+                    call.reject("thumbs: " + e.getMessage());
+                    return;
+                }
+                JSObject ret = new JSObject();
+                ret.put("thumbs", out);
+                call.resolve(ret);
+            }
+        }).start();
     }
 
     private String makeThumb(Uri uri, long id) {
