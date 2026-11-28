@@ -2831,7 +2831,7 @@ export default function App() {
           </main>
 
           <div className="fab-row">
-            <button className="fab" onClick={() => setModal('new')} title="Новое">+</button>
+            <button className="fab" onClick={() => setModal('new')} title="Новое"><Icon name="plus" size={26} stroke={2.2} /></button>
           </div>
         </>
       )}
