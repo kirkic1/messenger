@@ -1508,7 +1508,7 @@ export default function App() {
       if (res.status === 429) { setBusy(''); return flash('Слишком много попыток, подожди 10 минут') }
       if (!res.ok) throw new Error('get')
       const data = await res.json()
-      if (data.otp) {
+      if (data.needOtp) {
         setOtpLogin(login)
         setOtpHint(data.hint)
         setOtpCode('')

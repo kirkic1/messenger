@@ -153,7 +153,7 @@ export default {
             trusted = list.some((t) => t.h === h && t.exp > Date.now())
           }
         }
-        if (!trusted) return json({ otp: true, hint: tgId ? 'Telegram' : maskEmail(rec.email) })
+        if (!trusted) return json({ needOtp: true, hint: tgId ? 'Telegram' : maskEmail(rec.email) })
       }
       return json({ salt: rec.salt, blob: rec.blob, sblob: rec.sblob || '', email: rec.email || '', otp: !!rec.otp, tg: !!tgId })
     }
