@@ -3,6 +3,7 @@ import { writeFileSync, mkdirSync, copyFileSync, existsSync, rmSync } from 'node
 const dir = 'android/app/src/main/java/com/kirkic1/messenger'
 mkdirSync(dir, { recursive: true })
 copyFileSync('android-config/PermsPlugin.java', dir + '/PermsPlugin.java')
+copyFileSync('android-config/GalleryPlugin.java', dir + '/GalleryPlugin.java')
 
 const mainActivity = `package com.kirkic1.messenger;
 
@@ -18,6 +19,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(PermsPlugin.class);
+        registerPlugin(GalleryPlugin.class);
         super.onCreate(savedInstanceState);
         handleIntent(getIntent());
     }

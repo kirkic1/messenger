@@ -10,6 +10,7 @@ import { registerPush, registerFcmToken, sendPush, pushStatus, unsubscribePush, 
 import { Capacitor, registerPlugin } from '@capacitor/core'
 
 const Perms = registerPlugin('Perms')
+const NativeGallery = registerPlugin('Gallery')
 
 const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭', '😡', '🥳', '🔥', '❤️', '👍', '👎', '🎉', '🐱', '🐶', '🦊', '🐻', '🍕', '☕', '⚽', '🎮', '💯', '🤝', '🙏', '💪', '✨', '💩', '🤡']
 
@@ -2598,6 +2599,51 @@ export default function App() {
     }
   }
 
+  const [galleryOpen, setGalleryOpen] = useState(false)
+  const [galleryItems, setGalleryItems] = useState([])
+  const [gallerySel, setGallerySel] = useState([])
+  const [galleryLoading, setGalleryLoading] = useState(false)
+  const [galleryTried, setGalleryTried] = useState(false)
+
+  async function openGallery() {
+    setAttachOpen(false)
+    if (!Capacitor.isNativePlatform()) { photoRef.current?.click(); return }
+    setGalleryOpen(true)
+    if (galleryTried) return
+    setGalleryTried(true)
+    setGalleryLoading(true)
+    try {
+      const res = await NativeGallery.list({ limit: 200 })
+      setGalleryItems((res.items || []).map((it) => ({ ...it, src: Capacitor.convertFileSrc(it.uri) })))
+    } catch { flash('Нет доступа к галерее') }
+    setGalleryLoading(false)
+  }
+
+  function toggleGal(uri) {
+    setGallerySel((s) => (s.includes(uri) ? s.filter((x) => x !== uri) : [...s, uri]))
+    sfx('tap')
+  }
+
+  async function sendFromGallery() {
+    const items = galleryItems.filter((it) => gallerySel.includes(it.uri))
+    setGalleryOpen(false)
+    setGallerySel([])
+    for (const it of items) {
+      try {
+        const res = await NativeGallery.read({ uri: it.uri })
+        const bin = atob(res.data || '')
+        const bytes = new Uint8Array(bin.length)
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
+        const mime = it.mime || 'application/octet-stream'
+        const blob = new Blob([bytes], { type: mime })
+        const file = new File([blob], it.name || 'file', { type: mime })
+        if (it.kind === 'video') await addPending('video', file)
+        else if (mime.startsWith('image/')) await addPending('photo', file)
+        else await addPending('file', file)
+      } catch { flash('Не удалось прочитать файл') }
+    }
+  }
+
   async function sendVideoEdit(opts) {
     const v = videoEdit
     setVideoEdit(null)
@@ -3441,7 +3487,7 @@ export default function App() {
 
           {attachOpen && (
             <div className="attach-panel">
-              <button onClick={() => photoRef.current?.click()}><Icon name="image" size={20} /> Фото и видео</button>
+              <button onClick={openGallery}><Icon name="image" size={20} /> Фото и видео</button>
               <button onClick={() => fileRef.current?.click()}><Icon name="file" size={20} /> Файл</button>
               <button onClick={startRec}><Icon name="mic" size={20} /> Голосовое</button>
               <button onClick={startVnote}><Icon name="circle-video" size={20} /> Видео кружок</button>
@@ -4069,6 +4115,38 @@ export default function App() {
       )}
 
       {videoEdit && <VideoEditor v={videoEdit} onCancel={() => setVideoEdit(null)} onSend={sendVideoEdit} />}
+
+      {galleryOpen && (
+        <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setGalleryOpen(false) }}>
+          <div className="sheet gallery-sheet">
+            <h3>Галерея</h3>
+            {galleryLoading ? (
+              <div className="gal-loading"><span className="spinner" /> Загружаю…</div>
+            ) : galleryItems.length ? (
+              <div className="gal-grid">
+                {galleryItems.map((it) => {
+                  const sel = gallerySel.includes(it.uri)
+                  return (
+                    <button key={it.uri} className={'gal-item' + (sel ? ' sel' : '')} onClick={() => toggleGal(it.uri)}>
+                      {it.kind === 'video'
+                        ? <video src={it.src} muted playsInline preload="metadata" />
+                        : <img src={it.src} alt="" loading="lazy" />}
+                      {it.kind === 'video' && <span className="gal-dur"><Icon name="play" size={11} /> {mmss(Math.round((it.duration || 0) / 1000))}</span>}
+                      {sel && <span className="gal-check"><Icon name="check" size={14} /></span>}
+                    </button>
+                  )
+                })}
+              </div>
+            ) : (
+              <p className="muted small center">Нет фото и видео — разреши доступ к галерее в настройках телефона.</p>
+            )}
+            <div className="gal-actions">
+              <button className="btn ghost" onClick={() => { setGallerySel([]); setGalleryOpen(false) }}>Отмена</button>
+              <button className="btn" disabled={!gallerySel.length} onClick={sendFromGallery}>Отправить{gallerySel.length ? ' (' + gallerySel.length + ')' : ''}</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {vnZoom && <VnZoom at={vnZoom.at} rect={vnZoom.rect} sk={db.sk} onClose={() => setVnZoom(null)} />}
 
