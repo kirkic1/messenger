@@ -245,14 +245,16 @@ input, textarea { outline: none; }
 .msg.tail .bubble { border-bottom-left-radius: 6px; }
 .msg.own.tail .bubble { border-bottom-right-radius: 6px; }
 .msg.tail .bubble::before {
-  content: ''; position: absolute; bottom: 0; left: -7px;
-  width: 0; height: 0; border-bottom: 13px solid var(--bubble-in);
-  border-left: 11px solid transparent;
+  content: ''; position: absolute; bottom: 0; left: -8px; width: 9px; height: 13px;
+  background: var(--bubble-in);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 13'%3E%3Cpath d='M9 0C7 6 4 11 0 13L9 13Z' fill='%23fff'/%3E%3C/svg%3E") no-repeat center / 100% 100%;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 13'%3E%3Cpath d='M9 0C7 6 4 11 0 13L9 13Z' fill='%23fff'/%3E%3C/svg%3E") no-repeat center / 100% 100%;
 }
 .msg.own.tail .bubble::before {
-  left: auto; right: -7px;
-  border-bottom-color: var(--bubble-out-b);
-  border-left: none; border-right: 11px solid transparent;
+  left: auto; right: -8px;
+  background: var(--bubble-out-b);
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 13'%3E%3Cpath d='M0 0C2 6 5 11 9 13L0 13Z' fill='%23fff'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 13'%3E%3Cpath d='M0 0C2 6 5 11 9 13L0 13Z' fill='%23fff'/%3E%3C/svg%3E");
 }
 .msg.tail .bubble.sticker-bubble::before { display: none; }
 .bubble .text { white-space: pre-wrap; word-break: break-word; }
