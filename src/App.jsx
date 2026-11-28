@@ -779,7 +779,7 @@ export default function App() {
     if (!incoming) return
     const t = setTimeout(() => { if (incoming) { sendSignal(incoming.peer, { t: 'decline' }); cleanupCall() } }, 45000)
     return () => clearTimeout(t)
-  }, [incoming?.peer])
+  }, [incoming?.id])
 
   useEffect(() => {
     if (!call || call.state !== 'active') return
@@ -1076,7 +1076,7 @@ export default function App() {
           } catch {}
           return
         }
-        setIncoming({ peer, name: name || short(peer), sdp: sig.sdp, video: !!sig.video })
+        setIncoming({ peer, name: name || short(peer), sdp: sig.sdp, video: !!sig.video, id: ev.id })
         beep()
         return
       }
