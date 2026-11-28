@@ -83,7 +83,11 @@ const normalize = (d) => {
     avatar: d.avatar || null,
     sound: d.sound !== false,
     notify: d.notify !== false,
-    drafts: d.drafts || {},
+    drafts: Object.fromEntries(
+      Object.entries(d.drafts || {})
+        .map(([k, v]) => [k, typeof v === 'string' ? { t: v, at: Date.now() } : v])
+        .filter(([, v]) => v && v.t && Date.now() - (v.at || 0) < 3 * 86400000)
+    ),
     accent: d.accent || 'blue',
     animations: d.animations !== false,
     wallpaper: d.wallpaper !== false,
@@ -1646,7 +1650,7 @@ export default function App() {
   function openChat(id) {
     setActiveId(id)
     setView('chat')
-    setDraft((dbRef.current.drafts || {})[id] || '')
+    setDraft(((dbRef.current.drafts || {})[id] || {}).t || '')
     setPending([])
     setReplyTo(null)
     setEditing(null)
@@ -2272,7 +2276,7 @@ export default function App() {
   const renderChat = (c) => {
     const last = lastOf(c)
     const u = (db.unread || {})[c.id] || 0
-    const draftText = (db.drafts || {})[c.id]
+    const draftText = ((db.drafts || {})[c.id] || {}).t
     return (
       <button
         key={c.id}
