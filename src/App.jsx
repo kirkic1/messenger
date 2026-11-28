@@ -463,6 +463,55 @@ function VideoEditor({ v, onCancel, onSend }) {
   )
 }
 
+function Camera({ onClose, onShot }) {
+  const videoRef = useRef(null)
+  const streamRef = useRef(null)
+  const [facing, setFacing] = useState('environment')
+  const [ready, setReady] = useState(false)
+  const [err, setErr] = useState(false)
+  useEffect(() => {
+    let dead = false
+    async function start() {
+      try { streamRef.current?.getTracks().forEach((t) => t.stop()) } catch {}
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: facing, width: { ideal: 1920 }, height: { ideal: 1080 } },
+          audio: false
+        })
+        if (dead) { stream.getTracks().forEach((t) => t.stop()); return }
+        streamRef.current = stream
+        if (videoRef.current) { videoRef.current.srcObject = stream; videoRef.current.play().catch(() => {}) }
+        setReady(true)
+      } catch { setErr(true) }
+    }
+    start()
+    return () => { dead = true; try { streamRef.current?.getTracks().forEach((t) => t.stop()) } catch {} }
+  }, [facing])
+  const shoot = () => {
+    const v = videoRef.current
+    if (!v || !v.videoWidth) return
+    const c = document.createElement('canvas')
+    c.width = v.videoWidth
+    c.height = v.videoHeight
+    const ctx = c.getContext('2d')
+    if (facing === 'user') { ctx.translate(c.width, 0); ctx.scale(-1, 1) }
+    ctx.drawImage(v, 0, 0, c.width, c.height)
+    c.toBlob((blob) => { if (blob) onShot(blob) }, 'image/jpeg', 0.9)
+  }
+  return (
+    <div className="camera">
+      {err
+        ? <div className="cam-err">Нет доступа к камере</div>
+        : <video ref={videoRef} playsInline muted autoPlay className={facing === 'user' ? 'mirror' : ''} />}
+      <div className="cam-bar">
+        <button className="icon" onClick={onClose}><Icon name="close" size={26} /></button>
+        <button className="cam-shutter" onClick={shoot} disabled={!ready} aria-label="Снять"><span /></button>
+        <button className="icon" onClick={() => { setReady(false); setFacing((f) => (f === 'user' ? 'environment' : 'user')) }}><Icon name="flip" size={24} /></button>
+      </div>
+    </div>
+  )
+}
+
 function GeoItem({ at }) {
   const z = 15
   const n = Math.pow(2, z)
@@ -779,6 +828,7 @@ export default function App() {
   const [editor, setEditor] = useState(null)
   const [vnZoom, setVnZoom] = useState(null)
   const [videoEdit, setVideoEdit] = useState(null)
+  const [cameraOpen, setCameraOpen] = useState(false)
   const [packName, setPackName] = useState('')
   const [stickerTab, setStickerTab] = useState('emoji')
   const [packLinkInput, setPackLinkInput] = useState('')
@@ -2746,6 +2796,12 @@ export default function App() {
     sfx('tap')
   }
 
+  async function openCamera() {
+    setAttachOpen(false)
+    await ensurePerms()
+    setCameraOpen(true)
+  }
+
   async function sendFromGallery() {
     const items = galleryItems.filter((it) => gallerySel.includes(it.uri))
     setGalleryOpen(false)
@@ -2754,6 +2810,15 @@ export default function App() {
     // A single video goes through the editor (streamed from disk — never loaded fully into memory).
     if (single && single.kind === 'video') {
       setVideoEdit({ uri: single.uri, url: Capacitor.convertFileSrc(single.uri), name: single.name, mime: single.mime })
+      return
+    }
+    // A single photo opens the photo editor (rotate / filter / caption).
+    if (single && single.kind === 'photo') {
+      try {
+        const blob = await (await fetch(Capacitor.convertFileSrc(single.uri))).blob()
+        const file = new File([blob], single.name || 'photo.jpg', { type: single.mime || blob.type || 'image/jpeg' })
+        setEditor({ file, url: URL.createObjectURL(file), rot: 0, filter: 'none', caption: '' })
+      } catch { flash('Не удалось открыть фото') }
       return
     }
     for (const it of items) {
@@ -3640,6 +3705,7 @@ export default function App() {
           {attachOpen && (
             <div className="attach-panel">
               <button onClick={openGallery}><Icon name="image" size={20} /> Фото и видео</button>
+              <button onClick={openCamera}><Icon name="camera" size={20} /> Камера</button>
               <button onClick={() => fileRef.current?.click()}><Icon name="file" size={20} /> Файл</button>
               <button onClick={startRec}><Icon name="mic" size={20} /> Голосовое</button>
               <button onClick={startVnote}><Icon name="circle-video" size={20} /> Видео кружок</button>
@@ -4267,6 +4333,16 @@ export default function App() {
       )}
 
       {videoEdit && <VideoEditor v={videoEdit} onCancel={() => setVideoEdit(null)} onSend={sendVideoEdit} />}
+      {cameraOpen && (
+        <Camera
+          onClose={() => setCameraOpen(false)}
+          onShot={(blob) => {
+            const file = new File([blob], 'photo.jpg', { type: 'image/jpeg' })
+            setCameraOpen(false)
+            setEditor({ file, url: URL.createObjectURL(file), rot: 0, filter: 'none', caption: '' })
+          }}
+        />
+      )}
 
       {galleryOpen && (
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setGalleryOpen(false) }}>
