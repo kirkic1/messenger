@@ -367,7 +367,7 @@ function GeoItem({ at }) {
       <span className="geo-pin" style={{ left: (fx - tx) * 100 + '%', top: (fy - ty) * 100 + '%' }}>
         <Icon name="location" size={28} />
       </span>
-      <span className="geo-meta"><Icon name="location" size={13} /> Местоположение</span>
+      <span className="geo-meta"><Icon name="location" size={13} /> {at.acc ? '±' + at.acc + ' м' : 'Местоположение'}</span>
     </button>
   )
 }
@@ -659,6 +659,7 @@ export default function App() {
   const recSwallowRef = useRef(false)
   const recStartYRef = useRef(0)
   const recLockedRef = useRef(false)
+  const recHoldActiveRef = useRef(false)
   const [recLocked, setRecLocked] = useState(false)
   const sfxRef = useRef(null)
   const [profileUser, setProfileUser] = useState(null)
@@ -2674,18 +2675,41 @@ export default function App() {
     send('', [{ kind: 'sticker', path: st.path, k: st.k, name: 'sticker', mime: st.mime || 'image/jpeg', size: st.size || 0 }])
   }
 
-  function sendGeo() {    setAttachOpen(false)
+  function sendGeo() {
+    setAttachOpen(false)
     if (!navigator.geolocation) return flash('Геолокация недоступна')
-    flash('Определяю местоположение…')
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const lat = Number(pos.coords.latitude.toFixed(6))
-        const lng = Number(pos.coords.longitude.toFixed(6))
-        try { await send('', [{ kind: 'geo', lat, lng, name: 'Геопозиция' }]) } catch { flash('Не удалось отправить') }
-      },
-      () => flash('Не удалось определить местоположение'),
-      { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 }
-    )
+    setBusy('Определяю местоположение…')
+    let best = null
+    let watchId = null
+    let finished = false
+    const done = async () => {
+      if (finished) return
+      finished = true
+      try { if (watchId != null) navigator.geolocation.clearWatch(watchId) } catch {}
+      setBusy('')
+      if (!best) return flash('Не удалось определить местоположение')
+      const lat = Number(best.coords.latitude.toFixed(6))
+      const lng = Number(best.coords.longitude.toFixed(6))
+      const acc = Math.round(best.coords.accuracy || 0)
+      try { await send('', [{ kind: 'geo', lat, lng, acc, name: 'Геопозиция' }]) } catch { flash('Не удалось отправить') }
+    }
+    const timer = setTimeout(done, 15000)
+    try {
+      watchId = navigator.geolocation.watchPosition(
+        (pos) => {
+          if (!best || (pos.coords.accuracy || 1e9) < (best.coords.accuracy || 1e9)) best = pos
+          if ((pos.coords.accuracy || 1e9) <= 40) { clearTimeout(timer); done() }
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      )
+    } catch {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => { best = pos; clearTimeout(timer); done() },
+        () => { clearTimeout(timer); finished = true; setBusy(''); flash('Не удалось определить местоположение') },
+        { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+      )
+    }
   }
 
   function openUser(pubkey, name) {
@@ -2807,9 +2831,32 @@ export default function App() {
     if (r && r.mr && r.mr.state === 'recording') r.mr.stop()
   }
 
+  useEffect(() => {
+    if (!recording) return
+    const onMove = (ev) => {
+      if (!recHoldActiveRef.current || recLockedRef.current) return
+      const t = ev.touches && ev.touches[0]
+      const y = t ? t.clientY : ev.clientY
+      if (typeof y !== 'number') return
+      if (recStartYRef.current - y > 55) {
+        recLockedRef.current = true
+        setRecLocked(true)
+        sfx('tap')
+        try { navigator.vibrate?.(16) } catch {}
+      }
+    }
+    window.addEventListener('touchmove', onMove, { passive: true })
+    window.addEventListener('pointermove', onMove)
+    return () => {
+      window.removeEventListener('touchmove', onMove)
+      window.removeEventListener('pointermove', onMove)
+    }
+  }, [recording])
+
   function onRecDown(e) {
     recWasHoldRef.current = false
     recSwallowRef.current = false
+    recHoldActiveRef.current = true
     recStartYRef.current = e.clientY
     try { e.currentTarget.setPointerCapture(e.pointerId) } catch {}
     clearTimeout(recHoldRef.current)
@@ -2820,22 +2867,15 @@ export default function App() {
       else startVnote()
     }, 230)
   }
-  function onRecMove(e) {
-    if (!recWasHoldRef.current || recLockedRef.current) return
-    if (recStartYRef.current - e.clientY > 55) {
-      recLockedRef.current = true
-      setRecLocked(true)
-      sfx('tap')
-      try { navigator.vibrate?.(14) } catch {}
-    }
-  }
+  function onRecMove() {}
   function onRecUp() {
+    recHoldActiveRef.current = false
     clearTimeout(recHoldRef.current)
     recHoldRef.current = null
     if (!recWasHoldRef.current) return
     recWasHoldRef.current = false
     recSwallowRef.current = true
-    if (recLockedRef.current) { recLockedRef.current = false; return }
+    if (recLockedRef.current) { return }
     sfx('tap')
     if (recModeRef.current === 'voice') stopRec()
     else stopVnote()

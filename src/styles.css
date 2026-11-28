@@ -256,7 +256,7 @@ input, textarea { outline: none; }
 .messages {
   flex: 1; overflow-y: auto; overflow-x: hidden;
   padding: 10px 10px 6px; display: flex; flex-direction: column; gap: 3px;
-  position: relative; overflow-anchor: none;
+  position: relative;
   touch-action: pan-y;
   -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none;
