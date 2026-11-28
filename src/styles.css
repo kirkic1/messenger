@@ -605,6 +605,12 @@ input, textarea { outline: none; }
 .sticker-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 6px; }
 .sticker-btn { font-size: 28px; padding: 6px; border-radius: 12px; transition: transform .16s var(--spring), background .18s; }
 .sticker-btn:active { transform: scale(.85); background: var(--panel2); }
+.sticker-btn.pack { width: 100%; aspect-ratio: 1; display: flex; align-items: center; justify-content: center; background: var(--panel2); overflow: hidden; }
+.sticker-btn.pack img { width: 100%; height: 100%; object-fit: contain; }
+.pack-block { margin-top: 14px; }
+.pack-head { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.pack-name { font-weight: 650; flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pack-head .icon { width: 32px; height: 32px; }
 
 /* ============ calls ============ */
 .call-screen {

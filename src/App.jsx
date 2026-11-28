@@ -85,6 +85,7 @@ const normalize = (d) => {
     hidden: d.hidden || [],
     avatars: d.avatars || {},
     avatar: d.avatar || null,
+    stickerPacks: d.stickerPacks || [],
     sound: d.sound !== false,
     notify: d.notify !== false,
     drafts: Object.fromEntries(
@@ -261,6 +262,21 @@ function PendingItem({ p, onRemove }) {
       {p.status === 'error' && <span className="p-status err">!</span>}
       <button className="p-del" onClick={onRemove}><Icon name="close" size={13} /></button>
     </div>
+  )
+}
+
+function PackSticker({ st, sk, onClick }) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    if (!sk || !st?.path) return
+    let dead = false
+    mediaUrl({ path: st.path, k: st.k }, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
+    return () => { dead = true }
+  }, [sk, st?.path])
+  return (
+    <button className="sticker-btn pack" onClick={onClick}>
+      {url ? <img src={url} alt="" /> : <span className="spinner" />}
+    </button>
   )
 }
 
@@ -592,6 +608,9 @@ export default function App() {
   const [editor, setEditor] = useState(null)
   const [vnView, setVnView] = useState(null)
   const [videoEdit, setVideoEdit] = useState(null)
+  const [packName, setPackName] = useState('')
+  const [packLinkInput, setPackLinkInput] = useState('')
+  const packInputRef = useRef(null)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [, setPresenceTick] = useState(0)
   const [netTick, setNetTick] = useState(0)
@@ -712,7 +731,14 @@ export default function App() {
       return
     }
     const m = location.hash.match(/^#j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)(?:\.(.+))?$/)
-    if (!m) return
+    if (!m) {
+      const pm = location.hash.match(/^#pack=([0-9a-f]{64})\.([a-zA-Z0-9_-]+)$/)
+      if (pm) {
+        history.replaceState(null, '', location.pathname + location.search)
+        setTimeout(() => addPackByLink(pm[1] + '.' + pm[2]), 900)
+      }
+      return
+    }
     let nm = ''
     if (m[3]) { try { nm = decodeURIComponent(m[3]) } catch { nm = m[3] } }
     const chat = { id: m[1], key: m[2], name: nm || 'Чат', type: 'group', ts: Date.now() }
@@ -2506,6 +2532,75 @@ export default function App() {
     await addPending('video', v.file, { trim, muted: !!(opts && opts.muted), dur: opts && opts.end ? opts.end - opts.start : undefined })
   }
 
+  function packLink(pack) {
+    return `${location.origin}${location.pathname}#pack=${pack.owner}.${pack.id}`
+  }
+
+  function publishPack(pack) {
+    try {
+      const ev = finalizeEvent({
+        kind: 1,
+        created_at: Math.floor(Date.now() / 1000),
+        tags: [['t', 'mspack:' + pack.id]],
+        content: JSON.stringify({ n: pack.name, s: pack.stickers.map((x) => ({ p: x.path, k: x.k, z: x.size, m: x.mime })) })
+      }, hexToBytes(db.sk))
+      publish(ev).catch(() => {})
+    } catch {}
+  }
+
+  async function createPack(files) {
+    const list = [...(files || [])].filter((f) => f.type.startsWith('image/'))
+    if (!list.length) return
+    setBusy('Готовим набор…')
+    try {
+      const stickers = []
+      for (const f of list.slice(0, 60)) {
+        const { blob } = await compressImage(f, 512, 0.85)
+        const up = await uploadEncrypted(blob, db.sk)
+        storeBlob(up.path, blob)
+        stickers.push({ path: up.path, k: up.k, size: blob.size, mime: blob.type || 'image/jpeg' })
+      }
+      const id = randomId(8)
+      const pack = { id, name: (packName.trim() || 'Мой набор'), owner: pub, stickers, ts: Date.now() }
+      setDb((s) => ({ ...s, stickerPacks: [...(s.stickerPacks || []).filter((p) => p.id !== id), pack] }))
+      publishPack(pack)
+      setPackName('')
+      flash('Набор создан: ' + pack.name)
+    } catch { flash('Не удалось создать набор') }
+    setBusy('')
+  }
+
+  async function addPackByLink(raw) {
+    const m = String(raw).match(/pack=([0-9a-f]{64})\.([a-zA-Z0-9_-]+)/) || String(raw).match(/^([0-9a-f]{64})\.([a-zA-Z0-9_-]+)$/)
+    if (!m) return flash('Ссылка не распознана')
+    const owner = m[1]
+    const id = m[2]
+    setBusy('Ищу набор…')
+    const found = await new Promise((resolve) => {
+      let done = false
+      const sub = pool.subscribeMany(activeRelays(), { kinds: [1], authors: [owner], '#t': ['mspack:' + id], limit: 5 }, {
+        onevent: (ev) => { try { const c = JSON.parse(ev.content); if (c.s?.length && !done) { done = true; try { sub.close() } catch {}; resolve({ ...c, id, owner }) } } catch {} }
+      })
+      setTimeout(() => { if (!done) { try { sub.close() } catch {}; resolve(null) } }, 5000)
+    })
+    setBusy('')
+    if (!found) return flash('Набор не найден')
+    const pack = { id, name: found.n || 'Набор', owner, stickers: found.s.map((x) => ({ path: x.p, k: x.k, size: x.z, mime: x.m })), ts: Date.now() }
+    setDb((s) => ({ ...s, stickerPacks: [...(s.stickerPacks || []).filter((p) => p.id !== id), pack] }))
+    setPackLinkInput('')
+    flash('Набор добавлен: ' + pack.name)
+  }
+
+  function removePack(id) {
+    setDb((s) => ({ ...s, stickerPacks: (s.stickerPacks || []).filter((p) => p.id !== id) }))
+    flash('Набор удалён')
+  }
+
+  function sendPackSticker(st) {
+    setStickerOpen(false)
+    send('', [{ kind: 'sticker', path: st.path, k: st.k, name: 'sticker', mime: st.mime || 'image/jpeg', size: st.size || 0 }])
+  }
+
   function sendGeo() {    setAttachOpen(false)
     if (!navigator.geolocation) return flash('Геолокация недоступна')
     flash('Определяю местоположение…')
@@ -3736,6 +3831,31 @@ export default function App() {
             <h3>Стикеры</h3>
             <div className="sticker-grid">
               {STICKERS.map((e) => <button key={e} className="sticker-btn" onClick={() => sendSticker(e)}>{e}</button>)}
+            </div>
+
+            {(db.stickerPacks || []).map((pk) => (
+              <div key={pk.id} className="pack-block">
+                <div className="pack-head">
+                  <span className="pack-name">{pk.name}</span>
+                  <span className="muted small">{pk.stickers.length}</span>
+                  <button className="icon" title="Скопировать ссылку" onClick={() => { copy(packLink(pk)); flash('Ссылка скопирована') }}><Icon name="forward" size={16} /></button>
+                  {pk.owner !== pub && <button className="icon" title="Удалить" onClick={() => removePack(pk.id)}><Icon name="trash" size={16} /></button>}
+                </div>
+                <div className="sticker-grid">
+                  {pk.stickers.map((st, i) => <PackSticker key={i} st={st} sk={db.sk} onClick={() => sendPackSticker(st)} />)}
+                </div>
+              </div>
+            ))}
+
+            <label className="label">Новый набор стикеров</label>
+            <input className="field" placeholder="Название набора" value={packName} onChange={(e) => setPackName(e.target.value)} maxLength={40} />
+            <button className="btn ghost wide" onClick={() => packInputRef.current?.click()}><Icon name="plus" size={18} /> Выбрать картинки</button>
+            <input ref={packInputRef} type="file" accept="image/*" multiple hidden onChange={(e) => { const fs = [...(e.target.files || [])]; e.target.value = ''; createPack(fs) }} />
+
+            <label className="label">Добавить набор по ссылке</label>
+            <div className="copy-row">
+              <input className="field mono small" placeholder="#pack=…" value={packLinkInput} onChange={(e) => setPackLinkInput(e.target.value)} />
+              <button className="btn small" onClick={() => addPackByLink(packLinkInput)}>Добавить</button>
             </div>
             <button className="link" onClick={() => setStickerOpen(false)}>Закрыть</button>
           </div>
