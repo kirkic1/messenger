@@ -1944,6 +1944,7 @@ export default function App() {
       const target = editing
       setEditing(null)
       setDraft('')
+      clearDraft(active.id)
       await sendRaw({ n: db.name || 'Без имени', u: db.username || '', x: text, ts: Date.now(), i: randomId(6), ed: target.id })
       return
     }
@@ -2916,9 +2917,6 @@ export default function App() {
                   </button>
                   <button className="settings-row" onClick={enableNotifications}>
                     <span>Системные уведомления</span><span className="settings-value">{typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'вкл' : 'включить'}</span>
-                  </button>
-                  <button className="settings-row" onClick={checkPushStatus}>
-                    <span>Проверить уведомления</span><span className="settings-arrow">›</span>
                   </button>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, transcribe: s.transcribe === false }))}>
                     <span>Расшифровка голосовых</span><span className="settings-value">{db.transcribe === false ? 'выкл' : 'вкл'}</span>
