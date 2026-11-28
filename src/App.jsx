@@ -2789,7 +2789,8 @@ export default function App() {
       const res = await NativeGallery.list({ limit: 160 })
       const items = (res.items || []).map((it) => ({
         ...it,
-        src: Capacitor.convertFileSrc(it.thumb || it.uri)
+        thumbSrc: it.thumb ? Capacitor.convertFileSrc(it.thumb) : '',
+        uriSrc: Capacitor.convertFileSrc(it.uri)
       }))
       setGalleryItems(items)
     } catch { flash('Нет доступа к галерее') }
@@ -4361,9 +4362,11 @@ export default function App() {
                   const sel = gallerySel.includes(it.uri)
                   return (
                     <button key={it.uri} className={'gal-item' + (sel ? ' sel' : '')} onClick={() => toggleGal(it.uri)}>
-                      {it.kind === 'video'
-                        ? <video src={it.src} muted playsInline preload="metadata" />
-                        : <img src={it.src} alt="" loading="lazy" />}
+                      {it.thumbSrc
+                        ? <img src={it.thumbSrc} alt="" loading="lazy" />
+                        : it.kind === 'video'
+                          ? <video src={it.uriSrc} muted playsInline preload="metadata" />
+                          : <img src={it.uriSrc} alt="" loading="lazy" />}
                       {it.kind === 'video' && <span className="gal-dur"><Icon name="play" size={11} /> {mmss(Math.round((it.duration || 0) / 1000))}</span>}
                       {sel && <span className="gal-check"><Icon name="check" size={14} /></span>}
                     </button>
