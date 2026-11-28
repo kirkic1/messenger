@@ -87,6 +87,8 @@ input, textarea { outline: none; }
 @keyframes shimmer { to { background-position: 200% 0 } }
 
 .no-anim *, .no-anim *::before, .no-anim *::after { animation: none !important; transition: none !important; }
+.no-wallpaper { background: var(--bg) !important; }
+.no-wallpaper .messages { background-image: none !important; }
 
 /* ============ top bar ============ */
 .top {
@@ -207,6 +209,9 @@ input, textarea { outline: none; }
   flex: 1; overflow-y: auto; overflow-x: hidden;
   padding: 10px 10px 6px; display: flex; flex-direction: column; gap: 3px;
   scroll-behavior: smooth; position: relative;
+  background-image:
+    radial-gradient(700px 420px at 12% 4%, rgba(59, 130, 246, .06), transparent 62%),
+    radial-gradient(700px 420px at 88% 96%, rgba(139, 92, 246, .06), transparent 62%);
 }
 .msg { display: flex; flex-direction: column; align-items: flex-start; max-width: 100%; animation: msgIn .26s var(--ease-out) both; }
 .msg.own { align-items: flex-end; }
