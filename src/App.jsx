@@ -194,6 +194,29 @@ function TextWithLinks({ text }) {
   )
 }
 
+async function makePoster(file) {
+  try {
+    const url = URL.createObjectURL(file)
+    const v = document.createElement('video')
+    v.src = url
+    v.muted = true
+    v.playsInline = true
+    v.preload = 'metadata'
+    await new Promise((res) => { v.onloadeddata = res; v.onerror = res; setTimeout(res, 2600) })
+    if (v.videoWidth) { try { v.currentTime = 0.12 } catch {} }
+    await new Promise((res) => { v.onseeked = res; setTimeout(res, 900) })
+    const vw = v.videoWidth || 320
+    const vh = v.videoHeight || 180
+    const c = document.createElement('canvas')
+    c.width = 360
+    c.height = Math.max(1, Math.round(vh / vw * 360))
+    const ctx = c.getContext('2d')
+    try { ctx.drawImage(v, 0, 0, c.width, c.height) } catch {}
+    URL.revokeObjectURL(url)
+    return c.toDataURL('image/jpeg', 0.55)
+  } catch { return '' }
+}
+
 function Avatar({ av, name, size = 48, sk }) {
   const [url, setUrl] = useState('')
   useEffect(() => {
@@ -241,9 +264,83 @@ function PendingItem({ p, onRemove }) {
   )
 }
 
-function VideoNote({ at, sk }) {
+function VideoEditor({ v, onCancel, onSend }) {
+  const ref = useRef(null)
+  const [dur, setDur] = useState(0)
+  const [start, setStart] = useState(0)
+  const [end, setEnd] = useState(0)
+  const [muted, setMuted] = useState(false)
+  const [cur, setCur] = useState(0)
+  useEffect(() => {
+    const el = ref.current
+    if (!el) return
+    const onMeta = () => { const d = el.duration || 0; setDur(d); setEnd(d) }
+    const onTime = () => {
+      setCur(el.currentTime)
+      if (end && el.currentTime >= end) { el.currentTime = start; el.play().catch(() => {}) }
+      if (el.currentTime < start) el.currentTime = start
+    }
+    el.addEventListener('loadedmetadata', onMeta)
+    el.addEventListener('timeupdate', onTime)
+    return () => { el.removeEventListener('loadedmetadata', onMeta); el.removeEventListener('timeupdate', onTime) }
+  }, [v.url, start, end])
+  useEffect(() => { const el = ref.current; if (el) el.muted = muted }, [muted])
+  const pct = (x) => (dur ? (x / dur) * 100 : 0)
+  return (
+    <div className="editor">
+      <div className="editor-top">
+        <button className="icon" onClick={onCancel}><Icon name="close" size={20} /></button>
+        <span className="editor-title">Видео</span>
+        <button className="btn small" onClick={() => onSend({ start, end, muted })}>Отправить</button>
+      </div>
+      <div className="editor-stage">
+        <video ref={ref} src={v.url} playsInline autoPlay loop style={{ maxHeight: '58dvh', borderRadius: 12 }} />
+      </div>
+      <div className="trim-wrap">
+        <div className="trim-track">
+          <div className="trim-sel" style={{ left: pct(start) + '%', width: Math.max(2, pct(end) - pct(start)) + '%' }} />
+          <div className="trim-head" style={{ left: pct(cur) + '%' }} />
+        </div>
+        <div className="trim-times"><span>{mmss(Math.floor(start))}</span><span>{mmss(Math.floor(end))}</span></div>
+        <label className="trim-row">
+          <span className="muted small">Начало</span>
+          <input type="range" min="0" max={dur || 0} step="0.1" value={start} onChange={(e) => setStart(Math.min(Number(e.target.value), Math.max(0, end - 1)))} />
+        </label>
+        <label className="trim-row">
+          <span className="muted small">Конец</span>
+          <input type="range" min="0" max={dur || 0} step="0.1" value={end} onChange={(e) => setEnd(Math.max(Number(e.target.value), start + 1))} />
+        </label>
+        <button className={`chip ${muted ? 'active' : ''}`} onClick={() => setMuted((m) => !m)}>
+          {muted ? <Icon name="volume-off" size={16} /> : <Icon name="volume" size={16} />} Звук {muted ? 'выкл' : 'вкл'}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function GeoItem({ at }) {
+  const z = 15
+  const n = Math.pow(2, z)
+  const fx = (at.lng + 180) / 360 * n
+  const fy = (1 - Math.log(Math.tan((at.lat * Math.PI) / 180) + 1 / Math.cos((at.lat * Math.PI) / 180)) / Math.PI) / 2 * n
+  const tx = Math.floor(fx)
+  const ty = Math.floor(fy)
+  const src = `https://tile.openstreetmap.org/${z}/${tx}/${ty}.png`
+  const open = () => { try { window.open(`https://www.openstreetmap.org/?mlat=${at.lat}&mlon=${at.lng}#map=${z}/${at.lat}/${at.lng}`, '_blank') } catch {} }
+  return (
+    <button className="geo" onClick={open}>
+      <img src={src} alt="" loading="lazy" />
+      <span className="geo-pin" style={{ left: (fx - tx) * 100 + '%', top: (fy - ty) * 100 + '%' }}>
+        <Icon name="location" size={28} />
+      </span>
+      <span className="geo-meta"><Icon name="location" size={13} /> Местоположение</span>
+    </button>
+  )
+}
+
+function VideoNote({ at, sk, onExpand }) {
   const [url, setUrl] = useState('')
-  const [sound, setSound] = useState(false)
+  const [playing, setPlaying] = useState(false)
   const ref = useRef(null)
   useEffect(() => {
     if (!sk) return
@@ -251,30 +348,44 @@ function VideoNote({ at, sk }) {
     mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
     return () => { dead = true }
   }, [sk, at.path])
-  const toggle = () => {
-    const v = ref.current
-    if (!v) return
-    v.muted = !v.muted
-    setSound(!v.muted)
-    v.play().catch(() => {})
-  }
   return (
-    <div className="videonote" onClick={toggle}>
-      {url ? <video ref={ref} src={url} playsInline autoPlay muted loop /> : <div className="media-load">…</div>}
-      {!sound && <span className="vn-play"><Icon name="volume" size={20} /></span>}
+    <div className={'videonote' + (playing ? ' playing' : '')} onClick={() => onExpand && onExpand(at)}>
+      {url ? <video ref={ref} src={url} playsInline autoPlay muted loop onPlaying={() => setPlaying(true)} /> : <div className="media-load">…</div>}
+      <span className="vn-badge"><Icon name="volume-off" size={13} /></span>
       {at.dur ? <span className="vn-time">{mmss(at.dur)}</span> : null}
     </div>
   )
 }
 
-function VideoPlayer({ url }) {
+function VnViewer({ at, sk, onClose }) {
+  const [url, setUrl] = useState('')
+  useEffect(() => {
+    if (!sk) return
+    let dead = false
+    mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
+    return () => { dead = true }
+  }, [sk, at.path])
+  return (
+    <div className="vn-viewer" onClick={onClose}>
+      <div className="vn-viewer-inner" onClick={(e) => e.stopPropagation()}>
+        {url ? <video src={url} playsInline autoPlay loop controls /> : <span className="spinner" />}
+      </div>
+      <button className="vn-viewer-close" onClick={onClose}><Icon name="close" size={24} /></button>
+    </div>
+  )
+}
+
+function VideoPlayer({ url, trim, muted: initMuted }) {
   const ref = useRef(null)
   const [playing, setPlaying] = useState(false)
   const [prog, setProg] = useState(0)
   const [dur, setDur] = useState(0)
-  const [muted, setMuted] = useState(false)
+  const [muted, setMuted] = useState(!!initMuted)
   const [idle, setIdle] = useState(false)
   const idleRef = useRef(null)
+  const t0 = trim ? trim[0] : 0
+  const t1 = trim ? trim[1] : 0
+  const span = t1 > t0 ? t1 - t0 : 0
   const bump = () => {
     setIdle(false)
     clearTimeout(idleRef.current)
@@ -283,7 +394,7 @@ function VideoPlayer({ url }) {
   const toggle = () => {
     const v = ref.current
     if (!v) return
-    if (v.paused) { v.play().catch(() => {}); setPlaying(true) } else { v.pause(); setPlaying(false) }
+    if (v.paused) { if (span && (v.currentTime < t0 || v.currentTime >= t1)) v.currentTime = t0; v.play().catch(() => {}); setPlaying(true) } else { v.pause(); setPlaying(false) }
     bump()
   }
   const seek = (e) => {
@@ -291,7 +402,7 @@ function VideoPlayer({ url }) {
     if (!v || !dur) return
     const r = e.currentTarget.getBoundingClientRect()
     const p = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
-    v.currentTime = p * dur
+    v.currentTime = span ? t0 + p * span : p * dur
     setProg(p)
     bump()
   }
@@ -304,6 +415,7 @@ function VideoPlayer({ url }) {
       else if (v.webkitRequestFullscreen) v.webkitRequestFullscreen()
     } catch {}
   }
+  const total = span || dur || 0
   return (
     <div className={'player' + (idle && playing ? ' idle' : '')} onMouseMove={bump} onTouchStart={bump}>
       <video
@@ -311,17 +423,25 @@ function VideoPlayer({ url }) {
         src={url}
         playsInline
         preload="metadata"
-        onLoadedMetadata={(e) => setDur(e.currentTarget.duration || 0)}
-        onTimeUpdate={(e) => { const v = e.currentTarget; if (dur) setProg(v.currentTime / dur) }}
+        muted={muted}
+        onLoadedMetadata={(e) => { const v = e.currentTarget; setDur(v.duration || 0); if (span) { try { v.currentTime = t0 } catch {} } }}
+        onTimeUpdate={(e) => {
+          const v = e.currentTarget
+          if (span) {
+            if (v.currentTime >= t1) { v.currentTime = t0 }
+            setProg(Math.max(0, Math.min(1, (v.currentTime - t0) / span)))
+          } else if (dur) setProg(v.currentTime / dur)
+        }}
         onPlay={() => { setPlaying(true); bump() }}
         onPause={() => { setPlaying(false); setIdle(false) }}
         onEnded={() => { setPlaying(false); setIdle(false); setProg(0) }}
         onClick={toggle}
       />
+      {!playing && <span className="player-big"><Icon name="play" size={30} /></span>}
       <div className="player-ctl">
         <button type="button" onClick={toggle}>{playing ? <Icon name="pause" size={20} /> : <Icon name="play" size={20} />}</button>
         <div className="player-seek" onClick={seek}><i style={{ width: prog * 100 + '%' }} /></div>
-        <span className="player-time">{mmss(Math.floor((dur || 0) * prog))} / {mmss(Math.floor(dur || 0))}</span>
+        <span className="player-time">{mmss(Math.floor(total * prog))} / {mmss(Math.floor(total))}</span>
         <button type="button" onClick={() => { const v = ref.current; if (v) { v.muted = !v.muted; setMuted(v.muted) } }}>{muted ? <Icon name="volume-off" size={19} /> : <Icon name="volume" size={19} />}</button>
         <button type="button" onClick={fs}><Icon name="fullscreen" size={19} /></button>
       </div>
@@ -329,7 +449,7 @@ function VideoPlayer({ url }) {
   )
 }
 
-function MediaItem({ at, sk, onPhoto }) {
+function MediaItem({ at, sk, onPhoto, onVnote }) {
   const [url, setUrl] = useState('')
   const [err, setErr] = useState(false)
   const [expanded, setExpanded] = useState(false)
@@ -370,7 +490,8 @@ function MediaItem({ at, sk, onPhoto }) {
     )
   }
 
-  if (at.kind === 'videonote') return <VideoNote at={at} sk={sk} />
+  if (at.kind === 'videonote') return <VideoNote at={at} sk={sk} onExpand={onVnote} />
+  if (at.kind === 'geo') return <GeoItem at={at} />
 
   if (at.kind === 'voice') return <Voice at={at} sk={sk} />
 
@@ -378,7 +499,13 @@ function MediaItem({ at, sk, onPhoto }) {
     return (
       <div className="media video">
         {url ? (
-          <VideoPlayer url={url} />
+          <VideoPlayer url={url} trim={at.trim} muted={at.muted} />
+        ) : at.poster ? (
+          <button className="video-poster" onClick={() => setExpanded(true)}>
+            <img src={at.poster} alt="" />
+            <span className="vp-play"><Icon name="play" size={26} /></span>
+            <span className="vp-meta">{at.dur ? mmss(Math.round(at.dur)) + ' · ' : ''}{at.size ? humanSize(at.size) : ''}</span>
+          </button>
         ) : (
           <button className="file-btn" onClick={() => setExpanded(true)}>
             <span className="file-ico"><Icon name="play" size={18} /></span>
@@ -463,6 +590,8 @@ export default function App() {
   const [remoteStream, setRemoteStream] = useState(null)
   const [presence, setPresence] = useState({})
   const [editor, setEditor] = useState(null)
+  const [vnView, setVnView] = useState(null)
+  const [videoEdit, setVideoEdit] = useState(null)
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [, setPresenceTick] = useState(0)
   const [netTick, setNetTick] = useState(0)
@@ -2190,12 +2319,15 @@ export default function App() {
       w = c.w
       h = c.h
     }
+    if (kind === 'video' && !extra.poster) {
+      try { extra = { ...extra, poster: await makePoster(file) } } catch {}
+    }
     const url = URL.createObjectURL(blob)
     const item = {
       id, kind,
       name: file.name || extra.name || 'файл',
       mime: blob.type || file.type || 'application/octet-stream',
-      size: blob.size, w, h, dur: extra.dur, wv: extra.wv, tr: extra.tr,
+      size: blob.size, w, h, dur: extra.dur, wv: extra.wv, tr: extra.tr, poster: extra.poster,
       url, status: 'uploading', path: '', k: ''
     }
     if (!autoSend) setPending((list) => [...list, item])
@@ -2233,7 +2365,8 @@ export default function App() {
       if (f.type.startsWith('image/')) return addPending('photo', f)
       if (f.type.startsWith('video/')) {
         if (f.size > 40 * 1024 * 1024) return flash('Видео больше 40 МБ')
-        return addPending('video', f)
+        setVideoEdit({ file: f, url: URL.createObjectURL(f) })
+        return
       }
       if (f.size > 50 * 1024 * 1024) return flash('Файл больше 50 МБ')
       return addPending('file', f)
@@ -2268,7 +2401,7 @@ export default function App() {
     if (!pending.length) { await send(); return }
     const atts = pending.filter((p) => p.path).map((p) => ({
       kind: p.kind, path: p.path, k: p.k, name: p.name, mime: p.mime,
-      size: p.size, w: p.w, h: p.h, dur: p.dur, wv: p.wv, tr: p.tr
+      size: p.size, w: p.w, h: p.h, dur: p.dur, wv: p.wv, tr: p.tr, poster: p.poster
     }))
     setPending([])
     await send(text, atts)
@@ -2279,14 +2412,14 @@ export default function App() {
     setAttachOpen(false)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        video: { width: { ideal: 720 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' },
+        video: { width: { ideal: 480 }, height: { ideal: 480 }, frameRate: { ideal: 24 }, facingMode: 'user' },
         audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
       })
       vnoteStreamRef.current = stream
       const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus')
         ? 'video/webm;codecs=vp9,opus'
         : MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus' : ''
-      const mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 2500000, audioBitsPerSecond: 96000 } : { videoBitsPerSecond: 2500000, audioBitsPerSecond: 96000 })
+      const mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 700000, audioBitsPerSecond: 64000 } : { videoBitsPerSecond: 700000, audioBitsPerSecond: 64000 })
       const chunks = []
       const started = Date.now()
       let cancelled = false
@@ -2363,6 +2496,28 @@ export default function App() {
       setBusy('')
       flash('Не удалось отправить кружок')
     }
+  }
+
+  async function sendVideoEdit(opts) {
+    const v = videoEdit
+    setVideoEdit(null)
+    if (!v) return
+    const trim = opts && opts.end > opts.start + 0.3 ? [Number(opts.start.toFixed(2)), Number(opts.end.toFixed(2))] : null
+    await addPending('video', v.file, { trim, muted: !!(opts && opts.muted), dur: opts && opts.end ? opts.end - opts.start : undefined })
+  }
+
+  function sendGeo() {    setAttachOpen(false)
+    if (!navigator.geolocation) return flash('Геолокация недоступна')
+    flash('Определяю местоположение…')
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(6))
+        const lng = Number(pos.coords.longitude.toFixed(6))
+        try { await send('', [{ kind: 'geo', lat, lng, name: 'Геопозиция' }]) } catch { flash('Не удалось отправить') }
+      },
+      () => flash('Не удалось определить местоположение'),
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 30000 }
+    )
   }
 
   function openUser(pubkey, name) {
@@ -2764,7 +2919,7 @@ export default function App() {
             <div className="brand"><span className="dot" data-on={online ? '1' : ''} /> Мессенджер</div>
             <div className="top-actions">
               <button className="icon" onClick={() => setModal('settings')} title="Настройки"><Icon name="settings" size={21} /></button>
-              <button className="avatar-btn" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>{initials(db.name)}</button>
+              <button className="avatar-btn" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}><Avatar av={db.avatar} name={db.name} size={38} sk={db.sk} /></button>
             </div>
           </header>
 
@@ -2935,7 +3090,7 @@ export default function App() {
                       )}
                       {m.a?.length > 0 && (
                         <div className={`attachments ${m.a.length > 1 ? 'grid' : ''}`}>
-                          {m.a.map((at, k) => <MediaItem key={k} at={at} sk={db.sk} onPhoto={setViewer} />)}
+                          {m.a.map((at, k) => <MediaItem key={k} at={at} sk={db.sk} onPhoto={setViewer} onVnote={setVnView} />)}
                         </div>
                       )}
                       {m.fwd ? <div className="fwd">Переслано от {m.fwd.n || 'пользователя'}</div> : null}
@@ -3050,6 +3205,7 @@ export default function App() {
               <button onClick={() => fileRef.current?.click()}><Icon name="file" size={20} /> Файл</button>
               <button onClick={startRec}><Icon name="mic" size={20} /> Голосовое</button>
               <button onClick={startVnote}><Icon name="circle-video" size={20} /> Видео кружок</button>
+              <button onClick={sendGeo}><Icon name="location" size={20} /> Геопозиция</button>
               <button onClick={() => { setAttachOpen(false); setStickerOpen(true) }}><Icon name="sticker" size={20} /> Стикеры</button>
               <button onClick={() => stickerRef.current?.click()}><Icon name="image" size={20} /> Стикер из фото</button>
             </div>
@@ -3148,7 +3304,7 @@ export default function App() {
                 <div className="gallery">
                   {chatMsgs.filter((m) => !isControl(m) && m.a?.length).flatMap((m) => m.a)
                     .filter((at) => ['photo', 'video', 'sticker', 'file', 'videonote'].includes(at.kind))
-                    .map((at, i) => <MediaItem key={i} at={at} sk={db.sk} onPhoto={setViewer} />)}
+                    .map((at, i) => <MediaItem key={i} at={at} sk={db.sk} onPhoto={setViewer} onVnote={setVnView} />)}
                 </div>
                 {!chatMsgs.some((m) => m.a?.length) && <p className="muted small">Пока нет вложений.</p>}
               </>
@@ -3627,6 +3783,10 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {videoEdit && <VideoEditor v={videoEdit} onCancel={() => setVideoEdit(null)} onSend={sendVideoEdit} />}
+
+      {vnView && <VnViewer at={vnView} sk={db.sk} onClose={() => setVnView(null)} />}
 
       {viewer && (
         <div className="viewer" onClick={() => setViewer('')}>
