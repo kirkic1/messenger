@@ -2821,29 +2821,31 @@ export default function App() {
       const ac = audioCtxRef.current || (audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)())
       if (ac.state === 'suspended') ac.resume().catch(() => {})
       const t = ac.currentTime
-      const tone = (type, from, to, dur, vol) => {
-        const o = ac.createOscillator(); const g = ac.createGain()
+      const tone = (type, from, to, dur, vol, delay = 0) => {
+        const o = ac.createOscillator(); const g = ac.createGain(); const f = ac.createBiquadFilter()
+        f.type = 'lowpass'; f.frequency.value = 3400
         o.type = type
-        o.frequency.setValueAtTime(from, t)
-        if (to !== from) o.frequency.exponentialRampToValueAtTime(to, t + dur)
-        g.gain.setValueAtTime(0.0001, t)
-        g.gain.exponentialRampToValueAtTime(vol, t + 0.015)
-        g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
-        o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + dur + 0.02)
+        const t0 = t + delay
+        o.frequency.setValueAtTime(from, t0)
+        if (to !== from) o.frequency.exponentialRampToValueAtTime(to, t0 + dur)
+        g.gain.setValueAtTime(0.0001, t0)
+        g.gain.exponentialRampToValueAtTime(vol, t0 + 0.022)
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
+        o.connect(f); f.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + dur + 0.03)
       }
-      if (kind === 'send') tone('sine', 620, 1180, 0.16, 0.055)
-      else if (kind === 'recv') tone('sine', 900, 520, 0.2, 0.065)
-      else if (kind === 'rec') tone('sine', 460, 700, 0.12, 0.05)
-      else if (kind === 'tap') tone('triangle', 1500, 1500, 0.05, 0.028)
-      else if (kind === 'ring') { tone('sine', 700, 900, 0.5, 0.07); setTimeout(() => tone('sine', 700, 900, 0.5, 0.07), 620) }
-      else if (kind === 'open') tone('sine', 520, 780, 0.1, 0.04)
-      else if (kind === 'close') tone('sine', 620, 380, 0.1, 0.035)
-      else if (kind === 'react') tone('triangle', 980, 1480, 0.11, 0.05)
-      else if (kind === 'shutter') { tone('square', 1800, 1800, 0.03, 0.03); setTimeout(() => tone('square', 1200, 1200, 0.04, 0.025), 60) }
-      else if (kind === 'connect') tone('sine', 660, 990, 0.18, 0.06)
-      else if (kind === 'end') { tone('sine', 700, 420, 0.2, 0.06); setTimeout(() => tone('sine', 520, 320, 0.22, 0.05), 180) }
-      else if (kind === 'error') tone('sawtooth', 300, 200, 0.22, 0.045)
-      else if (kind === 'pop') tone('sine', 1200, 900, 0.09, 0.04)
+      if (kind === 'send') { tone('sine', 680, 1020, 0.13, 0.05); tone('sine', 1020, 1380, 0.1, 0.032, 0.075) }
+      else if (kind === 'recv') { tone('sine', 880, 660, 0.15, 0.055); tone('sine', 660, 900, 0.12, 0.038, 0.085) }
+      else if (kind === 'rec') tone('sine', 520, 800, 0.11, 0.04)
+      else if (kind === 'tap') tone('sine', 1900, 1500, 0.04, 0.018)
+      else if (kind === 'ring') { tone('sine', 700, 880, 0.42, 0.06); tone('sine', 700, 880, 0.42, 0.06, 0.62) }
+      else if (kind === 'open') tone('sine', 560, 860, 0.1, 0.035)
+      else if (kind === 'close') tone('sine', 660, 430, 0.1, 0.03)
+      else if (kind === 'react') { tone('triangle', 1100, 1650, 0.09, 0.042); tone('sine', 1650, 2100, 0.07, 0.025, 0.06) }
+      else if (kind === 'shutter') { tone('sine', 2100, 2100, 0.028, 0.026); tone('sine', 1300, 1300, 0.036, 0.022, 0.055) }
+      else if (kind === 'connect') { tone('sine', 640, 960, 0.14, 0.05); tone('sine', 960, 1280, 0.12, 0.035, 0.09) }
+      else if (kind === 'end') { tone('sine', 760, 460, 0.18, 0.05); tone('sine', 560, 340, 0.2, 0.04, 0.16) }
+      else if (kind === 'error') tone('triangle', 360, 250, 0.2, 0.04)
+      else if (kind === 'pop') tone('sine', 1050, 780, 0.08, 0.035)
     } catch {}
   }
 
@@ -3206,14 +3208,14 @@ export default function App() {
                       clearTimeout(lpRef.current)
                       lpRef.current = setTimeout(() => {
                         if (touchRef.current && !touchRef.current.moved) { setSheet(m); sfx('tap'); navigator.vibrate?.(12) }
-                      }, 430)
+                      }, 480)
                     }}
                     onTouchMove={(e) => {
                       const t = touchRef.current
                       if (!t) return
                       const dx = e.touches[0].clientX - t.x
                       const dy = e.touches[0].clientY - t.y
-                      if (Math.abs(dx) > 14 || Math.abs(dy) > 14) t.moved = true
+                      if (Math.abs(dx) > 14 || Math.abs(dy) > 14) { t.moved = true; clearTimeout(lpRef.current) }
                       if (dx > 64 && Math.abs(dy) < 50 && !t.replied) {
                         t.replied = true
                         clearTimeout(lpRef.current)
@@ -3222,13 +3224,14 @@ export default function App() {
                         navigator.vibrate?.(10)
                       }
                     }}
+                    onTouchCancel={() => { clearTimeout(lpRef.current); touchRef.current = null }}
                     onTouchEnd={() => {
                       clearTimeout(lpRef.current)
                       const t = touchRef.current
                       touchRef.current = null
                       if (!t || t.moved || t.replied) return
                       const now = Date.now()
-                      if (lastTapRef.current.id === m.id && now - lastTapRef.current.t < 430) {
+                      if (lastTapRef.current.id === m.id && now - lastTapRef.current.t < 600) {
                         lastTapRef.current = { id: '', t: 0 }
                         const cur = reactions[m.id]?.['❤️']?.mine
                         react(m, cur ? '' : '❤️')
