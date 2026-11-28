@@ -33,7 +33,7 @@ const bytesToHex = (b) => Array.from(b).map((x) => x.toString(16).padStart(2, '0
 const initials = (n) => (n || '?').trim().slice(0, 1).toUpperCase()
 const fmtTime = (ts) => new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
 const dmId = (p) => 'dm:' + p
-const isDm = (c) => c.type === 'dm'
+const isDm = (c) => !!c && c.type === 'dm'
 const short = (p) => (p ? p.slice(0, 6) + '…' + p.slice(-4) : '')
 const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
 
