@@ -1031,6 +1031,17 @@ export default function App() {
     setCallSec(0)
   }
 
+  function waitIce(pc, ms = 2500) {
+    return new Promise((resolve) => {
+      if (!pc || pc.iceGatheringState === 'complete') return resolve()
+      let done = false
+      const finish = () => { if (done) return; done = true; try { pc.removeEventListener('icegatheringstatechange', on) } catch {} ; resolve() }
+      const on = () => { if (pc.iceGatheringState === 'complete') finish() }
+      try { pc.addEventListener('icegatheringstatechange', on) } catch {}
+      setTimeout(finish, ms)
+    })
+  }
+
   async function startCall(video = false, peerArg, nameArg) {
     await ensurePerms()
     const peer = peerArg || (active && isDm(active) ? active.peer : '')
@@ -1058,7 +1069,8 @@ export default function App() {
       tuneSenders(pc)
       const offer = await pc.createOffer()
       await pc.setLocalDescription(offer)
-      await sendSignal(peer, { t: 'offer', sdp: offer.sdp, video })
+      await waitIce(pc)
+      await sendSignal(peer, { t: 'offer', sdp: pc.localDescription.sdp, video })
       sendPush(db.sk, [peer], { title: video ? 'Видеозвонок' : 'Входящий звонок', body: db.name || 'Звонок', chatId: dmId(peer), tag: 'call' })
       setCall({ peer, name, state: 'outgoing', muted: false, video, facing: 'user' })
     } catch { flash('Не удалось начать звонок') }
@@ -1072,7 +1084,8 @@ export default function App() {
             await pcRef.current.setRemoteDescription({ type: 'offer', sdp: sig.sdp })
             const answer = await pcRef.current.createAnswer()
             await pcRef.current.setLocalDescription(answer)
-            await sendSignal(peer, { t: 'answer', sdp: answer.sdp })
+            await waitIce(pcRef.current)
+            await sendSignal(peer, { t: 'answer', sdp: pcRef.current.localDescription.sdp })
             setCall((c) => (c ? { ...c, video: sig.video === true } : c))
           } catch {}
           return
@@ -1128,9 +1141,10 @@ export default function App() {
       for (const c of queued) await pc.addIceCandidate(c).catch(() => {})
       const answer = await pc.createAnswer()
       await pc.setLocalDescription(answer)
-      await sendSignal(inc.peer, { t: 'answer', sdp: answer.sdp })
       setIncoming(null)
       setCall({ peer: inc.peer, name: inc.name, state: 'active', muted: false, video: inc.video, facing: 'user', startedAt: Date.now() })
+      await waitIce(pc)
+      await sendSignal(inc.peer, { t: 'answer', sdp: pc.localDescription.sdp })
     } catch {
       flash('Не удалось принять звонок')
       setIncoming(null)
