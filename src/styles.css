@@ -586,6 +586,7 @@ button:active { transform: scale(.97); }
 .call-center { flex: 1; display: flex; align-items: center; justify-content: center; z-index: 2; }
 .call-bottom {
   position: relative; z-index: 2; display: flex; gap: 34px; justify-content: center;
+  margin-top: auto;
   padding: 20px 0 calc(30px + env(safe-area-inset-bottom));
 }
 .call-screen.video .call-bottom { background: linear-gradient(transparent, rgba(0, 0, 0, .6)); }

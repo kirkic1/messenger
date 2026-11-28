@@ -2,7 +2,6 @@
   "appId": "com.kirkic1.messenger",
   "appName": "Мессенджер",
   "webDir": "build-app",
-  "loggingBehavior": "production",
   "android": {
     "allowMixedContent": false,
     "backgroundColor": "#0e0f12"

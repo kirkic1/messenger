@@ -239,7 +239,7 @@ function PendingItem({ p, onRemove }) {
 
 function VideoNote({ at, sk }) {
   const [url, setUrl] = useState('')
-  const [playing, setPlaying] = useState(false)
+  const [sound, setSound] = useState(false)
   const ref = useRef(null)
   useEffect(() => {
     if (!sk) return
@@ -250,13 +250,14 @@ function VideoNote({ at, sk }) {
   const toggle = () => {
     const v = ref.current
     if (!v) return
-    if (playing) { v.pause(); setPlaying(false) }
-    else { v.play().then(() => setPlaying(true)).catch(() => {}) }
+    v.muted = !v.muted
+    setSound(!v.muted)
+    v.play().catch(() => {})
   }
   return (
     <div className="videonote" onClick={toggle}>
-      {url ? <video ref={ref} src={url} playsInline loop onEnded={() => setPlaying(false)} /> : <div className="media-load">…</div>}
-      {!playing && <span className="vn-play">▶</span>}
+      {url ? <video ref={ref} src={url} playsInline autoPlay muted loop /> : <div className="media-load">…</div>}
+      {!sound && <span className="vn-play">🔊</span>}
       {at.dur ? <span className="vn-time">{mmss(at.dur)}</span> : null}
     </div>
   )
@@ -583,7 +584,7 @@ export default function App() {
             if (!key) { key = await importKey(chat.key); keyCache.current.set(chat.id, key) }
             const p = await open(key, ev.content)
             if (!p || (p.g && p.g !== chat.id)) return
-            store(chat.id, ev, { n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, ty: p.ty, rd: p.rd, av: p.av })
+            store(chat.id, ev, { n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, ty: p.ty, rd: p.rd, rdm: p.rdm, av: p.av })
           } catch {}
         }
       }))
@@ -642,7 +643,7 @@ export default function App() {
             if (p.rd) {
               for (const [id, m] of Object.entries(msgs)) if (m.chatId === chatId && m.rd && m.pub === ev.pubkey) delete msgs[id]
             }
-            msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, av: p.av }
+            msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, u: p.u, x: p.x, a: p.a, st: p.st, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, rdm: p.rdm, av: p.av, gav: p.gav, fwd: p.fwd }
             return { ...s, chats, unread, avatars, msgs }
           })
           if (!p.rd && (p.x || p.a?.length || p.st)) {
@@ -673,7 +674,7 @@ export default function App() {
             const chats = s.chats.some((c) => c.id === chatId)
               ? s.chats
               : [{ id: chatId, type: 'dm', peer, name: p.n || short(peer), auto: true, ts: Date.now() }, ...s.chats]
-            return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd } } }
+            return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, u: p.u, x: p.x, a: p.a, st: p.st, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, rdm: p.rdm, av: p.av, gav: p.gav, fwd: p.fwd } } }
           })
         } catch {}
       }
@@ -786,33 +787,6 @@ export default function App() {
     const iv = setInterval(() => setCallSec(Math.floor((Date.now() - (call.startedAt || Date.now())) / 1000)), 1000)
     return () => clearInterval(iv)
   }, [call?.state, call?.startedAt])
-
-  useEffect(() => {
-    if (!call) return
-    const iv = setInterval(async () => {
-      const pc = pcRef.current
-      if (!pc) return
-      try {
-        const stats = await pc.getStats()
-        const out = { cs: pc.connectionState, ice: pc.iceConnectionState }
-        const cands = {}
-        stats.forEach((s) => { if (s.type === 'local-candidate' || s.type === 'remote-candidate') cands[s.id] = s.candidateType })
-        stats.forEach((s) => {
-          if (s.type === 'inbound-rtp' && s.kind === 'audio') out.inA = s.bytesReceived
-          if (s.type === 'inbound-rtp' && s.kind === 'video') { out.inV = s.bytesReceived; out.vw = s.frameWidth; out.vh = s.frameHeight; out.fps = Math.round(s.framesPerSecond || 0) }
-          if (s.type === 'outbound-rtp' && s.kind === 'audio') out.outA = s.bytesSent
-          if (s.type === 'outbound-rtp' && s.kind === 'video') out.outV = s.bytesSent
-          if (s.type === 'transport') out.dtls = s.dtlsState
-          if (s.type === 'candidate-pair' && s.state === 'succeeded' && s.nominated) {
-            out.local = cands[s.localCandidateId] || '?'
-            out.remote = cands[s.remoteCandidateId] || '?'
-          }
-        })
-        console.log('MS_STATS ' + JSON.stringify(out))
-      } catch (e) { console.log('MS_STATS_ERR ' + e.message) }
-    }, 3000)
-    return () => clearInterval(iv)
-  }, [call?.peer, call?.state])
 
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return
@@ -3282,10 +3256,10 @@ export default function App() {
       {call && (
         <div className={`call-screen ${call.video ? 'video' : ''}`}>
           {call.video && remoteStream && (
-            <video className="call-remote" ref={(el) => { if (el) el.srcObject = remoteStream }} autoPlay playsInline />
+            <video className="call-remote" ref={(el) => { if (el) { el.srcObject = remoteStream; el.play().catch(() => {}) } }} autoPlay playsInline />
           )}
           {call.video && (
-            <video className="call-local" ref={(el) => { if (el && localStreamRef.current) el.srcObject = localStreamRef.current }} autoPlay muted playsInline />
+            <video className="call-local" ref={(el) => { if (el && localStreamRef.current) { el.srcObject = localStreamRef.current; el.play().catch(() => {}) } }} autoPlay muted playsInline />
           )}
           <div className="call-top">
             <div className="call-name">{call.name}</div>
