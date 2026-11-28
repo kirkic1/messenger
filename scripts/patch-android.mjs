@@ -43,7 +43,7 @@ public class MainActivity extends BridgeActivity {
         } catch (Exception ignored) {
         }
         try {
-            getBridge().triggerWindowJSEvent("msAction", payload.toString());
+            getBridge().eval("window.dispatchEvent(new CustomEvent('msAction', { detail: " + payload.toString() + " }))", null);
         } catch (Exception ignored) {
         }
     }
