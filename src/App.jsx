@@ -6,7 +6,9 @@ import { b64u, b64uDec, genGroupKey, importKey, open, randomId, seal } from './c
 import { clear, load, save } from './store'
 import { compressImage, humanSize, mediaUrl, prime, renderEdited, storeBlob, uploadEncrypted } from './media'
 import { registerPush, registerFcmToken, sendPush, pushStatus, unsubscribePush, nip98Header, WORKER } from './push'
-import { Capacitor } from '@capacitor/core'
+import { Capacitor, registerPlugin } from '@capacitor/core'
+
+const Perms = registerPlugin('Perms')
 
 const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭', '😡', '🥳', '🔥', '❤️', '👍', '👎', '🎉', '🐱', '🐶', '🦊', '🐻', '🍕', '☕', '⚽', '🎮', '💯', '🤝', '🙏', '💪', '✨', '💩', '🤡']
 
@@ -357,6 +359,7 @@ export default function App() {
   const [otpHint, setOtpHint] = useState('')
   const [otpLogin, setOtpLogin] = useState('')
   const [tgUrl, setTgUrl] = useState('')
+  const [highlightId, setHighlightId] = useState('')
   const [searchInput, setSearchInput] = useState('')
   const [searchResult, setSearchResult] = useState(null)
   const [searching, setSearching] = useState(false)
@@ -513,7 +516,7 @@ export default function App() {
 
     const store = (chatId, ev, payload) => {
       if (payload.ty) {
-        setTyping((t) => ({ ...t, [ev.pubkey]: { n: payload.n || 'Кто-то', until: Date.now() + 6000 } }))
+        setTyping((t) => ({ ...t, [ev.pubkey]: { n: payload.n || 'Кто-то', until: Date.now() + 4500 } }))
         return
       }
       if (payload.gav) {
@@ -537,12 +540,16 @@ export default function App() {
         return { ...s, avatars, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
       })
       if (payload.rd) return
-      if (ev.pubkey !== pub && activeRef.current !== chatId && (payload.x || payload.a?.length)) {
+      const isMsg = !payload.re && !payload.del && !payload.ed && payload.pin === undefined && !payload.ty && !payload.gav && (payload.x || payload.a?.length || payload.st)
+      if (ev.pubkey !== pub && isMsg) {
+        setTyping((t) => { if (!t[ev.pubkey]) return t; const c = { ...t }; delete c[ev.pubkey]; return c })
         const c = dbRef.current.chats.find((x) => x.id === chatId)
-        flash(`${payload.n || 'Сообщение'}${c ? ' · ' + c.name : ''}: ${(payload.x || 'вложение').slice(0, 50)}`)
-        if (!c || !c.muted) beep()
+        if (activeRef.current !== chatId) {
+          flash(`${payload.n || 'Сообщение'}${c ? ' · ' + c.name : ''}: ${(payload.x || 'вложение').slice(0, 50)}`)
+          if (!c || !c.muted) beep()
+        }
+        showNotify(chatId, payload)
       }
-      if (ev.pubkey !== pub) showNotify(chatId, payload)
       if (ev.pubkey !== pub && activeRef.current === chatId) sendRead()
     }
 
@@ -578,7 +585,7 @@ export default function App() {
           if (p.call) { callHandlerRef.current?.(ev.pubkey, p.call, p.n); return }
           if (p.pr) { setPresence((prev) => ({ ...prev, [ev.pubkey]: Date.now() })); return }
           if (p.ty) {
-            setTyping((t) => ({ ...t, [ev.pubkey]: { n: p.n || 'Кто-то', until: Date.now() + 6000 } }))
+            setTyping((t) => ({ ...t, [ev.pubkey]: { n: p.n || 'Кто-то', until: Date.now() + 4500 } }))
             return
           }
           setDb((s) => {
@@ -599,6 +606,15 @@ export default function App() {
             msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, av: p.av }
             return { ...s, chats, unread, avatars, msgs }
           })
+          if (!p.rd && (p.x || p.a?.length || p.st)) {
+            setTyping((t) => { if (!t[ev.pubkey]) return t; const c = { ...t }; delete c[ev.pubkey]; return c })
+            const c = dbRef.current.chats.find((x) => x.id === chatId)
+            if (activeRef.current !== chatId) {
+              flash(`${p.n || 'Сообщение'}: ${(p.x || 'вложение').slice(0, 50)}`)
+              if (!c || !c.muted) beep()
+            }
+            showNotify(chatId, p)
+          }
           if (!p.rd && activeRef.current === chatId) sendRead()
         } catch {}
       }
@@ -963,6 +979,7 @@ export default function App() {
   }
 
   async function startCall(video = false, peerArg, nameArg) {
+    await ensurePerms()
     const peer = peerArg || (active && isDm(active) ? active.peer : '')
     const name = nameArg || (active ? active.name : '')
     if (!peer) return
@@ -1012,6 +1029,7 @@ export default function App() {
   callHandlerRef.current = handleCallSignal
 
   async function acceptCall() {
+    await ensurePerms()
     const inc = incoming
     if (!inc) return
     try {
@@ -1700,7 +1718,9 @@ export default function App() {
     const now = Date.now()
     if (now - readSentRef.current < 5000) return
     readSentRef.current = now
-    sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: now, i: randomId(6), rd: now })
+    const list = Object.values(dbRef.current.msgs).filter((m) => m.chatId === active.id && !isControl(m)).sort((a, b) => (a.at || 0) - (b.at || 0))
+    const last = list[list.length - 1]
+    sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: now, i: randomId(6), rd: now, rdm: last ? last.id : '' })
   }
 
   async function onPickAvatar(e) {
@@ -1910,6 +1930,7 @@ export default function App() {
   }
 
   async function startVnote() {
+    await ensurePerms()
     setAttachOpen(false)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -2016,7 +2037,13 @@ export default function App() {
     setBusy('')
   }
 
+  async function ensurePerms() {
+    if (!Capacitor.isNativePlatform()) return true
+    try { await Perms.request(); return true } catch { return true }
+  }
+
   async function startRec() {
+    if (!(await ensurePerms())) return flash('Нужно разрешение на микрофон')
     setAttachOpen(false)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -2180,8 +2207,12 @@ export default function App() {
   for (const m of messages) if (m.pub) memberMap.set(m.pub, m.n || (m.pub === pub ? db.name : short(m.pub)))
   if (pub) memberMap.set(pub, db.name || 'Я')
   const members = [...memberMap.entries()]
-  let readAt = 0
-  for (const m of chatMsgs) if (m.rd && m.pub !== pub) readAt = Math.max(readAt, m.rd)
+  let maxReadIdx = -1
+  for (const m of chatMsgs) {
+    if (!m.rd || m.pub === pub || !m.rdm) continue
+    const idx = messages.findIndex((x) => x.id === m.rdm)
+    if (idx > maxReadIdx) maxReadIdx = idx
+  }
   const typers = Object.entries(typing).filter(([p, v]) => p !== pub && v.until > Date.now())
   const peerOnline = !!(isDm(active) && presence[active.peer] && Date.now() - presence[active.peer] < 90000)
   const contactMap = new Map()
@@ -2446,7 +2477,7 @@ export default function App() {
                 <div key={m.id} id={'m-' + m.id}>
                   {newDay && <div className="day">{dayLabel(m.at)}</div>}
                   <div
-                    className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''}`}
+                    className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''} ${highlightId === m.id ? 'highlight' : ''}`}
                     onContextMenu={(e) => { e.preventDefault(); setSheet(m) }}
                     onDoubleClick={() => { const cur = reactions[m.id]?.['❤️']?.mine; react(m, cur ? '' : '❤️') }}
                     onTouchStart={(e) => {
@@ -2489,7 +2520,7 @@ export default function App() {
                     <div className={`bubble ${m.a?.length ? 'has-media' : ''} ${isSticker ? 'sticker-bubble' : ''}`} onClick={() => { if (own && m.failed) retryMsg(m) }}>
                       {m.st ? <div className="sticker">{m.st}</div> : null}
                       {m.r && (
-                        <div className="quote" onClick={() => document.getElementById('m-' + m.r.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>
+                        <div className="quote" onClick={() => { setHighlightId(m.r.id); document.getElementById('m-' + m.r.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(() => setHighlightId(''), 1300) }}>
                           <div className="quote-author">{m.r.n || 'сообщение'}</div>
                           <div className="quote-text">{m.r.x || (m.r.k ? 'вложение' : '')}</div>
                         </div>
@@ -2501,7 +2532,7 @@ export default function App() {
                       )}
                       {m.fwd ? <div className="fwd">Переслано от {m.fwd.n || 'пользователя'}</div> : null}
                       {m.x ? <TextWithLinks text={m.x} /> : null}
-                      <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (readAt >= m.at ? ' ✓✓' : ' ✓') : m.failed ? ' ❗' : ' ⏳') : ''}</span>
+                      <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (i <= maxReadIdx ? ' ✓✓' : ' ✓') : m.failed ? ' ❗' : ' ⏳') : ''}</span>
                     </div>
                     {reactions[m.id] && (
                       <div className="reactions">
