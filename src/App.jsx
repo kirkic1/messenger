@@ -671,7 +671,7 @@ export default function App() {
           setDb((s) => {
             if (s.msgs[ev.id]) return s
             const chats = s.chats.some((c) => c.id === chatId)
-              ? s.chats.map((c) => (c.id === chatId && c.auto !== false && p.n ? { ...c, name: p.n } : c))
+              ? s.chats
               : [{ id: chatId, type: 'dm', peer, name: p.n || short(peer), auto: true, ts: Date.now() }, ...s.chats]
             return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd } } }
           })
