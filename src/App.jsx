@@ -423,6 +423,7 @@ export default function App() {
   const lastTapRef = useRef({ id: '', t: 0 })
   const attemptsRef = useRef({})
   const olderRef = useRef(false)
+  const handledCallsRef = useRef(new Set())
   const accountKeyRef = useRef(null)
   const accountSaltRef = useRef('')
   const syncTimerRef = useRef(null)
@@ -590,9 +591,10 @@ export default function App() {
 
     closers.push(pool.subscribeMany(activeRelays(), { kinds: [4], '#p': [pub], limit: 300 }, {
       onevent: async (ev) => {
-        if (dead || dbRef.current.msgs[ev.id] || ev.pubkey === pub) return
+        if (dead || dbRef.current.msgs[ev.id]) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, ev.pubkey, ev.content))
+          if (ev.pubkey === pub && !p.call) return
           if (p.inv && p.inv.id && p.inv.key) {            setDb((s) => (s.chats.some((c) => c.id === p.inv.id) ? s : { ...s, chats: [{ id: p.inv.id, key: p.inv.key, name: p.inv.name || 'Чат', type: p.inv.type === 'channel' ? 'channel' : 'group', ts: Date.now() }, ...s.chats] }))
             flash('Приглашение: «' + (p.inv.name || 'чат') + '»')
             return
@@ -600,7 +602,12 @@ export default function App() {
           const chatId = dmId(ev.pubkey)
           if (p.call) {
             const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
-            if (age > 120) return
+            if (age > 180 || age < -180) return
+            if (handledCallsRef.current.has(ev.id)) return
+            handledCallsRef.current.add(ev.id)
+            if (handledCallsRef.current.size > 200) handledCallsRef.current = new Set([...handledCallsRef.current].slice(-100))
+            const known = dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey)
+            if (!known) return
             callHandlerRef.current?.(ev.pubkey, p.call, p.n)
             return
           }
@@ -963,14 +970,26 @@ export default function App() {
     })
     pc.onconnectionstatechange = () => {
       const st = pc.connectionState
-      if (st === 'connected') setCall((c) => (c ? { ...c, state: 'active', startedAt: c.startedAt || Date.now() } : c))
-      if (st === 'failed') { flash('Соединение потеряно'); cleanupCall() }
+      setCall((c) => (c ? { ...c, conn: st, ...(st === 'connected' ? { state: 'active', startedAt: c.startedAt || Date.now() } : {}) } : c))
+      if (st === 'failed') { flash('Соединение не установилось'); cleanupCall() }
     }
     pc.onicecandidate = (e) => { if (e.candidate) sendSignal(peer, { t: 'ice', c: e.candidate }) }
     pc.ontrack = (e) => {
       if (!remoteStreamRef.current) remoteStreamRef.current = new MediaStream()
       remoteStreamRef.current.addTrack(e.track)
       setRemoteStream(remoteStreamRef.current)
+      if (e.track.kind === 'audio') {
+        try {
+          const a = remoteAudioRef.current || new Audio()
+          remoteAudioRef.current = a
+          a.srcObject = remoteStreamRef.current
+          a.autoplay = true
+          a.play().catch(() => {})
+        } catch {}
+      }
+      if (e.track.kind === 'video') {
+        try { if (remoteAudioRef.current) { remoteAudioRef.current.pause(); remoteAudioRef.current = null } } catch {}
+      }
     }
     return pc
   }
@@ -1037,7 +1056,16 @@ export default function App() {
   async function handleCallSignal(peer, sig, name) {
     try {
       if (sig.t === 'offer') {
-        if (callRef.current) { sendSignal(peer, { t: 'decline' }); return }
+        if (callRef.current && pcRef.current) {
+          try {
+            await pcRef.current.setRemoteDescription({ type: 'offer', sdp: sig.sdp })
+            const answer = await pcRef.current.createAnswer()
+            await pcRef.current.setLocalDescription(answer)
+            await sendSignal(peer, { t: 'answer', sdp: answer.sdp })
+            setCall((c) => (c ? { ...c, video: sig.video === true } : c))
+          } catch {}
+          return
+        }
         setIncoming({ peer, name: name || short(peer), sdp: sig.sdp, video: !!sig.video })
         beep()
         return
@@ -1158,6 +1186,38 @@ export default function App() {
     setActiveId(chat.id)
     setView('chat')
     setModal(null)
+  }
+
+  async function toggleVideo() {
+    const pc = pcRef.current
+    if (!pc || !call) return
+    try {
+      if (!call.video) {
+        await ensurePerms()
+        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } } })
+        const track = stream.getVideoTracks()[0]
+        pc.addTrack(track, stream)
+        const ls = localStreamRef.current
+        if (ls) ls.addTrack(track)
+        tuneSenders(pc)
+        const offer = await pc.createOffer()
+        await pc.setLocalDescription(offer)
+        await sendSignal(call.peer, { t: 'offer', sdp: offer.sdp, video: true })
+        setCall((c) => (c ? { ...c, video: true } : c))
+      } else {
+        const sender = pc.getSenders().find((s) => s.track && s.track.kind === 'video')
+        if (sender) {
+          try { sender.track.stop() } catch {}
+          try { pc.removeTrack(sender) } catch {}
+        }
+        const ls = localStreamRef.current
+        if (ls) ls.getVideoTracks().forEach((t) => { try { t.stop() } catch {}; try { ls.removeTrack(t) } catch {} })
+        const offer = await pc.createOffer()
+        await pc.setLocalDescription(offer)
+        await sendSignal(call.peer, { t: 'offer', sdp: offer.sdp, video: false })
+        setCall((c) => (c ? { ...c, video: false } : c))
+      }
+    } catch { flash('Не удалось переключить камеру') }
   }
 
   async function flipCamera() {
@@ -3140,15 +3200,12 @@ export default function App() {
           {call.video && remoteStream && (
             <video className="call-remote" ref={(el) => { if (el) el.srcObject = remoteStream }} autoPlay playsInline />
           )}
-          {!call.video && remoteStream && (
-            <video className="call-audio" ref={(el) => { if (el) el.srcObject = remoteStream }} autoPlay playsInline />
-          )}
           {call.video && (
             <video className="call-local" ref={(el) => { if (el && localStreamRef.current) el.srcObject = localStreamRef.current }} autoPlay muted playsInline />
           )}
           <div className="call-top">
             <div className="call-name">{call.name}</div>
-            <div className="call-sub">{call.state === 'outgoing' ? 'вызов…' : mmss(callSec)}</div>
+            <div className="call-sub">{call.state === 'outgoing' ? 'вызов…' : call.conn && call.conn !== 'connected' ? 'соединение…' : mmss(callSec)}</div>
           </div>
           {!call.video && (
             <div className="call-center">
@@ -3156,6 +3213,7 @@ export default function App() {
             </div>
           )}
           <div className="call-bottom">
+            <button className="call-btn ghost" onClick={toggleVideo} title={call.video ? 'Выключить камеру' : 'Включить камеру'}>{call.video ? '📷' : '📹'}</button>
             {call.video && <button className="call-btn ghost" onClick={flipCamera}>🔄</button>}
             <button className="call-btn ghost" onClick={toggleMute}>{call.muted ? '🔇' : '🎙'}</button>
             <button className="call-btn decline" onClick={endCall}>✕</button>
