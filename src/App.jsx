@@ -2142,6 +2142,7 @@ export default function App() {
         if (cancelled) { setVnote(null); return }
         const blob = new Blob(chunks, { type: mr.mimeType || 'video/webm' })
         const dur = Math.max(1, Math.round((Date.now() - started) / 1000))
+        if (blob.size < 2000) { flash('Кружок не записался — попробуй ещё раз'); setVnote(null); return }
         setVnote({ blob, url: URL.createObjectURL(blob), dur })
       }
       mr.start(250)
@@ -2190,6 +2191,7 @@ export default function App() {
     const blob = vnote?.blob
     const dur = vnote?.dur || 0
     if (!blob) return
+    if (blob.size < 1000) { setVnote(null); return flash('Кружок пустой — попробуй ещё раз') }
     setVnote(null)
     setBusy('Отправка кружка…')
     try {
