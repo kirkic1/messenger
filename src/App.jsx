@@ -1257,6 +1257,38 @@ export default function App() {
     } catch { flash('Не удалось переключить камеру') }
   }
 
+  const actionsRef = useRef({})
+  actionsRef.current = {
+    acceptCall: () => acceptCall(),
+    endCall: () => endCall(),
+    toggleVideo: () => toggleVideo(),
+    toggleMute: () => toggleMute(),
+    send: (t) => send(t, []),
+    openChat: (id) => openChat(id),
+    voiceStart: () => startRec(),
+    voiceStop: () => stopRec()
+  }
+
+  useEffect(() => {
+    const onAction = (e) => {
+      try {
+        const raw = e && e.detail !== undefined ? e.detail : e && e.data
+        const d = typeof raw === 'string' ? JSON.parse(raw) : (raw || {})
+        const a = actionsRef.current
+        if (d.action === 'accept_call') a.acceptCall()
+        else if (d.action === 'end_call') a.endCall()
+        else if (d.action === 'toggle_video') a.toggleVideo()
+        else if (d.action === 'toggle_mute') a.toggleMute()
+        else if (d.action === 'send' && d.text) a.send(d.text)
+        else if (d.action === 'open_chat' && d.chatId) a.openChat(d.chatId)
+        else if (d.action === 'voice_start') a.voiceStart()
+        else if (d.action === 'voice_stop') a.voiceStop()
+      } catch {}
+    }
+    window.addEventListener('msAction', onAction)
+    return () => window.removeEventListener('msAction', onAction)
+  }, [])
+
   function flash(msg) { setToast(msg) }
 
   function publishDirectory(skBytes, uname, name, av) {

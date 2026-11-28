@@ -1,8 +1,56 @@
-import { readFileSync, writeFileSync, mkdirSync, copyFileSync, existsSync, rmSync } from 'node:fs'
+import { writeFileSync, mkdirSync, copyFileSync, existsSync, rmSync } from 'node:fs'
 
 const dir = 'android/app/src/main/java/com/kirkic1/messenger'
 mkdirSync(dir, { recursive: true })
 copyFileSync('android-config/PermsPlugin.java', dir + '/PermsPlugin.java')
+
+const mainActivity = `package com.kirkic1.messenger;
+
+import android.content.Intent;
+import android.os.Bundle;
+
+import com.getcapacitor.BridgeActivity;
+
+import org.json.JSONObject;
+
+public class MainActivity extends BridgeActivity {
+
+    @Override
+    public void onCreate(Bundle savedInstanceState) {
+        registerPlugin(PermsPlugin.class);
+        super.onCreate(savedInstanceState);
+        handleIntent(getIntent());
+    }
+
+    @Override
+    public void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleIntent(intent);
+    }
+
+    private void handleIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getStringExtra("msAction");
+        if (action == null) return;
+        JSONObject payload = new JSONObject();
+        try {
+            payload.put("action", action);
+            String text = intent.getStringExtra("msText");
+            if (text != null) payload.put("text", text);
+            String chatId = intent.getStringExtra("msChat");
+            if (chatId != null) payload.put("chatId", chatId);
+        } catch (Exception ignored) {
+        }
+        try {
+            getBridge().triggerWindowJSEvent("msAction", payload.toString());
+        } catch (Exception ignored) {
+        }
+    }
+}
+`
+writeFileSync(dir + '/MainActivity.java', mainActivity)
+console.log('MainActivity written')
 
 const mipmaps = { mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 }
 for (const name of Object.keys(mipmaps)) {
@@ -16,19 +64,4 @@ try {
   console.log('adaptive icon folder removed')
 } catch {}
 
-const main = dir + '/MainActivity.java'
-if (existsSync(main)) {
-  let src = readFileSync(main, 'utf8')
-  if (!src.includes('PermsPlugin')) {
-    src = src.replace(
-      /public class MainActivity extends BridgeActivity \{/,
-      'public class MainActivity extends BridgeActivity {\n  @Override\n  public void onCreate(android.os.Bundle savedInstanceState) {\n    registerPlugin(PermsPlugin.class);\n    super.onCreate(savedInstanceState);\n  }\n'
-    )
-    writeFileSync(main, src)
-    console.log('patched MainActivity')
-  } else {
-    console.log('MainActivity already patched')
-  }
-} else {
-  console.log('MainActivity not found:', main)
-}
+if (!existsSync(dir + '/MainActivity.java')) console.log('ERROR: MainActivity missing')
