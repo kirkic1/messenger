@@ -968,6 +968,7 @@ export default function App() {
       bundlePolicy: 'max-bundle',
       rtcpMuxPolicy: 'require'
     })
+    try { window.__ms_pc = pc } catch {}
     pc.onconnectionstatechange = () => {
       const st = pc.connectionState
       setCall((c) => (c ? { ...c, conn: st, ...(st === 'connected' ? { state: 'active', startedAt: c.startedAt || Date.now() } : {}) } : c))
