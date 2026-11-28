@@ -2910,6 +2910,28 @@ export default function App() {
     setTrans((t) => ({ ...t, [m.id]: { error: true } }))
   }
 
+  async function transcribeMsg(m) {
+    setSheet(null)
+    const at = (m.a || []).find((x) => x.kind === 'voice' || x.kind === 'videonote')
+    if (!at) return
+    setTrs((t) => ({ ...t, [m.id]: { loading: true } }))
+    const target = WORKER + '/transcribe'
+    try {
+      const url = await mediaUrl(at, dbRef.current.sk)
+      const blob = await (await fetch(url)).blob()
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { Authorization: nip98Header(target, 'POST', dbRef.current.sk), 'Content-Type': blob.type || 'audio/webm' },
+        body: blob
+      })
+      if (!res.ok) throw new Error('transcribe')
+      const d = await res.json()
+      setTrs((t) => ({ ...t, [m.id]: { text: d.text || '' } }))
+    } catch {
+      setTrs((t) => ({ ...t, [m.id]: { error: true } }))
+    }
+  }
+
   async function sendEditor() {
     if (!editor) return
     const { file, rot, filter, caption } = editor
@@ -3847,6 +3869,20 @@ export default function App() {
                               )}
                         </div>
                       )}
+                      {trs[m.id] && (
+                        <div className="msg-trans">
+                          {trs[m.id].loading
+                            ? <span className="muted small">Распознаю…</span>
+                            : trs[m.id].error
+                              ? <span className="muted small">Не удалось распознать</span>
+                              : (
+                                <>
+                                  <div className="msg-trans-text">{trs[m.id].text || '(пусто)'}</div>
+                                  <div className="msg-trans-src">расшифровка</div>
+                                </>
+                              )}
+                        </div>
+                      )}
                       <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (i <= maxReadIdx ? <Icon name="check-double" size={15} /> : <Icon name="check" size={15} />) : m.failed ? <Icon name="alert" size={14} /> : <Icon name="clock" size={14} />) : ''}</span>
                       {bursts[m.id] ? <span key={bursts[m.id]} className="heart-burst">❤️</span> : null}
                     </div>
@@ -4583,6 +4619,7 @@ export default function App() {
             {sheet.pub !== pub && <button className="btn ghost wide" onClick={() => { openUser(sheet.pub, sheet.n); setSheet(null) }}>Профиль</button>}
             <button className="btn ghost wide" onClick={() => { setForwarding(sheet); setSheet(null); setModal('forward') }}>Переслать</button>
             {sheet.x ? <button className="btn ghost wide" onClick={() => translateMsg(sheet)}>Перевести</button> : null}
+            {(sheet.a || []).some((x) => x.kind === 'voice' || x.kind === 'videonote') ? <button className="btn ghost wide" onClick={() => transcribeMsg(sheet)}>Расшифровать</button> : null}
             {sheet.a?.[0]?.kind === 'photo' && (
               <button className="btn ghost wide" onClick={() => { sendRaw({ n: db.name || '', u: db.username || '', ts: Date.now(), i: randomId(6), a: [{ ...sheet.a[0], kind: 'sticker' }] }); setSheet(null) }}>Сделать стикером</button>
             )}
