@@ -35,7 +35,11 @@
 html, body, #root { height: 100%; }
 body {
   margin: 0;
-  background: #07080a;
+  background:
+    radial-gradient(120% 90% at 8% -10%, #223056 0%, rgba(34, 48, 86, 0) 58%),
+    radial-gradient(120% 90% at 100% 108%, #2c1d49 0%, rgba(44, 29, 73, 0) 58%),
+    linear-gradient(165deg, #141b30 0%, #0e1224 55%, #171226 100%);
+  background-attachment: fixed;
   color: var(--text);
   font: 15px/1.45 "SF Pro Text", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Arial, sans-serif;
   overscroll-behavior: none;

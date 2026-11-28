@@ -940,6 +940,7 @@ export default function App() {
   const [viewer, setViewer] = useState('')
   const [sheet, setSheet] = useState(null)
   const [trans, setTrans] = useState({})
+  const [trs, setTrs] = useState({})
   const [replyTo, setReplyTo] = useState(null)
   const [editing, setEditing] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -1109,16 +1110,6 @@ export default function App() {
     if (d > 0) el.scrollTop += d
     a.h = el.scrollHeight
   }, [Object.keys(db.msgs).length])
-
-  // Gallery tiles: measure the real grid width so tiles are exactly square
-  // (the Android WebView does not honour aspect-ratio).
-  useLayoutEffect(() => {
-    if (!galleryOpen) return
-    const g = galGridRef.current
-    if (!g) return
-    const w = g.clientWidth
-    if (w) setGalTile(Math.max(72, Math.floor((w - 8) / 3)))
-  }, [galleryOpen, galleryItems.length])
 
   // invite link on open
   useEffect(() => {
@@ -2969,6 +2960,17 @@ export default function App() {
   const [galleryLoading, setGalleryLoading] = useState(false)
   const [galleryTried, setGalleryTried] = useState(false)
   const [galTile, setGalTile] = useState(110)
+  const [galVisible, setGalVisible] = useState(60)
+
+  // Gallery tiles: measure the real grid width so tiles are exactly square
+  // (the Android WebView does not honour aspect-ratio).
+  useLayoutEffect(() => {
+    if (!galleryOpen) return
+    const g = galGridRef.current
+    if (!g) return
+    const w = g.clientWidth
+    if (w) setGalTile(Math.max(72, Math.floor((w - 8) / 3)))
+  }, [galleryOpen, galleryItems.length])
 
   async function openGallery() {
     setAttachOpen(false)
@@ -2976,6 +2978,7 @@ export default function App() {
     setGalleryOpen(true)
     const gridW = Math.min(window.innerWidth || 390, 520) - 36
     setGalTile(Math.max(72, Math.floor((gridW - 8) / 3)))
+    setGalVisible(60)
     if (galleryTried) return
     setGalleryTried(true)
     setGalleryLoading(true)
@@ -4613,8 +4616,8 @@ export default function App() {
             {galleryLoading ? (
               <div className="gal-loading"><span className="spinner" /> Загружаю…</div>
             ) : galleryItems.length ? (
-              <div className="gal-grid" ref={galGridRef}>
-                {galleryItems.map((it) => {
+              <div className="gal-grid" ref={galGridRef} onScroll={(e) => { const el = e.currentTarget; if (el.scrollHeight - el.scrollTop - el.clientHeight < 400) setGalVisible((v) => Math.min(v + 60, galleryItems.length)) }}>
+                {galleryItems.slice(0, galVisible).map((it) => {
                   const sel = gallerySel.includes(it.uri)
                   return (
                     <button key={it.uri} className={'gal-item' + (sel ? ' sel' : '')} style={{ height: galTile }} onClick={() => toggleGal(it.uri)}>

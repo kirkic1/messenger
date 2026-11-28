@@ -231,6 +231,30 @@ export default {
     const pub = checkAuth(request, url)
     if (!pub) return json({ error: 'unauthorized' }, 401)
 
+    // Voice transcription via Groq Whisper (key stored as a worker secret).
+    if (request.method === 'POST' && url.pathname === '/transcribe') {
+      if (!env.GROQ_KEY) return json({ error: 'transcribe not configured' }, 500)
+      try {
+        const blob = await request.blob()
+        if (!blob || blob.size < 200) return json({ error: 'no audio' }, 400)
+        if (blob.size > 24 * 1024 * 1024) return json({ error: 'too big' }, 413)
+        const form = new FormData()
+        form.append('file', blob, 'audio.webm')
+        form.append('model', 'whisper-large-v3-turbo')
+        form.append('response_format', 'json')
+        const r = await fetch('https://api.groq.com/openai/v1/audio/transcriptions', {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + env.GROQ_KEY },
+          body: form
+        })
+        if (!r.ok) return json({ error: 'groq', status: r.status, detail: (await r.text()).slice(0, 200) }, 502)
+        const data = await r.json()
+        return json({ text: data.text || '' })
+      } catch {
+        return json({ error: 'transcribe failed' }, 502)
+      }
+    }
+
     // Free machine translation, proxied so the app avoids CORS. Google first, MyMemory as fallback.
     if (request.method === 'GET' && url.pathname === '/translate') {
       const q = url.searchParams.get('q') || ''
