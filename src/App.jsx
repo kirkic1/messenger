@@ -1236,7 +1236,7 @@ export default function App() {
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', sk) },
         body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), pub: pubHex })
       })
-      if (res.status === 409) { setBusy(''); return flash('Логин занят') }
+      if (res.status === 409) { setBusy(''); setAccountMode('login'); return flash('Этот логин уже занят. Переключил на вход — введи пароль.') }
       if (!res.ok) throw new Error('register')
       accountKeyRef.current = key
       accountSaltRef.current = salt
@@ -1270,7 +1270,7 @@ export default function App() {
     setBusy('Вход…')
     try {
       const res = await fetch(WORKER + '/auth/get', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, token: localStorage.getItem('ms.trust.' + login) || '' }) })
-      if (res.status === 404) { setBusy(''); return flash('Аккаунт не найден. Нажми «Создать новый аккаунт».') }
+      if (res.status === 404) { setBusy(''); setAccountMode('register'); return flash('Аккаунт не найден. Заполни имя и @username и нажми «Создать аккаунт».') }
       if (res.status === 429) { setBusy(''); return flash('Слишком много попыток, подожди 10 минут') }
       if (!res.ok) throw new Error('get')
       const data = await res.json()
@@ -2216,6 +2216,7 @@ export default function App() {
             <button className="link" onClick={() => setAuthMode('create')}>Другие способы входа</button>
             {accountMode === 'login' && <button className="link" onClick={() => setAuthMode('recover')}>Забыли пароль?</button>}
             <p className="muted small">Один аккаунт на всех устройствах: логин и пароль восстанавливают ключ и чаты. Пароль не хранится — восстановить его нельзя.</p>
+            <p className="muted small">Аккаунт создаётся один раз: нажми «Создать новый аккаунт», заполни имя и @username.</p>
           </>
         )}
         <div className="foot muted small">Никаких серверов и регистраций. Только ключ.</div>
