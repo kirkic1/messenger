@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools'
 import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/nip04'
+import Icon from './Icons'
 import { pool, publish, activeRelays } from './nostr'
 import { b64u, b64uDec, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
@@ -166,7 +167,7 @@ function Voice({ at, sk }) {
     <div className="voice-wrap">
       <div className="voice">
         {url && <audio ref={audioRef} src={url} preload="metadata" />}
-        <button className="voice-play" onClick={toggle} disabled={!url}>{playing ? '❚❚' : '▶'}</button>
+        <button className="voice-play" onClick={toggle} disabled={!url}>{playing ? <Icon name="pause" size={20} /> : <Icon name="play" size={20} />}</button>
         <div className="voice-bars" onClick={seek}>
           {bars.map((v, i) => (
             <span key={i} style={{ height: Math.max(3, Math.round(v * 22)) + 'px', opacity: i / bars.length <= pct ? 1 : 0.35 }} />
@@ -229,13 +230,13 @@ function PendingItem({ p, onRemove }) {
     <div className="pending-item">
       {p.kind === 'photo' ? <img src={p.url} alt="" /> :
         p.kind === 'voice' ? (
-          <button className="p-voice" onClick={toggle}>{playing ? '❚❚' : '▶'} {mmss(Math.round(p.dur || 0))}</button>
+          <button className="p-voice" onClick={toggle}>{playing ? <Icon name="pause" size={20} /> : <Icon name="play" size={20} />} {mmss(Math.round(p.dur || 0))}</button>
         ) :
-          p.kind === 'video' ? <div className="p-file">🎬 {p.name}</div> :
-            <div className="p-file">📄 {p.name}</div>}
+          p.kind === 'video' ? <div className="p-file"><Icon name="video" size={15} /> {p.name}</div> :
+            <div className="p-file"><Icon name="file" size={15} /> {p.name}</div>}
       {p.status === 'uploading' && <span className="p-status"><span className="spinner" /></span>}
       {p.status === 'error' && <span className="p-status err">!</span>}
-      <button className="p-del" onClick={onRemove}>✕</button>
+      <button className="p-del" onClick={onRemove}><Icon name="close" size={13} /></button>
     </div>
   )
 }
@@ -260,8 +261,70 @@ function VideoNote({ at, sk }) {
   return (
     <div className="videonote" onClick={toggle}>
       {url ? <video ref={ref} src={url} playsInline autoPlay muted loop /> : <div className="media-load">…</div>}
-      {!sound && <span className="vn-play">🔊</span>}
+      {!sound && <span className="vn-play"><Icon name="volume" size={20} /></span>}
       {at.dur ? <span className="vn-time">{mmss(at.dur)}</span> : null}
+    </div>
+  )
+}
+
+function VideoPlayer({ url }) {
+  const ref = useRef(null)
+  const [playing, setPlaying] = useState(false)
+  const [prog, setProg] = useState(0)
+  const [dur, setDur] = useState(0)
+  const [muted, setMuted] = useState(false)
+  const [idle, setIdle] = useState(false)
+  const idleRef = useRef(null)
+  const bump = () => {
+    setIdle(false)
+    clearTimeout(idleRef.current)
+    idleRef.current = setTimeout(() => setIdle((v) => (ref.current && !ref.current.paused ? true : v)), 2800)
+  }
+  const toggle = () => {
+    const v = ref.current
+    if (!v) return
+    if (v.paused) { v.play().catch(() => {}); setPlaying(true) } else { v.pause(); setPlaying(false) }
+    bump()
+  }
+  const seek = (e) => {
+    const v = ref.current
+    if (!v || !dur) return
+    const r = e.currentTarget.getBoundingClientRect()
+    const p = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width))
+    v.currentTime = p * dur
+    setProg(p)
+    bump()
+  }
+  const fs = () => {
+    const v = ref.current
+    if (!v) return
+    try {
+      if (v.webkitEnterFullscreen) v.webkitEnterFullscreen()
+      else if (v.requestFullscreen) v.requestFullscreen()
+      else if (v.webkitRequestFullscreen) v.webkitRequestFullscreen()
+    } catch {}
+  }
+  return (
+    <div className={'player' + (idle && playing ? ' idle' : '')} onMouseMove={bump} onTouchStart={bump}>
+      <video
+        ref={ref}
+        src={url}
+        playsInline
+        preload="metadata"
+        onLoadedMetadata={(e) => setDur(e.currentTarget.duration || 0)}
+        onTimeUpdate={(e) => { const v = e.currentTarget; if (dur) setProg(v.currentTime / dur) }}
+        onPlay={() => { setPlaying(true); bump() }}
+        onPause={() => { setPlaying(false); setIdle(false) }}
+        onEnded={() => { setPlaying(false); setIdle(false); setProg(0) }}
+        onClick={toggle}
+      />
+      <div className="player-ctl">
+        <button type="button" onClick={toggle}>{playing ? <Icon name="pause" size={20} /> : <Icon name="play" size={20} />}</button>
+        <div className="player-seek" onClick={seek}><i style={{ width: prog * 100 + '%' }} /></div>
+        <span className="player-time">{mmss(Math.floor((dur || 0) * prog))} / {mmss(Math.floor(dur || 0))}</span>
+        <button type="button" onClick={() => { const v = ref.current; if (v) { v.muted = !v.muted; setMuted(v.muted) } }}>{muted ? <Icon name="volume-off" size={19} /> : <Icon name="volume" size={19} />}</button>
+        <button type="button" onClick={fs}><Icon name="fullscreen" size={19} /></button>
+      </div>
     </div>
   )
 }
@@ -315,10 +378,10 @@ function MediaItem({ at, sk, onPhoto }) {
     return (
       <div className="media video">
         {url ? (
-          <video src={url} controls playsInline preload="metadata" />
+          <VideoPlayer url={url} />
         ) : (
           <button className="file-btn" onClick={() => setExpanded(true)}>
-            <span className="file-ico">▶</span>
+            <span className="file-ico"><Icon name="play" size={18} /></span>
             <span>Видео{at.size ? ' · ' + humanSize(at.size) : ''}</span>
           </button>
         )}
@@ -329,7 +392,7 @@ function MediaItem({ at, sk, onPhoto }) {
 
   return (
     <button className="file-btn" onClick={() => setExpanded(true)}>
-      <span className="file-ico">📄</span>
+      <span className="file-ico"><Icon name="file" size={20} /></span>
       <span className="file-name">{at.name || 'Файл'}</span>
       <span className="muted small">{humanSize(at.size)}</span>
       {expanded && !url && !err && <span className="muted small">…</span>}
@@ -390,6 +453,11 @@ export default function App() {
   const [callSec, setCallSec] = useState(0)
   const [vnote, setVnote] = useState(null)
   const [vnoteSec, setVnoteSec] = useState(0)
+  const [recMode, setRecMode] = useState('voice')
+  const recModeRef = useRef('voice')
+  const recHoldRef = useRef(null)
+  const recWasHoldRef = useRef(false)
+  const sfxRef = useRef(null)
   const [profileUser, setProfileUser] = useState(null)
   const [remoteStream, setRemoteStream] = useState(null)
   const [presence, setPresence] = useState({})
@@ -1113,7 +1181,7 @@ export default function App() {
           return
         }
         setIncoming({ peer, name: name || short(peer), sdp: sig.sdp, video: !!sig.video, id: callId })
-        beep()
+        sfx('ring')
         return
       }
       if (sig.t === 'answer') {
@@ -1196,23 +1264,8 @@ export default function App() {
   }
 
   function beep() {
-    try {
-      if (dbRef.current.sound === false) return
-      const ac = audioCtxRef.current || (audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)())
-      if (ac.state === 'suspended') ac.resume().catch(() => {})
-      const o = ac.createOscillator()
-      const g = ac.createGain()
-      o.type = 'sine'
-      o.frequency.value = 920
-      g.gain.setValueAtTime(0.0001, ac.currentTime)
-      g.gain.exponentialRampToValueAtTime(0.07, ac.currentTime + 0.01)
-      g.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + 0.18)
-      o.connect(g)
-      g.connect(ac.destination)
-      o.start()
-      o.stop(ac.currentTime + 0.2)
-      navigator.vibrate?.(25)
-    } catch {}
+    sfx('recv')
+    try { navigator.vibrate?.(25) } catch {}
   }
 
   async function forwardMsg(target) {
@@ -1937,6 +1990,7 @@ export default function App() {
     try {
       const ok = await publish(ev)
       if (ok > 0) {
+        if (!ephemeral && (payload.x || payload.a?.length || payload.st)) sfx('send')
         if (!ephemeral) setDb((s) => (s.msgs[ev.id] ? { ...s, msgs: { ...s.msgs, [ev.id]: { ...s.msgs[ev.id], sent: true } } } : s))
         if (!ephemeral && ok < 3) {
           setDb((s) => ((s.outbox || []).some((e) => e.id === ev.id) ? s : { ...s, outbox: [...(s.outbox || []), ev] }))
@@ -2255,7 +2309,10 @@ export default function App() {
     } catch { flash('Нет доступа к камере') }
   }
 
-  function stopVnote() { vnoteRecRef.current?.mr?.stop() }
+  function stopVnote() {
+    const r = vnoteRecRef.current
+    if (r && r.mr && r.mr.state === 'recording') r.mr.stop()
+  }
   function cancelVnote() {
     if (vnoteRecRef.current) vnoteRecRef.current.cancel()
     vnoteRecRef.current?.mr?.stop()
@@ -2415,11 +2472,66 @@ export default function App() {
   }
 
   function stopRec() {
-    recRef.current?.mr?.stop()
+    const r = recRef.current
+    if (r && r.mr && r.mr.state === 'recording') r.mr.stop()
   }
   function cancelRec() {
     if (recRef.current) recRef.current.cancel()
-    recRef.current?.mr?.stop()
+    const r = recRef.current
+    if (r && r.mr && r.mr.state === 'recording') r.mr.stop()
+  }
+
+  function onRecDown(e) {
+    recWasHoldRef.current = false
+    try { e.currentTarget.setPointerCapture(e.pointerId) } catch {}
+    clearTimeout(recHoldRef.current)
+    recHoldRef.current = setTimeout(() => {
+      recWasHoldRef.current = true
+      sfx('rec')
+      if (recModeRef.current === 'voice') startRec()
+      else startVnote()
+    }, 230)
+  }
+  function onRecUp() {
+    clearTimeout(recHoldRef.current)
+    recHoldRef.current = null
+    if (!recWasHoldRef.current) return
+    recWasHoldRef.current = false
+    sfx('tap')
+    if (recModeRef.current === 'voice') stopRec()
+    else stopVnote()
+  }
+  function onRecTap() {
+    if (recWasHoldRef.current) { recWasHoldRef.current = false; return }
+    const next = recModeRef.current === 'voice' ? 'video' : 'voice'
+    recModeRef.current = next
+    setRecMode(next)
+    sfx('tap')
+    flash(next === 'voice' ? 'Режим: голосовое сообщение' : 'Режим: видео-кружок')
+  }
+
+  function sfx(kind) {
+    try {
+      if (dbRef.current.sound === false) return
+      const ac = audioCtxRef.current || (audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)())
+      if (ac.state === 'suspended') ac.resume().catch(() => {})
+      const t = ac.currentTime
+      const tone = (type, from, to, dur, vol) => {
+        const o = ac.createOscillator(); const g = ac.createGain()
+        o.type = type
+        o.frequency.setValueAtTime(from, t)
+        if (to !== from) o.frequency.exponentialRampToValueAtTime(to, t + dur)
+        g.gain.setValueAtTime(0.0001, t)
+        g.gain.exponentialRampToValueAtTime(vol, t + 0.015)
+        g.gain.exponentialRampToValueAtTime(0.0001, t + dur)
+        o.connect(g); g.connect(ac.destination); o.start(t); o.stop(t + dur + 0.02)
+      }
+      if (kind === 'send') tone('sine', 620, 1180, 0.16, 0.055)
+      else if (kind === 'recv') tone('sine', 900, 520, 0.2, 0.065)
+      else if (kind === 'rec') tone('sine', 460, 700, 0.12, 0.05)
+      else if (kind === 'tap') tone('triangle', 1500, 1500, 0.05, 0.028)
+      else if (kind === 'ring') tone('sine', 700, 900, 0.5, 0.07)
+    } catch {}
   }
 
   function renameChat() {
@@ -2547,13 +2659,13 @@ export default function App() {
         <Avatar av={isDm(c) ? db.avatars[c.peer] : (c.avatar || db.avatars[[...Object.values(db.msgs)].find((m) => m.chatId === c.id && m.pub && m.pub !== pub)?.pub])} name={c.name} sk={db.sk} />
         <div className="chat-meta">
           <div className="chat-name">
-            {c.pinned ? '📌 ' : ''}{c.name}
+            {c.pinned ? <Icon name="pin" size={13} className="pin-mini" /> : null}{c.name}
             {isDm(c) ? <span className="tag">личный</span> : c.type === 'channel' ? <span className="tag">канал</span> : c.type === 'saved' ? <span className="tag">избранное</span> : null}
-            {c.muted ? <span className="tag">🔕</span> : null}
+            {c.muted ? <span className="tag"><Icon name="bell-off" size={12} /></span> : null}
           </div>
           <div className="chat-preview">
             {draftText ? <span className="draft">Черновик: {draftText}</span>
-              : last ? `${last.pub === pub ? 'Вы: ' : (!isDm(c) && last.n ? last.n + ': ' : '')}${last.x || (last.a?.length ? '📎 Вложение' : last.st || '')}`
+              : last ? <>{last.pub === pub ? 'Вы: ' : (!isDm(c) && last.n ? last.n + ': ' : '')}{last.x || (last.a?.length ? <><Icon name="attach" size={12} /> Вложение</> : last.st || '')}</>
                 : 'Нет сообщений'}
           </div>
         </div>
@@ -2569,7 +2681,7 @@ export default function App() {
     return (
       <>
         <div className="auth">
-        <div className="logo">💬</div>
+        <div className="logo"><Icon name="chat" size={40} /></div>
         <h1>Мессенджер</h1>
         <p className="muted center">Приватный чат для своих.<br />Сообщения шифруются на устройстве.</p>
         {authMode === 'create' ? (
@@ -2648,7 +2760,7 @@ export default function App() {
           <header className="top">
             <div className="brand"><span className="dot" data-on={online ? '1' : ''} /> Мессенджер</div>
             <div className="top-actions">
-              <button className="icon" onClick={() => setModal('settings')} title="Настройки">⚙️</button>
+              <button className="icon" onClick={() => setModal('settings')} title="Настройки"><Icon name="settings" size={21} /></button>
               <button className="avatar-btn" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>{initials(db.name)}</button>
             </div>
           </header>
@@ -2661,7 +2773,7 @@ export default function App() {
             )}
             {db.chats.length === 0 && (
               <div className="empty">
-                <div className="empty-icon">💬</div>
+                <div className="empty-icon"><Icon name="chat" size={38} /></div>
                 <h2>Пока нет чатов</h2>
                 <p className="muted">Найди человека по @username или создай группу.</p>
                 <div className="row-buttons">
@@ -2737,18 +2849,18 @@ export default function App() {
               </div>
               </div>
             </div>
-            {isDm(active) && <button className="icon" onClick={() => startCall(false)} title="Позвонить">📞</button>}
-            <button className="icon" onClick={() => { setChatName(active.name); setModal(isDm(active) ? 'chatdm' : active.type === 'saved' ? 'chatsaved' : 'chat') }}>⋯</button>
+            {isDm(active) && <button className="icon" onClick={() => startCall(false)} title="Позвонить"><Icon name="phone" size={21} /></button>}
+            <button className="icon" onClick={() => { setChatName(active.name); setModal(isDm(active) ? 'chatdm' : active.type === 'saved' ? 'chatsaved' : 'chat') }}><Icon name="more" size={21} /></button>
           </header>
 
           {pinnedMsg && (
             <div className="pinned-bar" onClick={() => document.getElementById('m-' + pinnedMsg.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' })}>
-              <span className="pin-ico">📌</span>
+              <span className="pin-ico"><Icon name="pin" size={18} /></span>
               <div className="pin-body">
                 <div className="pin-title">Закреплённое сообщение</div>
                 <div className="pin-text">{pinnedMsg.x || (pinnedMsg.a?.length ? 'вложение' : '')}</div>
               </div>
-              <button className="icon" onClick={(e) => { e.stopPropagation(); unpinMsg() }}>✕</button>
+              <button className="icon" onClick={(e) => { e.stopPropagation(); unpinMsg() }}><Icon name="close" size={17} /></button>
             </div>
           )}
 
@@ -2825,7 +2937,7 @@ export default function App() {
                       )}
                       {m.fwd ? <div className="fwd">Переслано от {m.fwd.n || 'пользователя'}</div> : null}
                       {m.x ? <TextWithLinks text={m.x} /> : null}
-                      <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (i <= maxReadIdx ? ' ✓✓' : ' ✓') : m.failed ? ' ❗' : ' ⏳') : ''}</span>
+                      <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (i <= maxReadIdx ? <Icon name="check-double" size={15} /> : <Icon name="check" size={15} />) : m.failed ? <Icon name="alert" size={14} /> : <Icon name="clock" size={14} />) : ''}</span>
                     </div>
                     {reactions[m.id] && (
                       <div className="reactions">
@@ -2844,7 +2956,7 @@ export default function App() {
           </main>
 
           {!atBottom && (
-            <button className="scroll-down" onClick={() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); setAtBottom(true) }}>↓</button>
+            <button className="scroll-down" onClick={() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); setAtBottom(true) }}><Icon name="arrow-down" size={20} /></button>
           )}
 
           {pending.length > 0 && !(active.type === 'channel' && active.owner !== pub) && (
@@ -2861,7 +2973,7 @@ export default function App() {
                 <div className="reply-author">Редактирование</div>
                 <div className="reply-text">{editing.x}</div>
               </div>
-              <button className="icon" onClick={() => { setEditing(null); setDraft('') }}>✕</button>
+              <button className="icon" onClick={() => { setEditing(null); setDraft('') }}><Icon name="close" size={19} /></button>
             </div>
           )}
 
@@ -2871,7 +2983,7 @@ export default function App() {
                 <div className="reply-author">{replyTo.n || 'сообщение'}</div>
                 <div className="reply-text">{replyTo.x || (replyTo.a?.length ? 'вложение' : '')}</div>
               </div>
-              <button className="icon" onClick={() => setReplyTo(null)}>✕</button>
+              <button className="icon" onClick={() => setReplyTo(null)}><Icon name="close" size={19} /></button>
             </div>
           )}
 
@@ -2879,38 +2991,64 @@ export default function App() {
             <div className="readonly-bar">В канале публикует только автор</div>
           ) : (
             <>
-          {recording ? (
-            <div className="rec-bar">
-              <span className="rec-dot" />
-              <span className="rec-time">{mmss(recSec)}</span>
-              <span className="muted small">запись…</span>
-              <button className="btn small danger" onClick={stopRec}>Готово</button>
-              <button className="btn small ghost" onClick={cancelRec}>Отмена</button>
-            </div>
-          ) : (
             <form className="composer" onSubmit={(e) => { e.preventDefault(); submit() }}>
-              <button type="button" className="icon attach-btn" onClick={() => setAttachOpen((v) => !v)}>＋</button>
-              <textarea ref={inputRef} className="field composer-input" rows={1} placeholder="Сообщение" value={draft} onChange={(e) => { setDraft(e.target.value); sendTyping(); saveDraft(e.target.value) }} onKeyDown={(e) => { if (e.nativeEvent && e.nativeEvent.isComposing) return; if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }} maxLength={4000} />
-              {draft.trim() || pending.length ? (
-                pending.some((p) => p.status === 'uploading') ? (
-                  <button className="send" type="button" disabled><span className="spinner" /></button>
-                ) : (
-                  <button className="send" type="submit">➤</button>
-                )
+              <button
+                type="button"
+                className="icon attach-btn"
+                style={recording ? { visibility: 'hidden' } : undefined}
+                onClick={() => setAttachOpen((v) => !v)}
+                title="Вложение"
+              >
+                <Icon name="attach" size={22} />
+              </button>
+              {recording ? (
+                <div className="rec-inline">
+                  <span className="rec-dot" />
+                  <span className="rec-time">{mmss(recSec)}</span>
+                  <span className="muted small">отпусти, чтобы отправить</span>
+                </div>
               ) : (
-                <button className="send mic" type="button" onClick={startRec} title="Голосовое">🎤</button>
+                <textarea ref={inputRef} className="field composer-input" rows={1} placeholder="Сообщение" value={draft} onChange={(e) => { setDraft(e.target.value); sendTyping(); saveDraft(e.target.value) }} onKeyDown={(e) => { if (e.nativeEvent && e.nativeEvent.isComposing) return; if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }} maxLength={4000} />
               )}
+              {(() => {
+                const canSend = !!(draft.trim() || pending.length) && !recording
+                const uploading = pending.some((p) => p.status === 'uploading')
+                if (canSend && uploading) return <button className="send" type="button" disabled><span className="spinner" /></button>
+                if (canSend) return <button className="send" type="submit"><Icon name="send" size={21} /></button>
+                if (recording) return (
+                  <button className="send rec" type="button" onPointerUp={onRecUp} onPointerCancel={onRecUp} onClick={stopRec} title="Отправить">
+                    <Icon name="send" size={21} />
+                  </button>
+                )
+                return (
+                  <button
+                    className="send mic"
+                    type="button"
+                    onPointerDown={onRecDown}
+                    onPointerUp={onRecUp}
+                    onPointerCancel={onRecUp}
+                    onClick={onRecTap}
+                    title={recMode === 'voice' ? 'Удерживай — голосовое' : 'Удерживай — кружок'}
+                  >
+                    <Icon name={recMode === 'voice' ? 'mic' : 'circle-video'} size={22} />
+                  </button>
+                )
+              })()}
             </form>
-          )}
+            {recording && (
+              <button className="rec-cancel" type="button" onClick={cancelRec}>
+                <Icon name="trash" size={18} /> Отменить
+              </button>
+            )}
 
           {attachOpen && (
             <div className="attach-panel">
-              <button onClick={() => photoRef.current?.click()}>🖼 Фото и видео</button>
-              <button onClick={() => fileRef.current?.click()}>📎 Файл</button>
-              <button onClick={startRec}>🎙 Голосовое</button>
-              <button onClick={startVnote}>🎥 Видео кружок</button>
-              <button onClick={() => { setAttachOpen(false); setStickerOpen(true) }}>😀 Стикеры</button>
-              <button onClick={() => stickerRef.current?.click()}>🖼 Стикер из фото</button>
+              <button onClick={() => photoRef.current?.click()}><Icon name="image" size={20} /> Фото и видео</button>
+              <button onClick={() => fileRef.current?.click()}><Icon name="file" size={20} /> Файл</button>
+              <button onClick={startRec}><Icon name="mic" size={20} /> Голосовое</button>
+              <button onClick={startVnote}><Icon name="circle-video" size={20} /> Видео кружок</button>
+              <button onClick={() => { setAttachOpen(false); setStickerOpen(true) }}><Icon name="sticker" size={20} /> Стикеры</button>
+              <button onClick={() => stickerRef.current?.click()}><Icon name="image" size={20} /> Стикер из фото</button>
             </div>
           )}
 
@@ -2959,7 +3097,7 @@ export default function App() {
                 <button className="btn ghost wide" onClick={() => { setChatName(''); setModal('create') }}>Создать группу</button>
                 <button className="btn ghost wide" onClick={() => { setChatName(''); setModal('createChannel') }}>Создать канал</button>
                 <button className="btn ghost wide" onClick={() => setModal('join')}>Присоединиться по ссылке</button>
-                <button className="btn ghost wide" onClick={openSaved}>⭐ Избранное</button>
+                <button className="btn ghost wide" onClick={openSaved}><Icon name="saved" size={18} /> Избранное</button>
               </>
             )}
 
@@ -3122,7 +3260,7 @@ export default function App() {
                 <div className="settings-group">
                   <div className="settings-title">Профиль</div>
                   <button className="settings-row" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>
-                    <span>Имя, аватар, @username</span><span className="settings-arrow">›</span>
+                    <span>Имя, аватар, @username</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
                 </div>
                 <div className="settings-group">
@@ -3130,7 +3268,7 @@ export default function App() {
                   <div className="settings-row"><span>Логин</span><span className="settings-value">{db.login || 'не задан'}</span></div>
                   <div className="settings-row"><span>Почта</span><span className="settings-value">{db.email || 'не задана'}</span></div>
                   <button className="settings-row" onClick={() => { setEmailInput(db.email || ''); setModal('email') }}>
-                    <span>{db.email ? 'Сменить почту' : 'Добавить почту для кодов'}</span><span className="settings-arrow">›</span>
+                    <span>{db.email ? 'Сменить почту' : 'Добавить почту для кодов'}</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
                   <button className="settings-row" onClick={db.tg ? unlinkTelegram : linkTelegram}>
                     <span>Telegram для кодов</span><span className="settings-value">{db.tg ? 'привязан' : 'привязать'}</span>
@@ -3139,18 +3277,18 @@ export default function App() {
                     <span>Код при входе</span><span className="settings-value">{db.otp ? 'вкл' : 'выкл'}</span>
                   </button>
                   <button className="settings-row" onClick={testEmail}>
-                    <span>Отправить тестовый код</span><span className="settings-arrow">›</span>
+                    <span>Отправить тестовый код</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
                   <button className="settings-row" onClick={testPush}>
-                    <span>Отправить тестовый пуш</span><span className="settings-arrow">›</span>
+                    <span>Отправить тестовый пуш</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
                   {!db.login ? (
                     <button className="settings-row" onClick={() => { setLoginInput(''); setPassInput(''); setModal('bind') }}>
-                      <span>Привязать логин и пароль</span><span className="settings-arrow">›</span>
+                      <span>Привязать логин и пароль</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                     </button>
                   ) : (
                     <button className="settings-row" onClick={() => { setNewPass(''); setModal('password') }}>
-                      <span>Сменить пароль</span><span className="settings-arrow">›</span>
+                      <span>Сменить пароль</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                     </button>
                   )}
                 </div>
@@ -3186,7 +3324,7 @@ export default function App() {
                 <div className="settings-group">
                   <div className="settings-title">Данные</div>
                   <button className="settings-row" onClick={clearMediaCache}>
-                    <span>Очистить кеш медиа</span><span className="settings-arrow">›</span>
+                    <span>Очистить кеш медиа</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
                   <div className="settings-row">
                     <span>Версия</span><span className="settings-value">{typeof __BUILD_TIME__ !== 'undefined' ? new Date(__BUILD_TIME__).toLocaleString('ru-RU') : '—'}</span>
@@ -3200,7 +3338,7 @@ export default function App() {
                 <h3>Новый канал</h3>
                 <input className="field" placeholder="Название канала" value={chatName} onChange={(e) => setChatName(e.target.value)} maxLength={48} autoFocus />
                 <button className="btn wide" onClick={createChannel}>Создать канал</button>
-                <p className="muted small">В канале публикует только автор. Подписчики читают. Ссылка-приглашение — в меню ⋯.</p>
+                <p className="muted small">В канале публикует только автор. Подписчики читают. Ссылка-приглашение — в меню «⋯».</p>
               </>
             )}
 
@@ -3344,7 +3482,7 @@ export default function App() {
       {editor && (
         <div className="editor">
           <div className="editor-top">
-            <button className="icon" onClick={() => setEditor(null)}>✕</button>
+            <button className="icon" onClick={() => setEditor(null)}><Icon name="close" size={20} /></button>
             <span className="editor-title">Редактор</span>
             <button className="btn small" onClick={sendEditor}>Отправить</button>
           </div>
@@ -3375,8 +3513,8 @@ export default function App() {
             </div>
           )}
           <div className="call-bottom">
-            <button className="call-btn decline" onClick={declineCall}>✕</button>
-            <button className="call-btn accept" onClick={acceptCall}>{incoming.video ? '📹' : '📞'}</button>
+            <button className="call-btn decline" onClick={declineCall}><Icon name="phone-off" size={26} /></button>
+            <button className="call-btn accept" onClick={acceptCall}>{incoming.video ? <Icon name="video" size={26} /> : <Icon name="phone" size={26} />}</button>
           </div>
         </div>
       )}
@@ -3399,10 +3537,10 @@ export default function App() {
             </div>
           )}
           <div className="call-bottom">
-            <button className="call-btn ghost" onClick={toggleVideo} title={call.video ? 'Выключить камеру' : 'Включить камеру'}>{call.video ? '📷' : '📹'}</button>
-            {call.video && <button className="call-btn ghost" onClick={flipCamera}>🔄</button>}
-            <button className="call-btn ghost" onClick={toggleMute}>{call.muted ? '🔇' : '🎙'}</button>
-            <button className="call-btn decline" onClick={endCall}>✕</button>
+            <button className="call-btn ghost" onClick={toggleVideo} title={call.video ? 'Выключить камеру' : 'Включить камеру'}>{call.video ? <Icon name="video-off" size={24} /> : <Icon name="video" size={24} />}</button>
+            {call.video && <button className="call-btn ghost" onClick={flipCamera}><Icon name="flip" size={24} /></button>}
+            <button className="call-btn ghost" onClick={toggleMute}>{call.muted ? <Icon name="mic-off" size={24} /> : <Icon name="mic" size={24} />}</button>
+            <button className="call-btn decline" onClick={endCall}><Icon name="phone-off" size={26} /></button>
           </div>
         </div>
       )}
@@ -3420,13 +3558,13 @@ export default function App() {
             <p className="muted">{vnote.blob ? `Кружок · ${mmss(vnote.dur || 0)}` : `Запись · ${mmss(vnoteSec)}`}</p>
             {vnote.blob ? (
               <div className="call-actions">
-                <button className="call-btn decline" onClick={() => setVnote(null)}>✕</button>
-                <button className="call-btn accept" onClick={sendVnote}>➤</button>
+                <button className="call-btn decline" onClick={() => setVnote(null)}><Icon name="close" size={26} /></button>
+                <button className="call-btn accept" onClick={sendVnote}><Icon name="send" size={24} /></button>
               </div>
             ) : (
               <div className="call-actions">
-                <button className="call-btn decline" onClick={cancelVnote}>✕</button>
-                <button className="call-btn accept" onClick={stopVnote}>■</button>
+                <button className="call-btn decline" onClick={cancelVnote}><Icon name="close" size={26} /></button>
+                <button className="call-btn accept" onClick={stopVnote}><Icon name="stop" size={24} /></button>
               </div>
             )}
           </div>
@@ -3490,7 +3628,7 @@ export default function App() {
       {viewer && (
         <div className="viewer" onClick={() => setViewer('')}>
           <img src={viewer} alt="" />
-          <button className="viewer-close" onClick={() => setViewer('')}>✕</button>
+          <button className="viewer-close" onClick={() => setViewer('')}><Icon name="close" size={22} /></button>
         </div>
       )}
 
