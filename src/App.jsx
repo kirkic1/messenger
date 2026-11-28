@@ -1435,6 +1435,14 @@ export default function App() {
     return crypto.subtle.importKey('raw', base, 'AES-GCM', false, ['encrypt', 'decrypt'])
   }
 
+  function rememberRecovery(login, code) {
+    try { if (login && code) localStorage.setItem('ms.recovery.' + login, code) } catch {}
+  }
+
+  function storedRecovery(login) {
+    try { return localStorage.getItem('ms.recovery.' + login) || '' } catch { return '' }
+  }
+
   async function accountRegister() {
     const login = loginInput.trim().toLowerCase()
     const password = passInput
@@ -1467,6 +1475,7 @@ export default function App() {
       accountKeyRef.current = key
       accountSaltRef.current = salt
       await rememberAccountKey(key)
+      rememberRecovery(login, recCode)
       setDb((s) => ({ ...s, sk, name, username: uname, login, recovery: recCode, email: emailInput.trim().toLowerCase() }))
       publishDirectory(hexToBytes(sk), uname, name, null)
       setRecoveryCode(recCode)
@@ -1493,7 +1502,9 @@ export default function App() {
     accountKeyRef.current = key
     accountSaltRef.current = data.salt
     await rememberAccountKey(key)
-    setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: acc.recovery || s.recovery || '', email: data.email || s.email || '', otp: data.otp === true, tg: data.tg === true }))
+    const rec = acc.recovery || storedRecovery(login) || s.recovery || ''
+    rememberRecovery(login, rec)
+    setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: rec, email: data.email || s.email || '', otp: data.otp === true, tg: data.tg === true }))
     flash('Вход выполнен')
   }
 
@@ -1614,6 +1625,7 @@ export default function App() {
       accountKeyRef.current = key
       accountSaltRef.current = salt
       await rememberAccountKey(key)
+      rememberRecovery(login, newCode)
       setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: newCode }))
       setRecoveryCode(newCode)
       setRecCodeInput('')
@@ -1740,6 +1752,7 @@ export default function App() {
       accountKeyRef.current = key
       accountSaltRef.current = salt
       await rememberAccountKey(key)
+      rememberRecovery(login, recCode)
       setDb((s) => ({ ...s, login, recovery: recCode, email: emailInput.trim().toLowerCase() }))
       setRecoveryCode(recCode)
       setBusy('')
@@ -1792,6 +1805,7 @@ export default function App() {
         body: JSON.stringify({ login: db.login, rblob })
       })
       if (!res.ok) throw new Error('put')
+      rememberRecovery(db.login, code)
       setDb((s) => ({ ...s, recovery: code }))
       setRecoveryCode(code)
       setModal('recovery')
