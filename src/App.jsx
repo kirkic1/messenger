@@ -59,8 +59,11 @@ const dayLabel = (ts) => {
 }
 
 const parseInvite = (s) => {
-  const m = String(s).match(/j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)/) || String(s).match(/^([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)$/)
-  return m ? { id: m[1], key: m[2] } : null
+  const m = String(s).match(/j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)(?:\.([^&\s#]+))?/) || String(s).match(/^([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)(?:\.([^&\s#]+))?$/)
+  if (!m) return null
+  let name = ''
+  if (m[3]) { try { name = decodeURIComponent(m[3]) } catch { name = m[3] } }
+  return { id: m[1], key: m[2], name }
 }
 
 const normalize = (d) => {
@@ -497,9 +500,11 @@ export default function App() {
       history.replaceState(null, '', location.pathname + location.search)
       return
     }
-    const m = location.hash.match(/^#j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)$/)
+    const m = location.hash.match(/^#j=([a-zA-Z0-9_-]+)\.([A-Za-z0-9_-]+)(?:\.(.+))?$/)
     if (!m) return
-    const chat = { id: m[1], key: m[2], name: 'Чат', type: 'group', ts: Date.now() }
+    let nm = ''
+    if (m[3]) { try { nm = decodeURIComponent(m[3]) } catch { nm = m[3] } }
+    const chat = { id: m[1], key: m[2], name: nm || 'Чат', type: 'group', ts: Date.now() }
     setDb((s) => (s.chats.some((c) => c.id === chat.id) ? s : { ...s, chats: [chat, ...s.chats] }))
     setActiveId(chat.id)
     setView('chat')
@@ -860,7 +865,8 @@ export default function App() {
           reg.showNotification('Уведомления включены', { body: 'Теперь ты узнаешь о новых сообщениях', icon: 'icon.svg' })
         }
         flash('Уведомления включены')
-      } else flash('Разрешение не выдано')
+      } else if (p === 'denied') flash('Уведомления заблокированы в браузере — разреши их в настройках сайта')
+      else flash('Разрешение не выдано')
     } catch { flash('Не удалось включить') }
   }
 
@@ -1674,9 +1680,8 @@ export default function App() {
     try {
       const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
       const key = await deriveAccountKey(passInput, salt)
-      const accData = { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats }
+      const accData = { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: recCode }
       const blob = await seal(key, accData)
-      const recCode = b64u(crypto.getRandomValues(new Uint8Array(32)))
       const rblob = await seal(await deriveRecoveryKey(recCode, login), accData)
       const target = WORKER + '/auth/register'
       const res = await fetch(target, {
@@ -1772,7 +1777,7 @@ export default function App() {
   function joinByLink() {
     const p = parseInvite(joinInput.trim())
     if (!p) return flash('Ссылка не распознана')
-    const chat = { id: p.id, key: p.key, name: 'Чат', type: 'group', ts: Date.now() }
+    const chat = { id: p.id, key: p.key, name: p.name || 'Чат', type: 'group', ts: Date.now() }
     setDb((s) => (s.chats.some((c) => c.id === chat.id) ? s : { ...s, chats: [chat, ...s.chats] }))
     setActiveId(chat.id)
     setView('chat')
@@ -1803,7 +1808,8 @@ export default function App() {
   }
 
   function inviteLink(chat) {
-    return `${location.origin}${location.pathname}#j=${chat.id}.${chat.key}`
+    const n = chat.name ? '.' + encodeURIComponent(chat.name) : ''
+    return `${location.origin}${location.pathname}#j=${chat.id}.${chat.key}${n}`
   }
 
   function pushPreview(payload) {
