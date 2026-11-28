@@ -155,7 +155,7 @@ export default {
         }
         if (!trusted) return json({ otp: true, hint: tgId ? 'Telegram' : maskEmail(rec.email) })
       }
-      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '', otp: !!rec.otp, tg: !!tgId })
+      return json({ salt: rec.salt, blob: rec.blob, sblob: rec.sblob || '', email: rec.email || '', otp: !!rec.otp, tg: !!tgId })
     }
 
     if (request.method === 'POST' && url.pathname === '/auth/otp/request') {
@@ -210,7 +210,7 @@ export default {
       list.push({ h, exp: Date.now() + 30 * 24 * 3600 * 1000 })
       await env.PUSH_KV.put('trust:' + login, JSON.stringify(list))
       const tgId = await env.PUSH_KV.get('tg:' + login)
-      return json({ salt: rec.salt, blob: rec.blob, email: rec.email || '', otp: !!rec.otp, tg: !!tgId, token })
+      return json({ salt: rec.salt, blob: rec.blob, sblob: rec.sblob || '', email: rec.email || '', otp: !!rec.otp, tg: !!tgId, token })
     }
 
     if (request.method === 'POST' && url.pathname === '/auth/recover') {
@@ -251,12 +251,18 @@ export default {
       try { body = await request.json() } catch {}
       const login = String((body && body.login) || '').trim().toLowerCase()
       if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
-      if (!body || !body.salt || !body.blob) return json({ error: 'bad data' }, 400)
+      if (!body || (!body.sblob && !body.rblob && !(body.blob && body.salt))) return json({ error: 'bad data' }, 400)
       const key = 'acct:' + login
       const rec = await env.PUSH_KV.get(key, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
       if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
-      await env.PUSH_KV.put(key, JSON.stringify({ ...rec, salt: body.salt, blob: body.blob, rblob: body.rblob || rec.rblob || '', email: body.email !== undefined ? normEmail(body.email) : (rec.email || ''), pub, updatedAt: Date.now() }))
+      const next = { ...rec }
+      if (body.sblob) next.sblob = String(body.sblob)
+      if (body.rblob) next.rblob = String(body.rblob)
+      if (body.blob && body.salt) { next.blob = String(body.blob); next.salt = String(body.salt) }
+      if (body.email !== undefined) next.email = normEmail(body.email)
+      next.updatedAt = Date.now()
+      await env.PUSH_KV.put(key, JSON.stringify(next))
       return json({ ok: true })
     }
 

@@ -430,6 +430,7 @@ export default function App() {
   const handledCallsRef = useRef(new Set())
   const accountKeyRef = useRef(null)
   const accountSaltRef = useRef('')
+  const [acctReady, setAcctReady] = useState(0)
   const syncTimerRef = useRef(null)
   const avatarRef = useRef(null)
   const stickerRef = useRef(null)
@@ -452,25 +453,37 @@ export default function App() {
   }, [pub, db.avatar])
 
   useEffect(() => {
-    if (!db.sk || !db.login || !accountKeyRef.current) return
+    if (!db.sk || !db.login || accountKeyRef.current) return
+    let dead = false
+    restoreAccountKey().then((k) => { if (!dead && k) { accountKeyRef.current = k; setAcctReady((x) => x + 1) } })
+    return () => { dead = true }
+  }, [db.sk, db.login])
+
+  useEffect(() => {
+    if (!db.sk || !db.login) return
     clearTimeout(syncTimerRef.current)
     syncTimerRef.current = setTimeout(async () => {
       try {
-        const blob = await seal(accountKeyRef.current, { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: db.recovery || '' })
-        let rblob = ''
+        const data = { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: db.recovery || '' }
+        const syncKey = await deriveSyncKey(db.sk)
+        const sblob = await seal(syncKey, data)
+        const body = { login: db.login, sblob }
         if (db.recovery) {
-          try { rblob = await seal(await deriveRecoveryKey(db.recovery, db.login), { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: db.recovery || '' }) } catch {}
+          try { body.rblob = await seal(await deriveRecoveryKey(db.recovery, db.login), data) } catch {}
+        }
+        if (accountKeyRef.current && accountSaltRef.current) {
+          try { body.blob = await seal(accountKeyRef.current, data); body.salt = accountSaltRef.current } catch {}
         }
         const target = WORKER + '/auth/put'
         await fetch(target, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
-          body: JSON.stringify({ login: db.login, salt: accountSaltRef.current, blob, rblob })
+          body: JSON.stringify(body)
         })
       } catch {}
     }, 1500)
     return () => clearTimeout(syncTimerRef.current)
-  }, [db.sk, db.login, db.name, db.username, db.avatar, db.recovery, chatsKey])
+  }, [db.sk, db.login, db.name, db.username, db.avatar, db.recovery, chatsKey, acctReady])
 
   useEffect(() => {
     const a = ACCENTS.find((x) => x.id === (db.accent || 'blue')) || ACCENTS[0]
@@ -1397,8 +1410,29 @@ export default function App() {
     const base = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey'])
     return crypto.subtle.deriveKey(
       { name: 'PBKDF2', salt: b64uDec(saltB64), iterations: 600000, hash: 'SHA-256' },
-      base, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']
+      base, { name: 'AES-GCM', length: 256 }, true, ['encrypt', 'decrypt']
     )
+  }
+
+  async function rememberAccountKey(key) {
+    try {
+      const raw = await crypto.subtle.exportKey('raw', key)
+      localStorage.setItem('ms.acckey', b64u(new Uint8Array(raw)))
+    } catch {}
+  }
+
+  async function restoreAccountKey() {
+    try {
+      const s = localStorage.getItem('ms.acckey')
+      if (!s) return null
+      return await crypto.subtle.importKey('raw', b64uDec(s), 'AES-GCM', true, ['encrypt', 'decrypt'])
+    } catch { return null }
+  }
+
+  async function deriveSyncKey(skHex) {
+    const enc = new TextEncoder()
+    const base = await crypto.subtle.digest('SHA-256', enc.encode('ms-sync-v1:' + skHex))
+    return crypto.subtle.importKey('raw', base, 'AES-GCM', false, ['encrypt', 'decrypt'])
   }
 
   async function accountRegister() {
@@ -1432,6 +1466,7 @@ export default function App() {
       if (!res.ok) throw new Error('register')
       accountKeyRef.current = key
       accountSaltRef.current = salt
+      await rememberAccountKey(key)
       setDb((s) => ({ ...s, sk, name, username: uname, login, recovery: recCode, email: emailInput.trim().toLowerCase() }))
       publishDirectory(hexToBytes(sk), uname, name, null)
       setRecoveryCode(recCode)
@@ -1449,8 +1484,15 @@ export default function App() {
     let acc = null
     try { acc = await open(key, data.blob) } catch { acc = null }
     if (!acc || !acc.sk) return flash('Неверный пароль')
+    if (data.sblob) {
+      try {
+        const fresh = await open(await deriveSyncKey(acc.sk), data.sblob)
+        if (fresh && fresh.sk) acc = fresh
+      } catch {}
+    }
     accountKeyRef.current = key
     accountSaltRef.current = data.salt
+    await rememberAccountKey(key)
     setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: acc.recovery || s.recovery || '', email: data.email || s.email || '', otp: data.otp === true, tg: data.tg === true }))
     flash('Вход выполнен')
   }
@@ -1571,6 +1613,7 @@ export default function App() {
       if (!res.ok) throw new Error('put')
       accountKeyRef.current = key
       accountSaltRef.current = salt
+      await rememberAccountKey(key)
       setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: newCode }))
       setRecoveryCode(newCode)
       setRecCodeInput('')
@@ -1696,6 +1739,7 @@ export default function App() {
       if (!res.ok) throw new Error('bind')
       accountKeyRef.current = key
       accountSaltRef.current = salt
+      await rememberAccountKey(key)
       setDb((s) => ({ ...s, login, recovery: recCode, email: emailInput.trim().toLowerCase() }))
       setRecoveryCode(recCode)
       setBusy('')
@@ -1724,6 +1768,7 @@ export default function App() {
       if (!res.ok) throw new Error('put')
       accountKeyRef.current = key
       accountSaltRef.current = salt
+      await rememberAccountKey(key)
       setNewPass('')
       setModal(null)
       flash('Пароль изменён')
@@ -1734,18 +1779,17 @@ export default function App() {
   }
 
   async function makeRecovery() {
-    if (!db.sk || !db.login || !accountKeyRef.current) return flash('Доступно только для входа по логину')
+    if (!db.sk || !db.login) return flash('Доступно только для входа по логину')
     setBusy('Создаём код…')
     try {
       const code = b64u(crypto.getRandomValues(new Uint8Array(32)))
       const data = { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: code }
-      const blob = await seal(accountKeyRef.current, data)
       const rblob = await seal(await deriveRecoveryKey(code, db.login), data)
       const target = WORKER + '/auth/put'
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
-        body: JSON.stringify({ login: db.login, salt: accountSaltRef.current, blob, rblob })
+        body: JSON.stringify({ login: db.login, rblob })
       })
       if (!res.ok) throw new Error('put')
       setDb((s) => ({ ...s, recovery: code }))
@@ -2392,6 +2436,7 @@ export default function App() {
     if (!confirm('Выйти и удалить данные на этом устройстве? Без ключа доступ не восстановить.')) return
     try { unsubscribePush(db.sk).catch(() => {}) } catch {}
     clear()
+    try { localStorage.removeItem('ms.acckey') } catch {}
     accountKeyRef.current = null
     accountSaltRef.current = ''
     setDb({ sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], avatars: {}, avatar: null, drafts: {} })
