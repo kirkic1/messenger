@@ -608,7 +608,7 @@ export default function App() {
             if (handledCallsRef.current.size > 200) handledCallsRef.current = new Set([...handledCallsRef.current].slice(-100))
             const known = dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey)
             if (!known) return
-            callHandlerRef.current?.(ev.pubkey, p.call, p.n)
+            callHandlerRef.current?.(ev.pubkey, p.call, p.n, ev.id)
             return
           }
           if (p.pr) {
@@ -1090,7 +1090,7 @@ export default function App() {
     } catch { flash('Не удалось начать звонок') }
   }
 
-  async function handleCallSignal(peer, sig, name) {
+  async function handleCallSignal(peer, sig, name, callId) {
     try {
       if (sig.t === 'offer') {
         if (callRef.current && pcRef.current) {
@@ -1103,7 +1103,7 @@ export default function App() {
           } catch {}
           return
         }
-        setIncoming({ peer, name: name || short(peer), sdp: sig.sdp, video: !!sig.video, id: ev.id })
+        setIncoming({ peer, name: name || short(peer), sdp: sig.sdp, video: !!sig.video, id: callId })
         beep()
         return
       }
@@ -2413,7 +2413,7 @@ export default function App() {
   const lastOf = (chat) => {
     const hiddenIds = new Set(db.hidden || [])
     const deleted = new Set(Object.values(db.msgs).filter((m) => m.chatId === chat.id && m.del).map((m) => m.del))
-    const list = Object.values(db.msgs).filter((m) => m.chatId === chat.id && !m.re && !m.del && !m.ed && !m.pin && !m.ty && !m.gav && !deleted.has(m.id) && !hiddenIds.has(m.id))
+    const list = Object.values(db.msgs).filter((m) => m.chatId === chat.id && !isControl(m) && !deleted.has(m.id) && !hiddenIds.has(m.id))
     return list.sort((a, b) => (a.at || 0) - (b.at || 0))[list.length - 1]
   }
   const baseSort = (a, b) => (lastOf(b)?.at || b.ts || 0) - (lastOf(a)?.at || a.ts || 0)
