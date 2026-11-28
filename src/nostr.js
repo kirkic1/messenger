@@ -8,9 +8,11 @@ export const RELAYS = [
   'wss://offchain.pub',
   'wss://relay.nostrcheck.me',
   'wss://nostr.bitcoiner.social',
-  'wss://nostr.oxtr.dev',
   'wss://relay.damus.io',
-  'wss://relay.nostr.band'
+  'wss://relay.nostr.net',
+  'wss://nostr.land',
+  'wss://purplepag.es',
+  'wss://relay.noswhere.com'
 ]
 
 export const pool = new SimplePool()

@@ -958,7 +958,11 @@ export default function App() {
       const payload = { n: db.name || '', ts: Date.now(), i: randomId(6), call: obj }
       const content = await nip04Encrypt(db.sk, peer, JSON.stringify(payload))
       const ev = finalizeEvent({ kind: 4, created_at: Math.floor(Date.now() / 1000), tags: [['p', peer]], content }, hexToBytes(db.sk))
-      publish(ev).catch(() => {})
+      const ok = await publish(ev).catch(() => 0)
+      if (ok === 0) {
+        setTimeout(() => { publish(ev).catch(() => {}) }, 1200)
+        setTimeout(() => { publish(ev).catch(() => {}) }, 3000)
+      }
     } catch {}
   }
 
