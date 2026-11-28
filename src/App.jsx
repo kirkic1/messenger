@@ -364,11 +364,49 @@ function VideoNote({ at, sk, onExpand }) {
     mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
     return () => { dead = true }
   }, [sk, at.path])
+  const open = () => {
+    if (!onExpand) return
+    const r = ref.current?.getBoundingClientRect()
+    onExpand(at, r || null)
+  }
   return (
-    <div className={'videonote' + (playing ? ' playing' : '')} onClick={() => onExpand && onExpand(at)}>
-      {url ? <video ref={ref} src={url} playsInline autoPlay muted loop onPlaying={() => setPlaying(true)} /> : <div className="media-load">…</div>}
+    <div className={'videonote' + (playing ? ' playing' : '')} ref={ref} onClick={open}>
+      {url ? <video src={url} playsInline autoPlay muted loop onPlaying={() => setPlaying(true)} /> : <div className="media-load">…</div>}
       <span className="vn-badge"><Icon name="volume-off" size={13} /></span>
       {at.dur ? <span className="vn-time">{mmss(at.dur)}</span> : null}
+    </div>
+  )
+}
+
+function VnZoom({ at, rect, sk, onClose }) {
+  const [url, setUrl] = useState('')
+  const [on, setOn] = useState(false)
+  useEffect(() => {
+    if (!sk) return
+    let dead = false
+    mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
+    return () => { dead = true }
+  }, [sk, at.path])
+  useEffect(() => { const t = setTimeout(() => setOn(true), 24); return () => clearTimeout(t) }, [])
+  const vw = window.innerWidth
+  const vh = window.innerHeight
+  const size = Math.min(vw * 0.82, vh * 0.62, 440)
+  const cx = vw / 2
+  const cy = vh / 2
+  const r = rect || { left: cx - 110, top: cy - 110, width: 220, height: 220 }
+  const sc = Math.max(0.2, r.width / size)
+  const dx = r.left + r.width / 2 - cx
+  const dy = r.top + r.height / 2 - cy
+  const style = on
+    ? { transform: 'translate(0,0) scale(1)' }
+    : { transform: `translate(${dx}px, ${dy}px) scale(${sc})` }
+  return (
+    <div className="vn-zoom" onClick={onClose}>
+      <div className={'vn-zoom-bg' + (on ? ' on' : '')} />
+      <div className="vn-zoom-inner" style={{ width: size, height: size, ...style }} onClick={(e) => e.stopPropagation()}>
+        {url ? <video src={url} playsInline autoPlay loop controls /> : <span className="spinner" />}
+      </div>
+      <button className="vn-viewer-close" onClick={onClose}><Icon name="close" size={24} /></button>
     </div>
   )
 }
@@ -606,7 +644,7 @@ export default function App() {
   const [remoteStream, setRemoteStream] = useState(null)
   const [presence, setPresence] = useState({})
   const [editor, setEditor] = useState(null)
-  const [vnView, setVnView] = useState(null)
+  const [vnZoom, setVnZoom] = useState(null)
   const [videoEdit, setVideoEdit] = useState(null)
   const [packName, setPackName] = useState('')
   const [packLinkInput, setPackLinkInput] = useState('')
@@ -1154,6 +1192,7 @@ export default function App() {
 
   async function sendSticker(emoji) {
     setStickerOpen(false)
+    sfx('pop')
     await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), st: emoji })
   }
 
@@ -1218,6 +1257,7 @@ export default function App() {
     try { window.__ms_pc = pc } catch {}
     pc.onconnectionstatechange = () => {
       const st = pc.connectionState
+      if (st === 'connected') sfx('connect')
       setCall((c) => (c ? { ...c, conn: st, ...(st === 'connected' ? { state: 'active', startedAt: c.startedAt || Date.now() } : {}) } : c))
       if (st === 'failed') { flash('Соединение не установилось'); cleanupCall() }
     }
@@ -1407,6 +1447,7 @@ export default function App() {
   }
 
   function endCall() {
+    sfx('end')
     if (call) sendSignal(call.peer, { t: 'end' })
     cleanupCall()
   }
@@ -2094,6 +2135,7 @@ export default function App() {
   }
 
   function openChat(id) {
+    sfx('open')
     setActiveId(id)
     setView('chat')
     setDraft(((dbRef.current.drafts || {})[id] || {}).t || '')
@@ -2229,6 +2271,7 @@ export default function App() {
 
   async function react(msg, emoji) {
     if (!msg || !active) return
+    sfx('react')
     await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), re: msg.id, e: emoji || '' })
   }
 
@@ -2436,6 +2479,7 @@ export default function App() {
   async function startVnote() {
     await ensurePerms()
     setAttachOpen(false)
+    sfx('shutter')
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         video: { width: { ideal: 480 }, height: { ideal: 480 }, frameRate: { ideal: 24 }, facingMode: 'user' },
@@ -2783,7 +2827,15 @@ export default function App() {
       else if (kind === 'recv') tone('sine', 900, 520, 0.2, 0.065)
       else if (kind === 'rec') tone('sine', 460, 700, 0.12, 0.05)
       else if (kind === 'tap') tone('triangle', 1500, 1500, 0.05, 0.028)
-      else if (kind === 'ring') tone('sine', 700, 900, 0.5, 0.07)
+      else if (kind === 'ring') { tone('sine', 700, 900, 0.5, 0.07); setTimeout(() => tone('sine', 700, 900, 0.5, 0.07), 620) }
+      else if (kind === 'open') tone('sine', 520, 780, 0.1, 0.04)
+      else if (kind === 'close') tone('sine', 620, 380, 0.1, 0.035)
+      else if (kind === 'react') tone('triangle', 980, 1480, 0.11, 0.05)
+      else if (kind === 'shutter') { tone('square', 1800, 1800, 0.03, 0.03); setTimeout(() => tone('square', 1200, 1200, 0.04, 0.025), 60) }
+      else if (kind === 'connect') tone('sine', 660, 990, 0.18, 0.06)
+      else if (kind === 'end') { tone('sine', 700, 420, 0.2, 0.06); setTimeout(() => tone('sine', 520, 320, 0.22, 0.05), 180) }
+      else if (kind === 'error') tone('sawtooth', 300, 200, 0.22, 0.045)
+      else if (kind === 'pop') tone('sine', 1200, 900, 0.09, 0.04)
     } catch {}
   }
 
@@ -3092,7 +3144,7 @@ export default function App() {
       {view === 'chat' && active && (
         <>
           <header className="top">
-            <button className="icon" onClick={() => { persistDraft(draft); setView('list'); setActiveId(null); setDraft(''); setPending([]); setReplyTo(null); setEditing(null) }}>←</button>
+            <button className="icon" onClick={() => { sfx('close'); persistDraft(draft); setView('list'); setActiveId(null); setDraft(''); setPending([]); setReplyTo(null); setEditing(null) }}><Icon name="back" size={22} /></button>
             <div className="chat-title" onClick={() => { if (isDm(active)) openUser(active.peer, active.name); else { setChatName(active.name); setModal(active.type === 'saved' ? 'chatsaved' : 'chat') } }}>
               <Avatar av={isDm(active) ? db.avatars[active.peer] : active.avatar} name={active.name} size={34} sk={db.sk} />
               <div className="chat-title-text">
@@ -3185,7 +3237,7 @@ export default function App() {
                       )}
                       {m.a?.length > 0 && (
                         <div className={`attachments ${m.a.length > 1 ? 'grid' : ''}`}>
-                          {m.a.map((at, k) => <MediaItem key={k} at={at} sk={db.sk} onPhoto={setViewer} onVnote={setVnView} />)}
+                          {m.a.map((at, k) => <MediaItem key={k} at={at} sk={db.sk} onPhoto={setViewer} onVnote={(a, r) => setVnZoom({ at: a, rect: r })} />)}
                         </div>
                       )}
                       {m.fwd ? <div className="fwd">Переслано от {m.fwd.n || 'пользователя'}</div> : null}
@@ -3399,7 +3451,7 @@ export default function App() {
                 <div className="gallery">
                   {chatMsgs.filter((m) => !isControl(m) && m.a?.length).flatMap((m) => m.a)
                     .filter((at) => ['photo', 'video', 'sticker', 'file', 'videonote'].includes(at.kind))
-                    .map((at, i) => <MediaItem key={i} at={at} sk={db.sk} onPhoto={setViewer} onVnote={setVnView} />)}
+                    .map((at, i) => <MediaItem key={i} at={at} sk={db.sk} onPhoto={setViewer} onVnote={(a, r) => setVnZoom({ at: a, rect: r })} />)}
                 </div>
                 {!chatMsgs.some((m) => m.a?.length) && <p className="muted small">Пока нет вложений.</p>}
               </>
@@ -3906,7 +3958,7 @@ export default function App() {
 
       {videoEdit && <VideoEditor v={videoEdit} onCancel={() => setVideoEdit(null)} onSend={sendVideoEdit} />}
 
-      {vnView && <VnViewer at={vnView} sk={db.sk} onClose={() => setVnView(null)} />}
+      {vnZoom && <VnZoom at={vnZoom.at} rect={vnZoom.rect} sk={db.sk} onClose={() => setVnZoom(null)} />}
 
       {viewer && (
         <div className="viewer" onClick={() => setViewer('')}>
