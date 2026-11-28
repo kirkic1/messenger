@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools'
 import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/nip04'
 import Icon from './Icons'
@@ -219,6 +219,112 @@ async function makePoster(file) {
   } catch { return '' }
 }
 
+// Re-encodes a video at a lower resolution/bitrate on-device (free, no server).
+// Returns a small webm blob, or throws so the caller can fall back to the original.
+async function compressVideo(url, opts = {}) {
+  const { maxDim = 720, bitrate = 1400000, start = 0, end = 0, muted = false, onProgress } = opts
+  // Build the audio graph synchronously so the user gesture can unblock the context.
+  let ac = null
+  let audioDest = null
+  if (!muted) {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext
+      ac = new AC()
+      audioDest = ac.createMediaStreamDestination()
+    } catch { ac = null }
+  }
+  const v = document.createElement('video')
+  v.src = url
+  v.playsInline = true
+  v.preload = 'auto'
+  v.muted = false
+  v.volume = 0.0001
+  v.style.cssText = 'position:fixed;left:0;bottom:0;width:2px;height:2px;opacity:0.01;pointer-events:none'
+  document.body.appendChild(v)
+  // Without the audio graph the re-encode would be silent — better to fall back to the original.
+  if (!muted && !ac) {
+    try { v.remove() } catch {}
+    throw new Error('audio unavailable')
+  }
+  const cleanup = () => {
+    try { v.pause() } catch {}
+    try { v.removeAttribute('src'); v.load() } catch {}
+    try { v.remove() } catch {}
+    try { if (ac) ac.close() } catch {}
+  }
+  try {
+    await new Promise((res, rej) => {
+      v.onloadedmetadata = () => res()
+      v.onerror = () => rej(new Error('video load'))
+      setTimeout(res, 5000)
+    })
+    const vw = v.videoWidth || 0
+    const vh = v.videoHeight || 0
+    if (!vw || !vh) throw new Error('no video dimensions')
+    const scale = Math.min(1, maxDim / Math.max(vw, vh))
+    const w = Math.max(2, Math.round((vw * scale) / 2) * 2)
+    const h = Math.max(2, Math.round((vh * scale) / 2) * 2)
+    const canvas = document.createElement('canvas')
+    canvas.width = w
+    canvas.height = h
+    const ctx = canvas.getContext('2d', { alpha: false })
+    ctx.fillStyle = '#000'
+    ctx.fillRect(0, 0, w, h)
+    const stream = canvas.captureStream(30)
+    if (ac && audioDest) {
+      try {
+        const srcNode = ac.createMediaElementSource(v)
+        srcNode.connect(audioDest)
+        await ac.resume().catch(() => {})
+        audioDest.stream.getAudioTracks().forEach((t) => stream.addTrack(t))
+      } catch {}
+    }
+    const mime = MediaRecorder.isTypeSupported('video/webm;codecs=vp9,opus') ? 'video/webm;codecs=vp9,opus'
+      : MediaRecorder.isTypeSupported('video/webm;codecs=vp8,opus') ? 'video/webm;codecs=vp8,opus'
+        : MediaRecorder.isTypeSupported('video/webm') ? 'video/webm' : ''
+    if (!mime) throw new Error('no recorder')
+    const rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: bitrate, audioBitsPerSecond: 64000 })
+    const chunks = []
+    rec.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data) }
+    const stopped = new Promise((res) => { rec.onstop = res })
+    if (start > 0.05) {
+      try { v.currentTime = start } catch {}
+      await new Promise((r) => { v.onseeked = r; setTimeout(r, 800) })
+    }
+    rec.start(300)
+    let raf = 0
+    let lastDraw = 0
+    const draw = (now) => {
+      raf = requestAnimationFrame(draw)
+      if (now - lastDraw < 30) return
+      lastDraw = now
+      try { ctx.drawImage(v, 0, 0, w, h) } catch {}
+      if (onProgress && end > start) onProgress(Math.min(1, Math.max(0, (v.currentTime - start) / (end - start))))
+    }
+    const done = new Promise((resolve) => {
+      let fin = false
+      const stop = () => { if (fin) return; fin = true; clearInterval(iv); clearTimeout(guard); resolve() }
+      const iv = setInterval(() => { if (end && v.currentTime >= end) stop() }, 120)
+      const guard = setTimeout(stop, (Math.max(1, (end || v.duration || 60) - start) * 1000) + 10000)
+      v.addEventListener('ended', stop, { once: true })
+    })
+    raf = requestAnimationFrame(draw)
+    await v.play().catch(() => {})
+    await done
+    cancelAnimationFrame(raf)
+    try { rec.stop() } catch {}
+    await stopped
+    try { stream.getTracks().forEach((t) => t.stop()) } catch {}
+    const blob = new Blob(chunks, { type: 'video/webm' })
+    cleanup()
+    if (!blob.size) throw new Error('empty recording')
+    return blob
+  } catch (e) {
+    cleanup()
+    throw e
+  }
+}
+
 function nameHue(name) {
   const s = String(name || '?')
   let h = 0
@@ -305,6 +411,7 @@ function VideoEditor({ v, onCancel, onSend }) {
   const [start, setStart] = useState(0)
   const [end, setEnd] = useState(0)
   const [muted, setMuted] = useState(false)
+  const [compress, setCompress] = useState(true)
   const [cur, setCur] = useState(0)
   useEffect(() => {
     const el = ref.current
@@ -326,7 +433,7 @@ function VideoEditor({ v, onCancel, onSend }) {
       <div className="editor-top">
         <button className="icon" onClick={onCancel}><Icon name="close" size={20} /></button>
         <span className="editor-title">Видео</span>
-        <button className="btn small" onClick={() => onSend({ start, end, muted })}>Отправить</button>
+        <button className="btn small" onClick={() => onSend({ start, end, muted, compress })}>Отправить</button>
       </div>
       <div className="editor-stage">
         <video ref={ref} src={v.url} playsInline autoPlay loop style={{ maxHeight: '58dvh', borderRadius: 12 }} />
@@ -347,6 +454,9 @@ function VideoEditor({ v, onCancel, onSend }) {
         </label>
         <button className={`chip ${muted ? 'active' : ''}`} onClick={() => setMuted((m) => !m)}>
           {muted ? <Icon name="volume-off" size={16} /> : <Icon name="volume" size={16} />} Звук {muted ? 'выкл' : 'вкл'}
+        </button>
+        <button className={`chip ${compress ? 'active' : ''}`} onClick={() => setCompress((c) => !c)}>
+          <Icon name={compress ? 'check' : 'video'} size={16} /> Сжать (быстрее отправится)
         </button>
       </div>
     </div>
@@ -548,7 +658,7 @@ function MediaItem({ at, sk, onPhoto, onVnote }) {
 
   if (at.kind === 'photo') {
     return (
-      <div className="media photo">
+      <div className="media photo" style={at.w && at.h ? { aspectRatio: at.w + ' / ' + at.h } : undefined}>
         {url ? <img src={url} alt="" onClick={() => onPhoto && onPhoto(url)} /> : <div className="media-load">{err ? 'Ошибка' : 'Загрузка…'}</div>}
         {err && <div className="media-err">не удалось загрузить</div>}
       </div>
@@ -711,6 +821,7 @@ export default function App() {
   }
   const attemptsRef = useRef({})
   const olderRef = useRef(false)
+  const anchorRef = useRef(null)
   const handledCallsRef = useRef(new Set())
   const accountKeyRef = useRef(null)
   const accountSaltRef = useRef('')
@@ -791,6 +902,17 @@ export default function App() {
     const el = messagesRef.current
     if (el) el.scrollTop = el.scrollHeight
   }, [Object.keys(db.msgs).length, atBottom])
+
+  // While older history is streaming in above, keep the viewport pinned to the same
+  // content (no jump) instead of letting the growing list push it around.
+  useLayoutEffect(() => {
+    const el = messagesRef.current
+    const a = anchorRef.current
+    if (!el || !a) return
+    const d = el.scrollHeight - a.h
+    if (d > 0) el.scrollTop += d
+    a.h = el.scrollHeight
+  }, [Object.keys(db.msgs).length])
 
   // invite link on open
   useEffect(() => {
@@ -2339,8 +2461,7 @@ export default function App() {
     olderRef.current = true
     setLoadingOlder(true)
     const el = messagesRef.current
-    const prevHeight = el ? el.scrollHeight : 0
-    const prevTop = el ? el.scrollTop : 0
+    if (el) anchorRef.current = { h: el.scrollHeight }
     const filters = isDm(chat)
       ? [{ kinds: [4], authors: [chat.peer], '#p': [pub], until, limit: 200 }, { kinds: [4], authors: [pub], '#p': [chat.peer], until, limit: 200 }]
       : [{ kinds: [1], '#t': [chat.id], until, limit: 200 }]
@@ -2355,10 +2476,7 @@ export default function App() {
     }
     olderRef.current = false
     setLoadingOlder(false)
-    setTimeout(() => {
-      const node = messagesRef.current
-      if (node && prevHeight) node.scrollTop = node.scrollHeight - prevHeight + prevTop
-    }, 100)
+    setTimeout(() => { anchorRef.current = null }, 600)
   }
 
   async function retryMsg(m) {
@@ -2464,11 +2582,11 @@ export default function App() {
     await Promise.all(files.map(async (f) => {
       if (f.type.startsWith('image/')) return addPending('photo', f)
       if (f.type.startsWith('video/')) {
-        if (f.size > 40 * 1024 * 1024) return flash('Видео больше 40 МБ')
-        setVideoEdit({ file: f, url: URL.createObjectURL(f) })
+        if (f.size > 300 * 1024 * 1024) return flash('Видео больше 300 МБ')
+        setVideoEdit({ file: f, url: URL.createObjectURL(f), name: f.name, mime: f.type })
         return
       }
-      if (f.size > 50 * 1024 * 1024) return flash('Файл больше 50 МБ')
+      if (f.size > 300 * 1024 * 1024) return flash('Файл больше 300 МБ')
       return addPending('file', f)
     }))
   }
@@ -2478,7 +2596,7 @@ export default function App() {
     e.target.value = ''
     setAttachOpen(false)
     await Promise.all(files.map((f) => {
-      if (f.size > 50 * 1024 * 1024) return flash('Файл больше 50 МБ')
+      if (f.size > 300 * 1024 * 1024) return flash('Файл больше 300 МБ')
       return addPending('file', f)
     }))
   }
@@ -2613,8 +2731,12 @@ export default function App() {
     setGalleryTried(true)
     setGalleryLoading(true)
     try {
-      const res = await NativeGallery.list({ limit: 200 })
-      setGalleryItems((res.items || []).map((it) => ({ ...it, src: Capacitor.convertFileSrc(it.uri) })))
+      const res = await NativeGallery.list({ limit: 160 })
+      const items = (res.items || []).map((it) => ({
+        ...it,
+        src: Capacitor.convertFileSrc(it.thumb || it.uri)
+      }))
+      setGalleryItems(items)
     } catch { flash('Нет доступа к галерее') }
     setGalleryLoading(false)
   }
@@ -2628,15 +2750,18 @@ export default function App() {
     const items = galleryItems.filter((it) => gallerySel.includes(it.uri))
     setGalleryOpen(false)
     setGallerySel([])
+    const single = items.length === 1 ? items[0] : null
+    // A single video goes through the editor (streamed from disk — never loaded fully into memory).
+    if (single && single.kind === 'video') {
+      setVideoEdit({ uri: single.uri, url: Capacitor.convertFileSrc(single.uri), name: single.name, mime: single.mime })
+      return
+    }
     for (const it of items) {
       try {
-        const res = await NativeGallery.read({ uri: it.uri })
-        const bin = atob(res.data || '')
-        const bytes = new Uint8Array(bin.length)
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i)
         const mime = it.mime || 'application/octet-stream'
-        const blob = new Blob([bytes], { type: mime })
-        const file = new File([blob], it.name || 'file', { type: mime })
+        const res = await fetch(Capacitor.convertFileSrc(it.uri))
+        const blob = await res.blob()
+        const file = new File([blob], it.name || 'file', { type: mime || blob.type })
         if (it.kind === 'video') await addPending('video', file)
         else if (mime.startsWith('image/')) await addPending('photo', file)
         else await addPending('file', file)
@@ -2648,8 +2773,35 @@ export default function App() {
     const v = videoEdit
     setVideoEdit(null)
     if (!v) return
-    const trim = opts && opts.end > opts.start + 0.3 ? [Number(opts.start.toFixed(2)), Number(opts.end.toFixed(2))] : null
-    await addPending('video', v.file, { trim, muted: !!(opts && opts.muted), dur: opts && opts.end ? opts.end - opts.start : undefined })
+    const wantTrim = opts && opts.end > opts.start + 0.3
+    const muted = !!(opts && opts.muted)
+    const dur = opts && opts.end ? opts.end - opts.start : undefined
+    let file = v.file || null
+    let trim = wantTrim ? [Number(opts.start.toFixed(2)), Number(opts.end.toFixed(2))] : null
+
+    if (opts && opts.compress) {
+      setBusy('Сжимаю видео… 0%')
+      let lastPct = -1
+      try {
+        const blob = await compressVideo(v.url, {
+          maxDim: 720, bitrate: 1400000,
+          start: opts.start || 0, end: opts.end || 0, muted,
+          onProgress: (p) => { const pc = Math.round(p * 100); if (pc !== lastPct) { lastPct = pc; setBusy('Сжимаю видео… ' + pc + '%') } }
+        })
+        file = new File([blob], (v.name || 'video') + '.webm', { type: 'video/webm' })
+        trim = null // already trimmed during re-encode
+      } catch { /* fall back to the original below */ }
+      setBusy('')
+    }
+
+    if (!file && v.uri) {
+      try {
+        const blob = await (await fetch(Capacitor.convertFileSrc(v.uri))).blob()
+        file = new File([blob], v.name || 'video.mp4', { type: v.mime || blob.type || 'video/mp4' })
+      } catch {}
+    }
+    if (!file) { flash('Не удалось подготовить видео'); return }
+    await addPending('video', file, { trim, muted, dur })
   }
 
   function packLink(pack) {

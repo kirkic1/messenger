@@ -4,10 +4,12 @@ import android.Manifest;
 import android.content.ContentUris;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.util.Size;
 
 import androidx.core.content.ContextCompat;
 
@@ -22,6 +24,8 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
@@ -68,9 +72,20 @@ public class GalleryPlugin extends Plugin {
     }
 
     private void doList(PluginCall call) {
-        int limit = call.getInt("limit", 150);
+        // MediaStore queries and thumbnail decoding can be slow; keep them off the UI thread.
+        final int limit = call.getInt("limit", 150);
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                buildList(call, limit);
+            }
+        }).start();
+    }
+
+    private void buildList(PluginCall call, int limit) {
         JSArray items = new JSArray();
         Cursor c = null;
+        long deadline = System.currentTimeMillis() + 9000;
         try {
             Uri collection = MediaStore.Files.getContentUri("external");
             String[] projection = new String[] {
@@ -113,6 +128,14 @@ public class GalleryPlugin extends Plugin {
                     o.put("height", h);
                     o.put("duration", dur);
                     o.put("kind", type == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO ? "video" : "photo");
+                    // Thumbnails make the grid fast, but stop generating if it drags on
+                    // (cached thumbs from a previous run are returned instantly).
+                    if (System.currentTimeMillis() < deadline) {
+                        try {
+                            String tp = makeThumb(uri, id);
+                            if (tp != null) o.put("thumb", tp);
+                        } catch (Exception ignored) {}
+                    }
                     items.put(o);
                     n++;
                 }
@@ -127,6 +150,25 @@ public class GalleryPlugin extends Plugin {
         ret.put("items", items);
         ret.put("granted", hasAccess());
         call.resolve(ret);
+    }
+
+    private String makeThumb(Uri uri, long id) {
+        File dir = new File(getContext().getCacheDir(), "galthumb");
+        if (!dir.exists()) dir.mkdirs();
+        File f = new File(dir, id + ".jpg");
+        if (f.exists() && f.length() > 0) return f.getAbsolutePath();
+        if (Build.VERSION.SDK_INT < 29) return null;
+        try {
+            Bitmap bmp = getContext().getContentResolver().loadThumbnail(uri, new Size(240, 240), null);
+            if (bmp == null) return null;
+            FileOutputStream out = new FileOutputStream(f);
+            bmp.compress(Bitmap.CompressFormat.JPEG, 70, out);
+            out.close();
+            bmp.recycle();
+            return f.getAbsolutePath();
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     @PluginMethod

@@ -540,6 +540,32 @@ export default {
     const token = env.YANDEX_TOKEN
     if (!token) return json({ error: 'storage not configured' }, 500)
 
+    // Direct-to-Disk transfer: hand the client a signed Yandex URL so large media
+    // bypasses the worker body limit and transfers straight to/from Disk (both hosts send CORS *).
+    if (request.method === 'POST' && url.pathname === '/up-url') {
+      const name = url.searchParams.get('name') || ''
+      if (!/^[a-f0-9]{16,64}\.(bin|jpg|webm|mp4)$/.test(name)) return json({ error: 'bad name' }, 400)
+      await ensureFolder(token)
+      const path = `${FOLDER}/${name}`
+      const r = await fetch(`${API}/resources/upload?path=${encodeURIComponent(path)}&overwrite=true`, {
+        headers: { Authorization: 'OAuth ' + token }
+      })
+      if (!r.ok) return json({ error: 'upload url', status: r.status }, 502)
+      const { href } = await r.json()
+      return json({ path, href })
+    }
+
+    if (request.method === 'GET' && url.pathname === '/dl-url') {
+      const path = url.searchParams.get('path') || ''
+      if (!path.startsWith(FOLDER + '/') || path.includes('..')) return json({ error: 'bad path' }, 400)
+      const r = await fetch(`${API}/resources/download?path=${encodeURIComponent(path)}`, {
+        headers: { Authorization: 'OAuth ' + token }
+      })
+      if (!r.ok) return json({ error: 'download url', status: r.status }, 502)
+      const { href } = await r.json()
+      return json({ href })
+    }
+
     if (request.method === 'POST' && url.pathname === '/upload') {
       const name = url.searchParams.get('name') || ''
       if (!/^[a-f0-9]{16,64}\.(bin|jpg|webm|mp4)$/.test(name)) return json({ error: 'bad name' }, 400)

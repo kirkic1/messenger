@@ -35,19 +35,79 @@ function authHeader(url, method, skHex) {
   return 'Nostr ' + btoa(JSON.stringify(ev))
 }
 
-export async function uploadEncrypted(blob, skHex) {
+const CHUNK = 4 * 1024 * 1024
+const MAGIC = new Uint8Array([0x4d, 0x53, 0x47, 0x43, 0x01, 0x00, 0x00, 0x00]) // "MSGC\1\0\0\0"
+
+function isChunked(head) {
+  if (head.length < MAGIC.length) return false
+  for (let i = 0; i < MAGIC.length; i++) if (head[i] !== MAGIC[i]) return false
+  return true
+}
+
+// Encrypts a (possibly huge, disk-backed) blob chunk by chunk so the whole file is
+// never held in JS memory at once. Flushes into composite blobs to bound heap use.
+async function encryptChunked(blob) {
   const keyBytes = crypto.getRandomValues(new Uint8Array(32))
   const key = await crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, ['encrypt'])
-  const iv = crypto.getRandomValues(new Uint8Array(12))
-  const data = await blob.arrayBuffer()
-  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, data))
+  let out = new Blob([MAGIC])
+  let buf = []
+  for (let off = 0; off < blob.size; off += CHUNK) {
+    const pt = new Uint8Array(await blob.slice(off, off + CHUNK).arrayBuffer())
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, pt))
+    const len = new Uint8Array(4)
+    new DataView(len.buffer).setUint32(0, ct.length, false)
+    buf.push(iv, len, ct)
+    if (buf.length >= 12) { out = new Blob([out, ...buf]); buf = [] }
+  }
+  if (buf.length) out = new Blob([out, ...buf])
+  return { out, keyBytes }
+}
 
-  const out = new Uint8Array(iv.length + ct.length)
-  out.set(iv, 0)
-  out.set(ct, iv.length)
+async function decryptBlob(enc, key, mime) {
+  const head = new Uint8Array(await enc.slice(0, MAGIC.length).arrayBuffer())
+  if (!isChunked(head)) {
+    const buf = new Uint8Array(await enc.arrayBuffer())
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: buf.subarray(0, 12) }, key, buf.subarray(12))
+    return new Blob([pt], { type: mime })
+  }
+  let off = MAGIC.length
+  let out = new Blob([])
+  let buf = []
+  while (off < enc.size) {
+    const iv = new Uint8Array(await enc.slice(off, off + 12).arrayBuffer()); off += 12
+    const lenB = new DataView(await enc.slice(off, off + 4).arrayBuffer()); off += 4
+    const len = lenB.getUint32(0, false)
+    const ct = new Uint8Array(await enc.slice(off, off + len).arrayBuffer()); off += len
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct)
+    buf.push(new Uint8Array(pt))
+    if (buf.length >= 8) { out = new Blob([out, ...buf]); buf = [] }
+  }
+  if (buf.length) out = new Blob([out, ...buf])
+  return new Blob([out], { type: mime })
+}
 
+export async function uploadEncrypted(blob, skHex) {
+  const { out, keyBytes } = await encryptChunked(blob)
+  const name = hex(16) + '.bin'
+
+  // Preferred: upload straight to Disk (no worker body limit, faster).
+  try {
+    const target = WORKER + '/up-url'
+    const res = await fetch(target + '?name=' + name, {
+      method: 'POST',
+      headers: { Authorization: authHeader(target, 'POST', skHex) }
+    })
+    if (res.ok) {
+      const { path, href } = await res.json()
+      const put = await fetch(href, { method: 'PUT', body: out })
+      if (put.ok) return { path, k: b64u(keyBytes) }
+    }
+  } catch {}
+
+  // Fallback: proxy through the worker.
   const target = WORKER + '/upload'
-  const res = await fetch(target + '?name=' + hex(16) + '.bin', {
+  const res = await fetch(target + '?name=' + name, {
     method: 'POST',
     headers: { Authorization: authHeader(target, 'POST', skHex) },
     body: out
@@ -62,17 +122,30 @@ export async function mediaUrl(at, skHex) {
   const job = (async () => {
     const local = await fromDiskCache(at.path)
     if (local) return local
-    const target = WORKER + '/file'
-    const res = await fetch(target + '?path=' + encodeURIComponent(at.path), {
-      headers: { Authorization: authHeader(target, 'GET', skHex) }
-    })
-    if (!res.ok) throw new Error('download:' + res.status)
-    const buf = new Uint8Array(await res.arrayBuffer())
-    const iv = buf.subarray(0, 12)
-    const ct = buf.subarray(12)
     const key = await crypto.subtle.importKey('raw', b64uDec(at.k), 'AES-GCM', false, ['decrypt'])
-    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct)
-    const blob = new Blob([pt], { type: at.mime || 'application/octet-stream' })
+    let enc
+    // Preferred: fetch straight from Disk.
+    try {
+      const target = WORKER + '/dl-url'
+      const meta = await fetch(target + '?path=' + encodeURIComponent(at.path), {
+        headers: { Authorization: authHeader(target, 'GET', skHex) }
+      })
+      if (meta.ok) {
+        const { href } = await meta.json()
+        const res = await fetch(href)
+        if (res.ok) enc = await res.blob()
+      }
+    } catch {}
+    // Fallback: proxy through the worker.
+    if (!enc) {
+      const target = WORKER + '/file'
+      const res = await fetch(target + '?path=' + encodeURIComponent(at.path), {
+        headers: { Authorization: authHeader(target, 'GET', skHex) }
+      })
+      if (!res.ok) throw new Error('download:' + res.status)
+      enc = await res.blob()
+    }
+    const blob = await decryptBlob(enc, key, at.mime || 'application/octet-stream')
     storeBlob(at.path, blob)
     return URL.createObjectURL(blob)
   })()
