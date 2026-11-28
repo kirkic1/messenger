@@ -2037,6 +2037,7 @@ export default function App() {
   }
 
   async function addPending(kind, file, extra = {}) {
+    const autoSend = !!extra.autoSend
     const id = randomId(6)
     let blob = file
     let w = extra.w
@@ -2052,17 +2053,22 @@ export default function App() {
       id, kind,
       name: file.name || extra.name || 'файл',
       mime: blob.type || file.type || 'application/octet-stream',
-      size: blob.size, w, h, dur: extra.dur, wv: extra.wv,
+      size: blob.size, w, h, dur: extra.dur, wv: extra.wv, tr: extra.tr,
       url, status: 'uploading', path: '', k: ''
     }
-    setPending((list) => [...list, item])
+    if (!autoSend) setPending((list) => [...list, item])
     try {
       const up = await uploadEncrypted(blob, db.sk)
       prime(up.path, url)
       storeBlob(up.path, blob)
-      setPending((list) => list.map((p) => (p.id === id ? { ...p, ...up, status: 'ready' } : p)))
+      if (autoSend) {
+        await send('', [{ kind, path: up.path, k: up.k, name: item.name, mime: item.mime, size: item.size, w, h, dur: extra.dur, wv: extra.wv, tr: extra.tr }])
+      } else {
+        setPending((list) => list.map((p) => (p.id === id ? { ...p, ...up, status: 'ready' } : p)))
+      }
     } catch {
-      setPending((list) => list.map((p) => (p.id === id ? { ...p, status: 'error' } : p)))
+      if (autoSend) flash('Не удалось отправить голосовое')
+      else setPending((list) => list.map((p) => (p.id === id ? { ...p, status: 'error' } : p)))
     }
   }
 
@@ -2113,7 +2119,7 @@ export default function App() {
     if (!pending.length) { await send(); return }
     const atts = pending.filter((p) => p.path).map((p) => ({
       kind: p.kind, path: p.path, k: p.k, name: p.name, mime: p.mime,
-      size: p.size, w: p.w, h: p.h, dur: p.dur, wv: p.wv
+      size: p.size, w: p.w, h: p.h, dur: p.dur, wv: p.wv, tr: p.tr
     }))
     setPending([])
     await send(text, atts)
@@ -2300,7 +2306,7 @@ export default function App() {
         if (blob.size < 800) { flash('Слишком коротко'); return }
         const mx = Math.max(0.02, ...wv)
         const bars = wv.filter((_, i) => i % 2 === 0).slice(0, 40).map((v) => Math.max(0.08, Math.min(1, v / mx)))
-        await addPending('voice', blob, { dur, wv: bars, tr: transcript.trim() || undefined, name: `Голосовое ${mmss(dur)}` })
+        await addPending('voice', blob, { dur, wv: bars, tr: transcript.trim() || undefined, name: `Голосовое ${mmss(dur)}`, autoSend: true })
       }
       mr.start(250)
       recRef.current = { mr, started, cancel: () => { cancelled = true } }
