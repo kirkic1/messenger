@@ -1239,7 +1239,7 @@ export default {
       const file = await fetch(href)
       if (!file.ok) return json({ error: 'download', status: file.status }, 502)
       return new Response(file.body, {
-        headers: { ...CORS, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'private, max-age=3600' }
+        headers: { ...CORS, 'Content-Type': 'application/octet-stream', 'Cache-Control': 'public, max-age=86400' }
       })
     }
 
