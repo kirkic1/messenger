@@ -9,5 +9,6 @@ worker/node_modules/
 pages/node_modules/
 desktop/node_modules/
 desktop/dist/
-.wrangler/pages/messenger.apk
+.wrangler/
+pages/messenger.apk
 pages/version.txt
