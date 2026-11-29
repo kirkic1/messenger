@@ -264,7 +264,7 @@ export default {
       let lastMod = ''
       // Source of truth: the GitHub release (always fresh). Cached briefly at the edge.
       try {
-        const vr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt', { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow', cf: { cacheTtl: 60 } })
+        const vr = await fetch(('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt?cb=' + Math.floor(Date.now() / 60000)), { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow', cf: { cacheTtl: 60 } })
         if (vr.ok) sha = (await vr.text()).trim().slice(0, 64)
       } catch {}
       try {
@@ -296,7 +296,7 @@ export default {
       // Cache the APK at the edge, keyed by the current build sha (fresh + fast).
       let sha = ''
       try {
-        const vr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt', { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow', cf: { cacheTtl: 60 } })
+        const vr = await fetch(('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt?cb=' + Math.floor(Date.now() / 60000)), { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow', cf: { cacheTtl: 60 } })
         if (vr.ok) sha = (await vr.text()).trim().slice(0, 40)
       } catch {}
       const cacheKey = new Request(url.origin + '/apk-cache/' + (sha || 'latest'))
