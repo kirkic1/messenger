@@ -1735,6 +1735,7 @@ export default function App() {
       try {
         const since = Math.floor(Date.now() / 1000) - 150
         const evs = await pool.querySync(activeRelays(), { kinds: [4], '#p': [pub], since, limit: 40 })
+        try { window.__diag = { at: Date.now(), n: evs.length, sizes: evs.map((e) => (e.content || '').length) } } catch {}
         for (const ev of evs) {
           if (dead) return
           if (ev.pubkey === pub) continue
@@ -1743,6 +1744,7 @@ export default function App() {
             if (!p || !p.call) continue
             if (p.call.t === 'offer') {
               const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
+              try { window.__diagOffer = { at: Date.now(), age, dismissed: dismissedCallsRef.current.has(ev.id), hasCall: !!callRef.current, hasInc: !!incomingRef.current, known: dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey) } } catch {}
               if (age < 0 || age > 90) continue
               if (dismissedCallsRef.current.has(ev.id)) continue
               if (callRef.current || incomingRef.current) continue
@@ -1750,11 +1752,12 @@ export default function App() {
               handledCallsRef.current.add(ev.id)
               if (handledCallsRef.current.size > 300) handledCallsRef.current = new Set([...handledCallsRef.current].slice(-150))
               if (dismissedCallsRef.current.size > 300) dismissedCallsRef.current = new Set([...dismissedCallsRef.current].slice(-150))
+              try { window.__diagShown = Date.now() } catch {}
               setIncoming({ peer: ev.pubkey, name: p.n || short(ev.pubkey), sdp: p.call.sdp, video: !!p.call.video, id: ev.id })
             } else if (!handledCallsRef.current.has(ev.id)) {
               ingestCall(ev, p)
             }
-          } catch {}
+          } catch (e) { try { window.__diagDecErr = String(e).slice(0, 120) } catch {} }
         }
       } catch {}
     }
@@ -2153,6 +2156,7 @@ export default function App() {
 
   // Process an incoming call-signal event (used by the live subscription and the safety-net poll).
   function ingestCall(ev, p) {
+    try { window.__diagIngest = { at: Date.now(), t: p && p.call && p.call.t, handled: handledCallsRef.current.has(ev.id), known: dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey), hasCall: !!callRef.current } } catch {}
     const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
     if (age > 180 || age < -180) return
     if (handledCallsRef.current.has(ev.id)) return
