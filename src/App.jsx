@@ -2158,7 +2158,7 @@ export default function App() {
       await pc.setLocalDescription(offer)
       await waitIce(pc)
       await sendSignal(peer, { t: 'offer', sdp: pc.localDescription.sdp, video })
-      sendPush(db.sk, [peer], { title: video ? 'Видеозвонок' : 'Входящий звонок', body: db.name || 'Звонок', chatId: dmId(peer), tag: 'call' })
+      sendPush(db.sk, [peer], { title: video ? 'Видеозвонок' : 'Входящий звонок', body: db.name || 'Звонок', chatId: dmId(pub), tag: 'call' })
       setCall({ peer, name, state: 'outgoing', muted: false, video, facing: 'user' })
     } catch { flash('Не удалось начать звонок') }
   }
@@ -3033,11 +3033,15 @@ export default function App() {
           setDb((s) => ((s.outbox || []).some((e) => e.id === ev.id) ? s : { ...s, outbox: [...(s.outbox || []), ev] }))
         }
         if (!ephemeral && (payload.x || payload.a?.length || payload.st) && chat.type !== 'saved') {
-          const recips = isDm(chat)
-            ? [chat.peer, pub]
-            : [...new Set([...Object.values(dbRef.current.msgs).filter((m) => m.chatId === chat.id && m.pub).map((m) => m.pub), pub])]
-          if (recips.length) {
-            sendPush(db.sk, recips, { title: db.name || 'Сообщение', body: pushPreview(payload).slice(0, 120), chatId: chat.id, tag: chat.id })
+          const body = pushPreview(payload).slice(0, 120)
+          if (isDm(chat)) {
+            // The peer's chat id is 'dm:' + our pubkey (their perspective).
+            sendPush(db.sk, [chat.peer], { title: db.name || 'Сообщение', body, chatId: dmId(pub), tag: dmId(pub) })
+            // Our other devices use our own chat id.
+            sendPush(db.sk, [pub], { title: db.name || 'Сообщение', body, chatId: chat.id, tag: chat.id })
+          } else {
+            const recips = [...new Set([...Object.values(dbRef.current.msgs).filter((m) => m.chatId === chat.id && m.pub).map((m) => m.pub), pub])]
+            if (recips.length) sendPush(db.sk, recips, { title: db.name || 'Сообщение', body, chatId: chat.id, tag: chat.id })
           }
         }
       } else if (!ephemeral) {
