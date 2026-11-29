@@ -1429,6 +1429,17 @@ export default function App() {
         return
       }
       if (payload.x) triggerFx(payload.x)
+      if ((payload.x || payload.a?.length || payload.st) && ev.pubkey !== pub) {
+        const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
+        if (age < 120) {
+          setPresence((prev) => ({ ...prev, [ev.pubkey]: Date.now() }))
+          setDb((s) => {
+            const prev = (s.lastSeen || {})[ev.pubkey] || 0
+            if (Date.now() - prev < 20000) return s
+            return { ...s, lastSeen: { ...(s.lastSeen || {}), [ev.pubkey]: Date.now() } }
+          })
+        }
+      }
       if (payload.rd) {
         setDb((s) => {
           const msgs = { ...s.msgs }
@@ -1657,7 +1668,7 @@ export default function App() {
   useEffect(() => {
     if (!db.sk) return
     sendPresence()
-    const iv = setInterval(sendPresence, 15000)
+    const iv = setInterval(sendPresence, 12000)
     const onVis = () => { if (document.visibilityState === 'visible') sendPresence(); else sendPresence(true) }
     document.addEventListener('visibilitychange', onVis)
     return () => { clearInterval(iv); document.removeEventListener('visibilitychange', onVis) }
@@ -1678,7 +1689,8 @@ export default function App() {
   useEffect(() => {
     if (!activeId || !db.sk) return
     const t = setTimeout(() => sendRead(), 400)
-    return () => clearTimeout(t)
+    const iv = setInterval(() => sendRead(), 10000)
+    return () => { clearTimeout(t); clearInterval(iv) }
   }, [activeId])
 
   useEffect(() => {
@@ -4017,7 +4029,7 @@ export default function App() {
     if (idx > maxReadIdx) maxReadIdx = idx
   }
   const typers = Object.entries(typing).filter(([p, v]) => p !== pub && v.until > Date.now())
-  const peerOnline = !!(isDm(active) && presence[active.peer] && Date.now() - presence[active.peer] < 40000)
+  const peerOnline = !!(isDm(active) && presence[active.peer] && Date.now() - presence[active.peer] < 45000)
   const lastSeenTs = isDm(active) ? Math.max(presence[active.peer] || 0, (db.lastSeen || {})[active.peer] || 0) : 0
   const contactMap = new Map()
   for (const c of db.chats) if (c.type === 'dm' && c.peer) contactMap.set(c.peer, c.name)
