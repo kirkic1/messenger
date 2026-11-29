@@ -3868,7 +3868,11 @@ export default function App() {
   function stopRec() {
     setRecLocked(false); recLockedRef.current = false
     const r = recRef.current
-    if (r && r.mr && r.mr.state === 'recording') r.mr.stop()
+    if (r && r.mr && r.mr.state === 'recording') {
+      // Flush the buffer and let the recorder capture the trailing audio so the end is not cut off.
+      try { r.mr.requestData() } catch {}
+      setTimeout(() => { try { if (r.mr.state === 'recording') r.mr.stop() } catch {} }, 260)
+    }
   }
   function cancelRec() {
     setRecLocked(false); recLockedRef.current = false
@@ -3887,7 +3891,6 @@ export default function App() {
       if (recStartYRef.current - y > 55) {
         recLockedRef.current = true
         setRecLocked(true)
-        sfx('tap')
         try { navigator.vibrate?.(16) } catch {}
       }
     }
@@ -3908,7 +3911,7 @@ export default function App() {
     clearTimeout(recHoldRef.current)
     recHoldRef.current = setTimeout(() => {
       recWasHoldRef.current = true
-      sfx('rec')
+      try { navigator.vibrate?.(18) } catch {}
       if (recModeRef.current === 'voice') startRec()
       else startVnote()
     }, 230)
