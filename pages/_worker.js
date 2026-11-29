@@ -262,31 +262,23 @@ export default {
       let sha = ''
       let size = 0
       let lastMod = ''
-      // Prefer the static assets deployed with the worker (fast, no GitHub dependency).
+      // Source of truth: the GitHub release (always fresh). Cached briefly at the edge.
+      try {
+        const vr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt', { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow', cf: { cacheTtl: 60 } })
+        if (vr.ok) sha = (await vr.text()).trim().slice(0, 64)
+      } catch {}
+      try {
+        const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk', { method: 'HEAD', redirect: 'follow', cf: { cacheTtl: 60 } })
+        if (r.ok) { lastMod = r.headers.get('last-modified') || ''; size = Number(r.headers.get('content-length') || 0) }
+      } catch {}
+      if (sha || lastMod) return json({ version: lastMod, sha, size, url: url.origin + '/apk' })
+      // Fallbacks: static assets, then GitHub API.
       try {
         const req = new Request(new URL('/version.txt', url.origin))
         const vr = env.ASSETS ? await env.ASSETS.fetch(req) : null
         if (vr && vr.ok) sha = (await vr.text()).trim().slice(0, 64)
       } catch {}
-      try {
-        const req = new Request(new URL('/messenger.apk', url.origin), { method: 'HEAD' })
-        const ar = env.ASSETS ? await env.ASSETS.fetch(req) : null
-        if (ar && ar.ok) { size = Number(ar.headers.get('content-length') || 0); lastMod = ar.headers.get('last-modified') || '' }
-      } catch {}
-      if (sha || size) return json({ version: lastMod, sha, size, url: url.origin + '/messenger.apk' })
-      // Fallback: GitHub release.
-      try {
-        const vr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt', { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow' })
-        if (vr.ok) sha = (await vr.text()).trim().slice(0, 64)
-      } catch {}
-      try {
-        const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk', { method: 'HEAD', redirect: 'follow' })
-        if (r.ok) {
-          lastMod = r.headers.get('last-modified') || ''
-          size = Number(r.headers.get('content-length') || 0)
-          if (sha || lastMod) return json({ version: lastMod, sha, size, url: url.origin + '/apk' })
-        }
-      } catch {}
+      if (sha) return json({ version: '', sha, size: 0, url: url.origin + '/apk' })
       try {
         const r = await fetch('https://api.github.com/repos/kirkic1/messenger/releases/tags/apk-latest', {
           headers: { 'User-Agent': 'messenger-update', Accept: 'application/vnd.github+json' }
@@ -301,26 +293,41 @@ export default {
     }
 
     if (request.method === 'GET' && url.pathname === '/apk') {
-      // Static APK deployed with the worker — served straight from Cloudflare's CDN.
+      // Cache the APK at the edge, keyed by the current build sha (fresh + fast).
+      let sha = ''
       try {
-        const req = new Request(new URL('/messenger.apk', url.origin))
-        const ar = env.ASSETS ? await env.ASSETS.fetch(req) : null
-        if (ar && ar.ok) {
-          const headers = new Headers(ar.headers)
-          headers.set('Content-Disposition', 'attachment; filename="messenger.apk"')
-          return new Response(ar.body, { headers })
-        }
+        const vr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt', { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow', cf: { cacheTtl: 60 } })
+        if (vr.ok) sha = (await vr.text()).trim().slice(0, 40)
       } catch {}
-      // Fallback: proxy GitHub.
+      const cacheKey = new Request(url.origin + '/apk-cache/' + (sha || 'latest'))
+      try { const cached = await caches.default.match(cacheKey); if (cached) return cached } catch {}
+      // If the static asset matches the current build, serve it (fastest).
+      if (sha) {
+        try {
+          const ar = env.ASSETS ? await env.ASSETS.fetch(new Request(new URL('/messenger.apk', url.origin))) : null
+          const avr = env.ASSETS ? await env.ASSETS.fetch(new Request(new URL('/version.txt', url.origin))) : null
+          const asha = avr && avr.ok ? (await avr.text()).trim().slice(0, 40) : ''
+          if (ar && ar.ok && asha && asha === sha) {
+            const headers = new Headers(ar.headers)
+            headers.set('Content-Disposition', 'attachment; filename="messenger.apk"')
+            return new Response(ar.body, { headers })
+          }
+        } catch {}
+      }
       const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk', { redirect: 'follow' })
       if (!r.ok) return json({ error: 'apk', status: r.status }, 502)
-      return new Response(r.body, {
+      const buf = await r.arrayBuffer()
+      const res = new Response(buf, {
         headers: {
           ...CORS,
           'Content-Type': 'application/vnd.android.package-archive',
-          'Content-Disposition': 'attachment; filename="messenger.apk"'
+          'Content-Disposition': 'attachment; filename="messenger.apk"',
+          'Content-Length': String(buf.byteLength),
+          'Cache-Control': 'public, max-age=300'
         }
       })
+      try { await caches.default.put(cacheKey, res.clone()) } catch {}
+      return res
     }
 
     // Telegram bot webhook: menu with buttons + account linking.
