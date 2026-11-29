@@ -31,6 +31,7 @@ jobs:
       - name: Build web app (relative paths)
         env:
           VITE_DISK_TOKEN: ${{ secrets.DISK_TOKEN }}
+          VITE_BUILD_SHA: ${{ github.sha }}
         run: npx vite build --base=./ --outDir=build-app
 
       - name: Add Android platform
@@ -79,7 +80,9 @@ jobs:
           exit 1
 
       - name: Collect APK
-        run: cp android/app/build/outputs/apk/release/app-release.apk messenger.apk
+        run: |
+          cp android/app/build/outputs/apk/release/app-release.apk messenger.apk
+          echo "${{ github.sha }}" > version.txt
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
@@ -87,7 +90,9 @@ jobs:
           tag_name: apk-latest
           name: CornGram APK
           body: Автоматическая сборка из ветки main.
-          files: messenger.apk
+          files: |
+            messenger.apk
+            version.txt
           make_latest: true
 
       - name: Deploy web app (Cloudflare Pages)

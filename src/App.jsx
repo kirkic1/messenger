@@ -1334,21 +1334,29 @@ export default function App() {
   }, [activeId])
 
   // Check for a new build and offer an in-app update.
+  async function checkUpdate(force) {
+    try {
+      const res = await fetch(WORKER + '/latest')
+      if (!res.ok) { if (force) flash('Не удалось проверить обновление'); return }
+      const d = await res.json()
+      const mySha = typeof __BUILD_SHA__ !== 'undefined' ? __BUILD_SHA__ : ''
+      const v = String((d && d.version) || '')
+      const sha = String((d && d.sha) || '')
+      if (mySha && /^[0-9a-f]{7,40}$/.test(sha)) {
+        if (sha.slice(0, 12) !== mySha.slice(0, 12)) { setUpdateInfo(d); if (force) flash('Доступно обновление') }
+        else { setUpdateInfo(null); if (force) flash('Установлена последняя версия') }
+        return
+      }
+      const vt = Date.parse(v)
+      const bt = typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : 0
+      if (vt && bt && vt > bt + 1800000) { setUpdateInfo(d); if (force) flash('Доступно обновление') }
+      else { setUpdateInfo(null); if (force) flash('Установлена последняя версия') }
+    } catch { if (force) flash('Не удалось проверить обновление') }
+  }
   useEffect(() => {
-    let dead = false
-    const check = async () => {
-      try {
-        const res = await fetch(WORKER + '/latest')
-        if (!res.ok) return
-        const d = await res.json()
-        const vt = Date.parse(d.version || '')
-        const bt = typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : 0
-        if (!dead && vt && bt && vt > bt + 1800000) setUpdateInfo(d)
-      } catch {}
-    }
-    check()
-    const t = setInterval(check, 3 * 60 * 60 * 1000)
-    return () => { dead = true; clearInterval(t) }
+    checkUpdate(false)
+    const t = setInterval(() => checkUpdate(false), 3 * 60 * 60 * 1000)
+    return () => clearInterval(t)
   }, [])
   useEffect(() => {
     if (!atBottom) return
@@ -4948,8 +4956,11 @@ export default function App() {
                     <span>Очистить кеш медиа</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
                   <div className="settings-row">
-                    <span>Версия</span><span className="settings-value">{typeof __BUILD_TIME__ !== 'undefined' ? new Date(__BUILD_TIME__).toLocaleString('ru-RU') : '—'}</span>
+                    <span>Версия</span><span className="settings-value">{typeof __BUILD_TIME__ !== 'undefined' ? new Date(__BUILD_TIME__).toLocaleString('ru-RU') : '—'}{(typeof __BUILD_SHA__ !== 'undefined' && __BUILD_SHA__) ? ' · ' + __BUILD_SHA__.slice(0, 7) : ''}</span>
                   </div>
+                  <button className="settings-row" onClick={() => checkUpdate(true)}>
+                    <span>Проверить обновление</span><span className="settings-arrow"><Icon name="arrow-down" size={16} /></span>
+                  </button>
                 </div>
               </>
             )}
