@@ -1236,6 +1236,8 @@ export default function App() {
   const groupAvRef = useRef(null)
   const remoteStreamRef = useRef(null)
   const callRef = useRef(null)
+  const incomingRef = useRef(null)
+  const ringTimerRef = useRef(null)
   const iceQueueRef = useRef([])
   const touchRef = useRef(null)
   const lastTapRef = useRef({ id: '', t: 0 })
@@ -1269,6 +1271,7 @@ export default function App() {
   const active = db.chats.find((c) => c.id === activeId) || null
   const chatsKey = db.chats.map((c) => c.id).join('|')
   callRef.current = call
+  incomingRef.current = incoming
 
   useEffect(() => { save(db) }, [db])
   useEffect(() => {
@@ -1489,17 +1492,7 @@ export default function App() {
             return
           }
           const chatId = dmId(ev.pubkey)
-          if (p.call) {
-            const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
-            if (age > 180 || age < -180) return
-            if (handledCallsRef.current.has(ev.id)) return
-            handledCallsRef.current.add(ev.id)
-            if (handledCallsRef.current.size > 200) handledCallsRef.current = new Set([...handledCallsRef.current].slice(-100))
-            const known = dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey)
-            if (!known) return
-            callHandlerRef.current?.(ev.pubkey, p.call, p.n, ev.id)
-            return
-          }
+          if (p.call) { ingestCall(ev, p); return }
           if (p.pr) {
             const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
             if (age > 180) return
@@ -1720,6 +1713,38 @@ export default function App() {
     return () => clearTimeout(t)
   }, [call?.state, call?.peer])
 
+  // Safety net: if a live subscription missed the call offer (relay hiccup), poll for recent call signals.
+  useEffect(() => {
+    if (!pub || !db.sk) return
+    let dead = false
+    const poll = async () => {
+      if (dead || callRef.current || incomingRef.current) return
+      try {
+        const since = Math.floor(Date.now() / 1000) - 150
+        const evs = await pool.querySync(activeRelays(), { kinds: [4], '#p': [pub], since, limit: 40 })
+        for (const ev of evs) {
+          if (dead) return
+          if (ev.pubkey === pub || handledCallsRef.current.has(ev.id)) continue
+          try {
+            const p = JSON.parse(await nip04Decrypt(dbRef.current.sk, ev.pubkey, ev.content))
+            if (p && p.call) ingestCall(ev, p)
+          } catch {}
+        }
+      } catch {}
+    }
+    const iv = setInterval(poll, 8000)
+    poll()
+    return () => { dead = true; clearInterval(iv) }
+  }, [pub, db.sk])
+
+  // Ringtone melody: loops while there is an incoming call (and a soft dial tone while calling out).
+  useEffect(() => {
+    if (incoming) { startRing('incoming'); try { navigator.vibrate?.([400, 250, 400, 250, 400]) } catch {} }
+    else if (call && call.state === 'outgoing') startRing('outgoing')
+    else stopRing()
+    return () => stopRing()
+  }, [incoming?.id, call?.state])
+
   useEffect(() => {
     if (!call || call.state !== 'active') return
     const iv = setInterval(() => setCallSec(Math.floor((Date.now() - (call.startedAt || Date.now())) / 1000)), 1000)
@@ -1899,10 +1924,8 @@ export default function App() {
       const content = await nip04Encrypt(db.sk, peer, JSON.stringify(payload))
       const ev = finalizeEvent({ kind: 4, created_at: Math.floor(Date.now() / 1000), tags: [['p', peer]], content }, hexToBytes(db.sk))
       const ok = await publish(ev).catch(() => 0)
-      if (ok === 0) {
-        setTimeout(() => { publish(ev).catch(() => {}) }, 1200)
-        setTimeout(() => { publish(ev).catch(() => {}) }, 3000)
-      }
+      const repeats = obj.t === 'offer' ? [1200, 3000, 6000, 10000] : ok === 0 ? [1200, 3000] : []
+      for (const d of repeats) setTimeout(() => { publish(ev).catch(() => {}) }, d)
     } catch {}
   }
 
@@ -2078,7 +2101,6 @@ export default function App() {
           return
         }
         setIncoming({ peer, name: name || short(peer), sdp: sig.sdp, video: !!sig.video, id: callId })
-        sfx('ring')
         return
       }
       if (sig.t === 'answer') {
@@ -2102,6 +2124,18 @@ export default function App() {
     } catch {}
   }
   callHandlerRef.current = handleCallSignal
+
+  // Process an incoming call-signal event (used by the live subscription and the safety-net poll).
+  function ingestCall(ev, p) {
+    const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
+    if (age > 180 || age < -180) return
+    if (handledCallsRef.current.has(ev.id)) return
+    handledCallsRef.current.add(ev.id)
+    if (handledCallsRef.current.size > 300) handledCallsRef.current = new Set([...handledCallsRef.current].slice(-150))
+    const known = dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey)
+    if (!known) return
+    callHandlerRef.current?.(ev.pubkey, p.call, p.n, ev.id)
+  }
 
   async function acceptCall() {
     await ensurePerms()
@@ -3867,10 +3901,39 @@ export default function App() {
     } catch {}
   }
 
+  function stopRing() {
+    if (ringTimerRef.current) { clearInterval(ringTimerRef.current); ringTimerRef.current = null }
+  }
+  function startRing(mode) {
+    try {
+      stopRing()
+      if (dbRef.current.sound === false) return
+      const ac = audioCtxRef.current || (audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)())
+      if (ac.state === 'suspended') ac.resume().catch(() => {})
+      const note = (freq, delay, dur, vol) => {
+        const o = ac.createOscillator(); const g = ac.createGain()
+        const t0 = ac.currentTime + delay
+        o.type = 'sine'; o.frequency.value = freq
+        g.gain.setValueAtTime(0.0001, t0)
+        g.gain.exponentialRampToValueAtTime(vol, t0 + 0.03)
+        g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur)
+        o.connect(g); g.connect(ac.destination); o.start(t0); o.stop(t0 + dur + 0.05)
+      }
+      const play = () => {
+        if (mode === 'incoming') {
+          note(659, 0, 0.22, 0.09); note(784, 0.22, 0.22, 0.09); note(988, 0.44, 0.22, 0.09); note(1319, 0.66, 0.5, 0.1)
+        } else {
+          note(440, 0, 0.35, 0.05); note(480, 0.45, 0.35, 0.05)
+        }
+      }
+      play()
+      ringTimerRef.current = setInterval(play, mode === 'incoming' ? 1600 : 3000)
+    } catch {}
+  }
+
   function renameChat() {
     const name = chatName.trim()
-    if (!name || !active) return
-    setDb((s) => ({ ...s, chats: s.chats.map((c) => (c.id === active.id ? { ...c, name } : c)) }))
+    if (!name || !active) return    setDb((s) => ({ ...s, chats: s.chats.map((c) => (c.id === active.id ? { ...c, name } : c)) }))
     setChatName('')
     flash('Название обновлено')
   }
