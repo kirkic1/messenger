@@ -266,6 +266,60 @@ export default {
       })
     }
 
+    // Telegram bot webhook: menu with buttons + account linking.
+    if (request.method === 'POST' && url.pathname === '/tg/webhook') {
+      if (!env.TG_TOKEN) return json({ ok: true })
+      let update = null
+      try { update = await request.json() } catch {}
+      const msg = update && update.message
+      if (msg && msg.text) {
+        const chatId = msg.chat.id
+        const text = String(msg.text)
+        const APP_URL = 'https://corngram.pages.dev'
+        const menu = {
+          keyboard: [
+            [{ text: '📱 Открыть CornGram' }],
+            [{ text: '🔗 Как привязать' }, { text: 'ℹ️ Помощь' }]
+          ],
+          resize_keyboard: true,
+          is_persistent: true
+        }
+        const send = (payload) => tgApi(env, 'sendMessage', { chat_id: chatId, ...payload }).catch(() => {})
+        const startM = text.match(/^\/start\s+(\S+)/)
+        if (startM) {
+          const link = await env.PUSH_KV.get('tglink:' + startM[1], 'json')
+          if (link && link.exp > Date.now()) {
+            await env.PUSH_KV.put('tg:' + link.login, String(chatId))
+            await env.PUSH_KV.delete('tglink:' + startM[1])
+            await send({ text: '✅ Готово! Аккаунт привязан. Сюда будут приходить коды входа и восстановления.', reply_markup: menu })
+          } else {
+            await send({ text: '⚠️ Ссылка устарела. Вернись в приложение → Настройки → «Telegram для кодов» → «привязать».', reply_markup: menu })
+          }
+        } else if (text.includes('Открыть CornGram')) {
+          await send({
+            text: 'CornGram — приватный мессенджер. Открывай 👇',
+            reply_markup: { inline_keyboard: [[{ text: '🌽 Открыть CornGram', url: APP_URL }], [{ text: '📥 Скачать APK', url: url.origin + '/apk' }]] }
+          })
+        } else if (text.includes('Как привязать')) {
+          await send({
+            text: 'Как привязать аккаунт:\n1. Открой CornGram\n2. Настройки → «Telegram для кодов»\n3. Нажми «привязать» и перейди по ссылке\n\nПосле этого сюда будут приходить коды входа.',
+            reply_markup: menu
+          })
+        } else if (text.includes('Помощь')) {
+          await send({
+            text: 'Я бот CornGram 🌽\nПрисылаю коды входа и восстановления пароля.\n\nКоманды:\n/start — меню\n/menu — меню\n\nВопросы — просто напиши.',
+            reply_markup: menu
+          })
+        } else {
+          await send({
+            text: 'Привет! Это бот CornGram 🌽\nЗдесь приходят коды входа и восстановления пароля.',
+            reply_markup: menu
+          })
+        }
+      }
+      return json({ ok: true })
+    }
+
     const pub = checkAuth(request, url)
     if (!pub) return json({ error: 'unauthorized' }, 401)
     // Voice transcription via Groq Whisper (key stored as a worker secret).
@@ -560,35 +614,7 @@ export default {
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
       if (rec.pub !== pub) return json({ error: 'forbidden' }, 403)
-      await tgApi(env, 'deleteWebhook', {})
-      let off = parseInt((await env.PUSH_KV.get('tg:offset')) || '0', 10)
-      const r = await tgApi(env, 'getUpdates', { offset: off, timeout: 0, limit: 100 })
-      let linked = false
-      for (const u of (r && r.result) || []) {
-        off = Math.max(off, (u.update_id || 0) + 1)
-        const msg = u.message
-        if (!msg || !msg.text) continue
-        const m = msg.text.match(/^\/start\s+(\S+)/)
-        if (!m) {
-          if (/^\/start\b/.test(msg.text)) {
-            await tgApi(env, 'sendMessage', { chat_id: msg.chat.id, text: 'Привет! Чтобы привязать аккаунт: открой приложение → Настройки → «Telegram для кодов» → «привязать», и перейди по ссылке оттуда.' }).catch(() => {})
-          }
-          continue
-        }
-        const link = await env.PUSH_KV.get('tglink:' + m[1], 'json')
-        if (link && link.exp > Date.now()) {
-          await env.PUSH_KV.put('tg:' + link.login, String(msg.chat.id))
-          await env.PUSH_KV.delete('tglink:' + m[1])
-          await tgApi(env, 'sendMessage', { chat_id: msg.chat.id, text: '✅ Готово! Аккаунт привязан. Сюда будут приходить коды входа.' }).catch(() => {})
-          if (link.login === login) linked = true
-        } else {
-          await tgApi(env, 'sendMessage', { chat_id: msg.chat.id, text: '⚠️ Ссылка устарела. Вернись в приложение, нажми «привязать» заново и открой новую ссылку.' }).catch(() => {})
-        }
-      }
-      await env.PUSH_KV.put('tg:offset', String(off))
-      if (linked) {
-        return json({ ok: true })
-      }
+      // Linking is handled by the /tg/webhook endpoint; here we just report the state.
       const already = await env.PUSH_KV.get('tg:' + login)
       return json({ ok: !!already })
     }
