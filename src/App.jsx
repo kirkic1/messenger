@@ -544,13 +544,17 @@ function Schedule({ group, onPick }) {
   const [picking, setPicking] = useState(false)
 
   useEffect(() => {
-    if (!group && !campuses) {
-      fetch(`${SCHED_API}/colleges/1/campuses`)
-        .then((r) => r.json())
-        .then((c) => setCampuses(Array.isArray(c) ? c : []))
-        .catch(() => setCampuses([]))
-    }
-  }, [group, campuses])
+    if (campuses) return
+    let dead = false
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 12000)
+    fetch(`${SCHED_API}/colleges/1/campuses`, { signal: ctrl.signal })
+      .then((r) => r.json())
+      .then((c) => { if (!dead) setCampuses(Array.isArray(c) ? c : []) })
+      .catch(() => { if (!dead) setCampuses([]) })
+      .finally(() => clearTimeout(timer))
+    return () => { dead = true; clearTimeout(timer); ctrl.abort() }
+  }, [campuses])
 
   useEffect(() => {
     if (!group) return
@@ -575,6 +579,8 @@ function Schedule({ group, onPick }) {
         <input className="field grp-search" placeholder="Поиск группы (например, ИС-24-1)" value={q} onChange={(e) => setQ(e.target.value)} />
         {campuses === null ? (
           <div className="sched-empty"><span className="spinner" /> Загружаю группы…</div>
+        ) : campuses.length === 0 ? (
+          <div className="sched-empty">Не удалось загрузить список групп. Проверь интернет. <button className="link" onClick={() => setCampuses(null)}>Ещё раз</button></div>
         ) : (
           campuses.map((c) => {
             const gs = (c.groups || []).filter((g) => !query || g.name.toLowerCase().includes(query))

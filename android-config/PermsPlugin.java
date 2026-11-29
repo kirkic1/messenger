@@ -57,6 +57,18 @@ public class PermsPlugin extends Plugin {
     public void install(PluginCall call) {
         final String url = call.getString("url");
         if (url == null || url.isEmpty()) { call.reject("no url"); return; }
+        try {
+            java.net.URL u = new java.net.URL(url);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) { call.reject("insecure url"); return; }
+            String host = u.getHost() == null ? "" : u.getHost().toLowerCase();
+            if (!(host.endsWith("pages.dev") || host.endsWith("github.com") || host.endsWith("githubusercontent.com"))) {
+                call.reject("untrusted host");
+                return;
+            }
+        } catch (Exception e) {
+            call.reject("bad url");
+            return;
+        }
         final Context ctx = getContext();
         new Thread(new Runnable() {
             @Override

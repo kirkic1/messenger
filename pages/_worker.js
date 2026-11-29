@@ -20,7 +20,7 @@ function checkAuth(request, url) {
   try {
     const ev = JSON.parse(atob(h.slice(6)))
     if (ev.kind !== 27235) return null
-    if (Math.abs(Date.now() / 1000 - ev.created_at) > 300) return null
+    if (!Number.isFinite(ev.created_at) || Math.abs(Date.now() / 1000 - ev.created_at) > 300) return null
     const u = ev.tags.find((t) => t[0] === 'u')?.[1]
     const m = ev.tags.find((t) => t[0] === 'method')?.[1]
     if (!u || !m) return null
@@ -33,8 +33,20 @@ function checkAuth(request, url) {
   }
 }
 
-async function ensureFolder(token) {
-  await fetch(`${API}/resources?path=${encodeURIComponent(FOLDER)}`, {
+// Simple per-key rate limit backed by KV. Returns false when the limit is hit.
+async function rateLimit(env, key, max, ttl) {
+  if (!env.PUSH_KV) return true
+  try {
+    const n = parseInt((await env.PUSH_KV.get(key)) || '0', 10)
+    if (n >= max) return false
+    await env.PUSH_KV.put(key, String(n + 1), { expirationTtl: ttl })
+    return true
+  } catch {
+    return true
+  }
+}
+
+async function ensureFolder(token) {  await fetch(`${API}/resources?path=${encodeURIComponent(FOLDER)}`, {
     method: 'PUT',
     headers: { Authorization: 'OAuth ' + token }
   }).catch(() => {})
@@ -173,7 +185,7 @@ export default {
       const n = parseInt((await env.PUSH_KV.get(rlKey)) || '0', 10)
       if (n >= 5) return json({ error: 'too many codes' }, 429)
       await env.PUSH_KV.put(rlKey, String(n + 1), { expirationTtl: 600 })
-      const code = String(Math.floor(100000 + Math.random() * 900000))
+      const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000))
       await env.PUSH_KV.put('otp:' + login, JSON.stringify({ h: await sha256Hex(code), exp: Date.now() + 600000 }), { expirationTtl: 600 })
       let ok = false
       let hint = ''
@@ -199,9 +211,16 @@ export default {
       if (!/^\d{6}$/.test(code)) return json({ error: 'bad code' }, 400)
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
+      const failKey = 'otpf:' + login
+      const fails = parseInt((await env.PUSH_KV.get(failKey)) || '0', 10)
+      if (fails >= 6) return json({ error: 'too many attempts' }, 429)
       const stored = await env.PUSH_KV.get('otp:' + login, 'json')
       if (!stored || stored.exp < Date.now()) return json({ error: 'code expired' }, 400)
-      if (stored.h !== await sha256Hex(code)) return json({ error: 'wrong code' }, 400)
+      if (stored.h !== await sha256Hex(code)) {
+        await env.PUSH_KV.put(failKey, String(fails + 1), { expirationTtl: 900 })
+        return json({ error: 'wrong code' }, 400)
+      }
+      await env.PUSH_KV.delete(failKey)
       await env.PUSH_KV.delete('otp:' + login)
       const token = Array.from(crypto.getRandomValues(new Uint8Array(32))).map((b) => b.toString(16).padStart(2, '0')).join('')
       const h = await sha256Hex(token)
@@ -269,6 +288,10 @@ export default {
     // Telegram bot webhook: menu with buttons + account linking.
     if (request.method === 'POST' && url.pathname === '/tg/webhook') {
       if (!env.TG_TOKEN) return json({ ok: true })
+      if (env.TG_WEBHOOK_SECRET) {
+        const secret = request.headers.get('X-Telegram-Bot-Api-Secret-Token') || ''
+        if (secret !== env.TG_WEBHOOK_SECRET) return json({ error: 'forbidden' }, 403)
+      }
       let update = null
       try { update = await request.json() } catch {}
       const msg = update && update.message
@@ -325,6 +348,7 @@ export default {
     // Voice transcription via Groq Whisper (key stored as a worker secret).
     if (request.method === 'POST' && url.pathname === '/transcribe') {
       if (!env.GROQ_KEY) return json({ error: 'transcribe not configured' }, 500)
+      if (!(await rateLimit(env, 'rl:tr:' + pub + ':' + Math.floor(Date.now() / 3600000), 80, 3600))) return json({ error: 'too many requests' }, 429)
       try {
         const blob = await request.blob()
         if (!blob || blob.size < 200) return json({ error: 'no audio' }, 400)
@@ -349,6 +373,7 @@ export default {
     // AI assistant (Groq chat) for fixing / rewriting / composing text.
     if (request.method === 'POST' && url.pathname === '/ai') {
       if (!env.GROQ_KEY) return json({ error: 'ai not configured' }, 500)
+      if (!(await rateLimit(env, 'rl:ai:' + pub + ':' + Math.floor(Date.now() / 3600000), 80, 3600))) return json({ error: 'too many requests' }, 429)
       let body = null
       try { body = await request.json() } catch {}
       const text = String((body && body.text) || '').slice(0, 4000)
@@ -391,6 +416,7 @@ export default {
 
     // Free machine translation, proxied so the app avoids CORS. Google first, MyMemory as fallback.
     if (request.method === 'GET' && url.pathname === '/translate') {
+      if (!(await rateLimit(env, 'rl:tl:' + pub + ':' + Math.floor(Date.now() / 3600000), 150, 3600))) return json({ error: 'too many requests' }, 429)
       const q = url.searchParams.get('q') || ''
       const to = (url.searchParams.get('to') || 'ru').slice(0, 12)
       if (!q.trim()) return json({ error: 'no text' }, 400)
