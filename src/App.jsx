@@ -1902,10 +1902,13 @@ export default function App() {
     if (call || incoming) return flash('Уже идёт звонок')
     let stream = null
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: video ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' } : false
-      })
+      stream = await Promise.race([
+        navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: video ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' } : false
+        }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('mic timeout')), 10000))
+      ])
     } catch {
       flash('Нет доступа к микрофону — звонок только на приём')
     }
