@@ -1625,8 +1625,10 @@ export default function App() {
     let dead = false
     const load = () => fetch(WORKER + '/status').then((r) => (r.ok ? r.json() : null)).then((d) => { if (!dead && d) setMaint(d.maint ? (d.msg || 'Ведутся технические работы') : '') }).catch(() => {})
     load()
-    const iv = setInterval(load, 300000)
-    return () => { dead = true; clearInterval(iv) }
+    const iv = setInterval(load, 60000)
+    const onVis = () => { if (document.visibilityState === 'visible') load() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { dead = true; clearInterval(iv); document.removeEventListener('visibilitychange', onVis) }
   }, [])
 
   useEffect(() => {
