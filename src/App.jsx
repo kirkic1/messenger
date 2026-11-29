@@ -1388,6 +1388,12 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    const q = new URLSearchParams(location.search)
+    const op = q.get('open')
+    if (op) { openChat(op); history.replaceState(null, '', location.pathname) }
+  }, [])
+
+  useEffect(() => {
     const bump = () => setNetTick((t) => t + 1)
     const iv = setInterval(bump, 60000)
     const onVis = () => { if (document.visibilityState === 'visible') bump() }
@@ -1590,8 +1596,15 @@ export default function App() {
       }))
     }
 
-    setOnline(true)
-    return () => { dead = true; closers.forEach((c) => c.close()) }
+    // Connection indicator: green only when at least one relay is really connected.
+    let connected = false
+    const markOnline = () => { if (!connected && !dead) { connected = true; setOnline(true) } }
+    Promise.allSettled(activeRelays().map((r) => pool.ensureRelay(r))).then((rs) => { if (rs.some((x) => x.status === 'fulfilled')) markOnline() }).catch(() => {})
+    const connTimer = setInterval(() => {
+      try { for (const [, c] of pool.listConnectionStatus()) { if (c) { markOnline(); return } } } catch {}
+    }, 1000)
+    const fallback = setTimeout(markOnline, 8000)
+    return () => { dead = true; clearInterval(connTimer); clearTimeout(fallback); closers.forEach((c) => c.close()) }
   }, [pub, chatsKey, netTick])
 
   // outbox

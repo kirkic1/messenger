@@ -40,7 +40,7 @@ self.addEventListener('notificationclick', (e) => {
           return
         }
       }
-      if (self.clients.openWindow) return self.clients.openWindow('./')
+      if (self.clients.openWindow) return self.clients.openWindow(chatId ? ('./?open=' + encodeURIComponent(chatId)) : './')
     })
   )
 })
