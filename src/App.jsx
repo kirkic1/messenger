@@ -113,7 +113,9 @@ const normalize = (d) => {
     accent: d.accent || 'blue',
     animations: d.animations !== false,
     wallpaper: d.wallpaper !== false,
-    transcribe: d.transcribe !== false
+    transcribe: d.transcribe !== false,
+    scheduleGroup: d.scheduleGroup || null,
+    translateTo: d.translateTo || 'ru'
   }
 }
 
