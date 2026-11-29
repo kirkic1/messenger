@@ -1,4 +1,4 @@
-const CACHE = 'messenger-v4'
+const CACHE = 'messenger-v5'
 
 self.addEventListener('install', () => {
   self.skipWaiting()
@@ -49,10 +49,10 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url)
   if (e.request.method !== 'GET' || url.origin !== self.location.origin) return
 
-  // HTML: network first, so updates arrive immediately
+  // HTML: network first (no-store) so updates arrive immediately
   if (e.request.mode === 'navigate') {
     e.respondWith(
-      fetch(e.request)
+      fetch(e.request, { cache: 'no-store' })
         .then((res) => {
           const copy = res.clone()
           caches.open(CACHE).then((c) => c.put(e.request, copy))
