@@ -290,14 +290,15 @@ export default {
     if (request.method === 'GET' && url.pathname === '/apk') {
       const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk', { redirect: 'follow' })
       if (!r.ok) return json({ error: 'apk', status: r.status }, 502)
-      return new Response(r.body, {
-        headers: {
-          ...CORS,
-          'Content-Type': 'application/vnd.android.package-archive',
-          'Content-Disposition': 'attachment; filename="messenger.apk"',
-          'Cache-Control': 'no-store'
-        }
-      })
+      const headers = {
+        ...CORS,
+        'Content-Type': 'application/vnd.android.package-archive',
+        'Content-Disposition': 'attachment; filename="messenger.apk"',
+        'Cache-Control': 'no-store'
+      }
+      const len = r.headers.get('content-length')
+      if (len) headers['Content-Length'] = len
+      return new Response(r.body, { headers })
     }
 
     // Telegram bot webhook: menu with buttons + account linking.

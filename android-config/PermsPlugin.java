@@ -73,46 +73,53 @@ public class PermsPlugin extends Plugin {
         new Thread(new Runnable() {
             @Override
             public void run() {
+                File out = null;
+                String err = null;
                 try {
                     File dir = new File(ctx.getExternalFilesDir(null), "apk");
                     if (!dir.exists()) dir.mkdirs();
-                    File out = new File(dir, "messenger-update.apk");
+                    out = new File(dir, "messenger-update.apk");
                     HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
                     c.setInstanceFollowRedirects(true);
                     c.setConnectTimeout(20000);
                     c.setReadTimeout(60000);
                     c.connect();
                     int code = c.getResponseCode();
-                    if (code >= 400) { call.reject("download " + code); return; }
-                    InputStream in = c.getInputStream();
-                    FileOutputStream fo = new FileOutputStream(out);
-                    byte[] buf = new byte[65536];
-                    int r;
-                    while ((r = in.read(buf)) > 0) fo.write(buf, 0, r);
-                    fo.close();
-                    in.close();
-                    if (out.length() < 10000) { call.reject("bad apk"); return; }
-                    final File apk = out;
-                    getActivity().runOnUiThread(new Runnable() {
-                        @Override
-                        public void run() {
-                            try {
-                                Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apk);
-                                Intent i = new Intent(Intent.ACTION_VIEW);
-                                i.setDataAndType(uri, "application/vnd.android.package-archive");
-                                i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-                                ctx.startActivity(i);
-                                JSObject ret = new JSObject();
-                                ret.put("ok", true);
-                                call.resolve(ret);
-                            } catch (Exception e) {
-                                call.reject("install: " + e.getMessage());
-                            }
-                        }
-                    });
+                    if (code >= 400) {
+                        err = "download " + code;
+                    } else {
+                        InputStream in = c.getInputStream();
+                        FileOutputStream fo = new FileOutputStream(out);
+                        byte[] buf = new byte[65536];
+                        int r;
+                        while ((r = in.read(buf)) > 0) fo.write(buf, 0, r);
+                        fo.close();
+                        in.close();
+                        if (out.length() < 10000) err = "bad apk";
+                    }
                 } catch (Exception e) {
-                    call.reject("download: " + e.getMessage());
+                    err = "download: " + e.getMessage();
                 }
+                final File apk = out;
+                final String error = err;
+                getActivity().runOnUiThread(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (error != null) { call.reject(error); return; }
+                        try {
+                            Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apk);
+                            Intent i = new Intent(Intent.ACTION_VIEW);
+                            i.setDataAndType(uri, "application/vnd.android.package-archive");
+                            i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                            ctx.startActivity(i);
+                            JSObject ret = new JSObject();
+                            ret.put("ok", true);
+                            call.resolve(ret);
+                        } catch (Exception e) {
+                            call.reject("install: " + e.getMessage());
+                        }
+                    }
+                });
             }
         }).start();
     }

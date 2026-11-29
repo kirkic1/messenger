@@ -3493,10 +3493,19 @@ export default function App() {
     if (Capacitor.isNativePlatform()) {
       setBusy('Скачиваю обновление…')
       try {
-        await Perms.install({ url })
+        await Promise.race([
+          Perms.install({ url }),
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 120000))
+        ])
         setBusy('')
+        flash('Открываю установщик — разреши установку')
         return
-      } catch { setBusy('') }
+      } catch {
+        setBusy('')
+        flash('Открываю загрузку в браузере')
+        try { window.open(url, '_blank') } catch {}
+        return
+      }
     }
     try { window.open(url, '_blank') } catch {}
   }
