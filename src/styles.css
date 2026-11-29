@@ -946,8 +946,8 @@ input, textarea { outline: none; }
 @keyframes diceRoll { from { transform: rotate(-22deg) scale(.6); opacity: 0 } to { transform: none; opacity: 1 } }
 
 /* ============ corn rain (easter egg) ============ */
-.corn-rain { position: fixed; inset: 0; pointer-events: none; z-index: 120; overflow: hidden; }
-.corn-rain span {
+.fx-rain { position: fixed; inset: 0; pointer-events: none; z-index: 120; overflow: hidden; }
+.fx-rain span {
   position: absolute; top: -14%;
   animation-name: cornFall; animation-timing-function: linear; animation-fill-mode: forwards;
   filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .4));

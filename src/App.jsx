@@ -1161,7 +1161,13 @@ export default function App() {
   const [sheet, setSheet] = useState(null)
   const [trans, setTrans] = useState({})
   const [trs, setTrs] = useState({})
-  const [cornRain, setCornRain] = useState(0)
+  const [fx, setFx] = useState(null)
+  function triggerFx(text) {
+    const s = String(text || '')
+    if (s.includes('🌽')) setFx({ t: 'corn', k: Date.now() })
+    else if (s.includes('🎉')) setFx({ t: 'party', k: Date.now() })
+    else if ((s.match(/❤️/g) || []).length >= 2) setFx({ t: 'love', k: Date.now() })
+  }
   const [replyTo, setReplyTo] = useState(null)
   const [editing, setEditing] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -1411,7 +1417,7 @@ export default function App() {
         setDb((s) => ({ ...s, chats: s.chats.map((c) => (c.id === chatId ? { ...c, avatar: payload.gav } : c)) }))
         return
       }
-      if (payload.x && String(payload.x).includes('🌽')) setCornRain(Date.now())
+      if (payload.x) triggerFx(payload.x)
       if (payload.rd) {
         setDb((s) => {
           const msgs = { ...s.msgs }
@@ -1492,7 +1498,7 @@ export default function App() {
             setPresence((prev) => ({ ...prev, [ev.pubkey]: Date.now() }))
             setDb((s) => {
               const prev = (s.lastSeen || {})[ev.pubkey] || 0
-              if (Date.now() - prev < 120000) return s
+              if (Date.now() - prev < 30000) return s
               return { ...s, lastSeen: { ...(s.lastSeen || {}), [ev.pubkey]: Date.now() } }
             })
             return
@@ -1525,7 +1531,7 @@ export default function App() {
             msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, u: p.u, x: p.x, a: p.a, st: p.st, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, rdm: p.rdm, av: p.av, gav: p.gav, fwd: p.fwd }
             return { ...s, chats, unread, avatars, msgs }
           })
-          if (!p.rd && p.x && String(p.x).includes('🌽')) setCornRain(Date.now())
+          if (!p.rd && p.x) triggerFx(p.x)
           if (!p.rd && (p.x || p.a?.length || p.st)) {
             setTyping((t) => { if (!t[ev.pubkey]) return t; const c = { ...t }; delete c[ev.pubkey]; return c })
             const c = dbRef.current.chats.find((x) => x.id === chatId)
@@ -1611,18 +1617,18 @@ export default function App() {
 
   useEffect(() => {
     if (!activeId) return
-    const iv = setInterval(() => setPresenceTick((x) => x + 1), 30000)
+    const iv = setInterval(() => setPresenceTick((x) => x + 1), 10000)
     return () => clearInterval(iv)
   }, [activeId])
 
   useEffect(() => {
-    if (!activeId || !db.sk) return
+    if (!db.sk) return
     sendPresence()
-    const iv = setInterval(sendPresence, 60000)
+    const iv = setInterval(sendPresence, 25000)
     const onVis = () => { if (document.visibilityState === 'visible') sendPresence() }
     document.addEventListener('visibilitychange', onVis)
     return () => { clearInterval(iv); document.removeEventListener('visibilitychange', onVis) }
-  }, [activeId])
+  }, [db.sk])
 
   useEffect(() => {
     const iv = setInterval(() => {
@@ -1814,18 +1820,24 @@ export default function App() {
   }
 
   async function sendPresence() {
-    if (!active || !isDm(active) || !db.sk) return
-    try {
-      const payload = { n: db.name || '', ts: Date.now(), pr: 1 }
-      const content = await nip04Encrypt(db.sk, active.peer, JSON.stringify(payload))
-      const ev = finalizeEvent({
-        kind: 4,
-        created_at: Math.floor(Date.now() / 1000),
-        tags: [['p', active.peer], ['expiration', String(Math.floor(Date.now() / 1000) + 120)]],
-        content
-      }, hexToBytes(db.sk))
-      publish(ev).catch(() => {})
-    } catch {}
+    const st = dbRef.current
+    if (!st.sk) return
+    const peers = st.chats.filter((c) => c.type === 'dm' && c.peer).map((c) => c.peer)
+    if (!peers.length) return
+    const now = Math.floor(Date.now() / 1000)
+    const payload = JSON.stringify({ n: st.name || '', ts: Date.now(), pr: 1 })
+    for (const peer of peers) {
+      try {
+        const content = await nip04Encrypt(st.sk, peer, payload)
+        const ev = finalizeEvent({
+          kind: 4,
+          created_at: now,
+          tags: [['p', peer], ['expiration', String(now + 120)]],
+          content
+        }, hexToBytes(st.sk))
+        publish(ev).catch(() => {})
+      } catch {}
+    }
   }
 
   async function sendSignal(peer, obj) {
@@ -2842,7 +2854,7 @@ export default function App() {
   async function send(textArg, attachments) {
     const text = (textArg ?? draft).trim()
     if ((!text && !attachments?.length) || !active || !db.sk) return
-    if (text.includes('🌽')) setCornRain(Date.now())
+    if (text) triggerFx(text)
     setDraft('')
     navigator.vibrate?.(8)
     const reply = replyTo ? { id: replyTo.id, n: replyTo.n || '', x: (replyTo.x || (replyTo.st ? 'стикер' : replyTo.a?.length ? 'вложение' : '')).slice(0, 120), k: replyTo.a?.[0]?.kind || '' } : null
@@ -3858,7 +3870,8 @@ export default function App() {
     if (idx > maxReadIdx) maxReadIdx = idx
   }
   const typers = Object.entries(typing).filter(([p, v]) => p !== pub && v.until > Date.now())
-  const peerOnline = !!(isDm(active) && presence[active.peer] && Date.now() - presence[active.peer] < 90000)
+  const peerOnline = !!(isDm(active) && presence[active.peer] && Date.now() - presence[active.peer] < 45000)
+  const lastSeenTs = isDm(active) ? Math.max(presence[active.peer] || 0, (db.lastSeen || {})[active.peer] || 0) : 0
   const contactMap = new Map()
   for (const c of db.chats) if (c.type === 'dm' && c.peer) contactMap.set(c.peer, c.name)
   for (const m of Object.values(db.msgs)) if (m.pub && m.pub !== pub && !m.re && m.n) contactMap.set(m.pub, m.n)
@@ -4100,7 +4113,7 @@ export default function App() {
               <div className="chat-title-text">
                 <div className="chat-title-name">{active.name}</div>
                 <div className="muted small">
-                {typers.length ? <>{typers[0][1].n} печатает<span className="dots"><i /><i /><i /></span></> : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (peerOnline ? 'в сети' : (lastSeenText((db.lastSeen || {})[active.peer]) || 'личный чат')) : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
+                {typers.length ? <>{typers[0][1].n} печатает<span className="dots"><i /><i /><i /></span></> : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (peerOnline ? 'в сети' : (lastSeenText(lastSeenTs) || 'личный чат')) : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
               </div>
               </div>
             </div>
@@ -5070,10 +5083,12 @@ export default function App() {
         </div>
       )}
 
-      {cornRain ? (
-        <div className="corn-rain" key={cornRain}>
+      {fx ? (
+        <div className={'fx-rain fx-' + fx.t} key={fx.k}>
           {Array.from({ length: 20 }).map((_, i) => (
-            <span key={i} style={{ left: (i * 5.1) + '%', animationDelay: (i * 0.11) + 's', fontSize: (22 + (i % 4) * 9) + 'px', animationDuration: (2.2 + (i % 3) * 0.5) + 's' }}>🌽</span>
+            <span key={i} style={{ left: (i * 5.1) + '%', animationDelay: (i * 0.11) + 's', fontSize: (22 + (i % 4) * 9) + 'px', animationDuration: (2.2 + (i % 3) * 0.5) + 's' }}>
+              {fx.t === 'corn' ? '🌽' : fx.t === 'party' ? '🎉' : '❤️'}
+            </span>
           ))}
         </div>
       ) : null}
