@@ -1338,7 +1338,7 @@ export default function App() {
   // Check for a new build and offer an in-app update.
   async function checkUpdate(force) {
     try {
-      const res = await fetch(WORKER + '/latest')
+      const res = await fetch(WORKER + '/latest', { cache: 'no-store' })
       if (!res.ok) { if (force) flash('Не удалось проверить обновление'); return }
       const d = await res.json()
       const mySha = typeof __BUILD_SHA__ !== 'undefined' ? __BUILD_SHA__ : ''

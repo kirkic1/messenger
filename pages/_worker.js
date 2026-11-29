@@ -14,6 +14,10 @@ const CORS = {
 const json = (obj, status = 200) =>
   new Response(JSON.stringify(obj), { status, headers: { ...CORS, 'Content-Type': 'application/json' } })
 
+// For endpoints that must never be cached by the client.
+const jsonNS = (obj, status = 200) =>
+  new Response(JSON.stringify(obj), { status, headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store, max-age=0' } })
+
 function checkAuth(request, url) {
   const h = request.headers.get('Authorization') || ''
   if (!h.startsWith('Nostr ')) return null
@@ -253,7 +257,7 @@ export default {
     // Public status (maintenance banner) — no auth.
     if (request.method === 'GET' && url.pathname === '/status') {
       const m = env.PUSH_KV ? await env.PUSH_KV.get('maint', 'json').catch(() => null) : null
-      return json({ maint: !!(m && m.on), msg: (m && m.msg) || '' })
+      return jsonNS({ maint: !!(m && m.on), msg: (m && m.msg) || '' })
     }
 
     // Public update endpoints: serve the latest APK through Cloudflare so it is
@@ -268,17 +272,17 @@ export default {
         if (vr.ok) sha = (await vr.text()).trim().slice(0, 64)
       } catch {}
       try {
-        const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk', { method: 'HEAD', redirect: 'follow', cf: { cacheTtl: 60 } })
+        const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk?cb=' + Math.floor(Date.now() / 60000), { method: 'HEAD', redirect: 'follow', cf: { cacheTtl: 60 } })
         if (r.ok) { lastMod = r.headers.get('last-modified') || ''; size = Number(r.headers.get('content-length') || 0) }
       } catch {}
-      if (sha || lastMod) return json({ version: lastMod, sha, size, url: url.origin + '/apk' })
+      if (sha || lastMod) return jsonNS({ version: lastMod, sha, size, url: url.origin + '/apk' })
       // Fallbacks: static assets, then GitHub API.
       try {
         const req = new Request(new URL('/version.txt', url.origin))
         const vr = env.ASSETS ? await env.ASSETS.fetch(req) : null
         if (vr && vr.ok) sha = (await vr.text()).trim().slice(0, 64)
       } catch {}
-      if (sha) return json({ version: '', sha, size: 0, url: url.origin + '/apk' })
+      if (sha) return jsonNS({ version: '', sha, size: 0, url: url.origin + '/apk' })
       try {
         const r = await fetch('https://api.github.com/repos/kirkic1/messenger/releases/tags/apk-latest', {
           headers: { 'User-Agent': 'messenger-update', Accept: 'application/vnd.github+json' }
@@ -286,7 +290,7 @@ export default {
         if (!r.ok) return json({ error: 'latest', status: r.status }, 502)
         const rel = await r.json()
         const asset = (rel.assets || [])[0] || {}
-        return json({ version: rel.updated_at || rel.published_at || '', sha: '', size: asset.size || 0, url: url.origin + '/apk' })
+        return jsonNS({ version: rel.updated_at || rel.published_at || '', sha: '', size: asset.size || 0, url: url.origin + '/apk' })
       } catch {
         return json({ error: 'latest failed' }, 502)
       }
