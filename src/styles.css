@@ -512,6 +512,7 @@ input, textarea { outline: none; }
   box-shadow: 0 6px 18px rgba(59, 130, 246, .4);
   transition: transform .2s var(--spring), box-shadow .2s;
   animation: popIn .22s var(--spring);
+  touch-action: none;
 }
 .send:active { transform: scale(.88); }
 .send.mic { background: var(--panel2); color: var(--text); box-shadow: none; }

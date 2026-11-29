@@ -1268,6 +1268,8 @@ export default function App() {
   const fileRef = useRef(null)
   const recRef = useRef(null)
   const stopRecReqRef = useRef(false)
+  const recPointerIdRef = useRef(null)
+  const recLockedAtRef = useRef(0)
 
   const pub = db.sk ? getPublicKey(hexToBytes(db.sk)) : null
   const active = db.chats.find((c) => c.id === activeId) || null
@@ -3885,7 +3887,7 @@ export default function App() {
     setAttachOpen(false)
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, sampleRate: 48000, echoCancellation: false, noiseSuppression: true, autoGainControl: true }
+        audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
       })
       const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
@@ -3917,31 +3919,22 @@ export default function App() {
       let wv = []
       let ac = null
       let wvTimer = null
-      let recStream = stream
-      let gate = null
       try {
         ac = new (window.AudioContext || window.webkitAudioContext)()
         const src = ac.createMediaStreamSource(stream)
-        // Gate the very beginning so any mic-activation click is silenced in the recording.
-        gate = ac.createGain()
-        gate.gain.value = 0
-        const dest = ac.createMediaStreamDestination()
         const analyser = ac.createAnalyser()
-        analyser.fftSize = 512
-        src.connect(gate)
-        gate.connect(dest)
-        gate.connect(analyser)
-        recStream = dest.stream
+        analyser.fftSize = 256
+        src.connect(analyser)
         const buf = new Uint8Array(analyser.fftSize)
         wvTimer = setInterval(() => {
           analyser.getByteTimeDomainData(buf)
           let sum = 0
           for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v }
           wv.push(Math.sqrt(sum / buf.length))
-        }, 90)
-      } catch { gate = null; recStream = stream }
+        }, 100)
+      } catch {}
 
-      const mr = new MediaRecorder(recStream, mime ? { mimeType: mime, audioBitsPerSecond: 128000 } : { audioBitsPerSecond: 128000 })
+      const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 128000 } : { audioBitsPerSecond: 128000 })
 
       mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
       mr.onstop = async () => {
@@ -3960,10 +3953,10 @@ export default function App() {
         const bars = wv.filter((_, i) => i % 2 === 0).slice(0, 40).map((v) => Math.max(0.08, Math.min(1, v / mx)))
         await addPending('voice', blob, { dur, wv: bars, tr: transcript.trim() || undefined, name: `Голосовое ${mmss(dur)}`, autoSend: true })
       }
-      // Start recording right away; the gain gate silences the mic-activation sound at the start.
+      // Small settle so the mic-activation click is not captured at the very start.
+      await new Promise((r) => setTimeout(r, 220))
       started = Date.now()
       mr.start(250)
-      if (gate) setTimeout(() => { try { gate.gain.setTargetAtTime(1, ac.currentTime, 0.04) } catch {} }, 700)
       recRef.current = { mr, started, cancel: () => { cancelled = true } }
       if (stopRecReqRef.current) {
         stopRecReqRef.current = false
@@ -3995,33 +3988,28 @@ export default function App() {
     if (r && r.mr && r.mr.state === 'recording') r.mr.stop()
   }
 
-  useEffect(() => {
-    if (!recording) return
-    const onMove = (ev) => {
-      if (!recHoldActiveRef.current || recLockedRef.current) return
-      const t = ev.touches && ev.touches[0]
-      const y = t ? t.clientY : ev.clientY
-      if (typeof y !== 'number') return
-      if (recStartYRef.current - y > 40) {
-        recLockedRef.current = true
-        setRecLocked(true)
-        try { navigator.vibrate?.(16) } catch {}
-      }
-    }
-    window.addEventListener('touchmove', onMove, { passive: true })
-    window.addEventListener('pointermove', onMove)
-    return () => {
-      window.removeEventListener('touchmove', onMove)
-      window.removeEventListener('pointermove', onMove)
-    }
-  }, [recording])
+  function onWinRecMove(ev) { onRecMove(ev) }
+  function detachRecWindow() {
+    window.removeEventListener('pointermove', onWinRecMove)
+    window.removeEventListener('pointerup', onWinRecUp)
+    window.removeEventListener('pointercancel', onWinRecUp)
+  }
+  function onWinRecUp(ev) {
+    if (ev && recPointerIdRef.current != null && ev.pointerId !== recPointerIdRef.current) return
+    detachRecWindow()
+    onRecUp()
+  }
 
   function onRecDown(e) {
     recWasHoldRef.current = false
     recSwallowRef.current = false
     recHoldActiveRef.current = true
     recStartYRef.current = e.clientY
+    recPointerIdRef.current = e.pointerId
     try { e.currentTarget.setPointerCapture(e.pointerId) } catch {}
+    window.addEventListener('pointermove', onWinRecMove)
+    window.addEventListener('pointerup', onWinRecUp)
+    window.addEventListener('pointercancel', onWinRecUp)
     clearTimeout(recHoldRef.current)
     recHoldRef.current = setTimeout(() => {
       recWasHoldRef.current = true
@@ -4030,7 +4018,18 @@ export default function App() {
       else startVnote()
     }, 140)
   }
-  function onRecMove() {}
+  function onRecMove(ev) {
+    if (recPointerIdRef.current == null || (ev && typeof ev.pointerId === 'number' && ev.pointerId !== recPointerIdRef.current)) return
+    if (!recHoldActiveRef.current || recLockedRef.current) return
+    const y = ev && typeof ev.clientY === 'number' ? ev.clientY : null
+    if (y == null) return
+    if (recStartYRef.current - y > 40) {
+      recLockedRef.current = true
+      recLockedAtRef.current = Date.now()
+      setRecLocked(true)
+      try { navigator.vibrate?.(16) } catch {}
+    }
+  }
   function onRecUp() {
     recHoldActiveRef.current = false
     clearTimeout(recHoldRef.current)
@@ -4704,25 +4703,28 @@ export default function App() {
                 const canSend = !!(draft.trim() || pending.length) && !recording
                 const uploading = pending.some((p) => p.status === 'uploading')
                 if (canSend && uploading) return <button className="send" type="button" disabled><span className="spinner" /></button>
-                if (canSend) return <button className="send" type="submit" onMouseDown={(e) => e.preventDefault()}><Icon name="send" size={21} /></button>
-                if (recording) return (
-                  <button className="send rec" type="button" onPointerMove={onRecMove} onPointerUp={onRecUp} onPointerCancel={onRecUp} onClick={stopRec} title="Отправить">
-                    <Icon name="send" size={21} />
-                  </button>
-                )
+                // One and the same button element across states, so the finger keeps its capture while recording.
+                const cls = 'send' + (recording ? ' rec' : canSend ? '' : ' mic')
+                const onClick = () => {
+                  if (recording) {
+                    // Ignore the release click that immediately follows locking; a later tap sends.
+                    if (recLockedRef.current && Date.now() - recLockedAtRef.current < 400) return
+                    stopRec()
+                  } else if (!canSend) onRecTap()
+                }
                 return (
                   <button
-                    className="send mic"
-                    type="button"
+                    className={cls}
+                    type={canSend && !recording ? 'submit' : 'button'}
                     onMouseDown={(e) => e.preventDefault()}
-                    onPointerDown={onRecDown}
+                    onPointerDown={!canSend && !recording ? onRecDown : undefined}
                     onPointerMove={onRecMove}
                     onPointerUp={onRecUp}
                     onPointerCancel={onRecUp}
-                    onClick={onRecTap}
-                    title={recMode === 'voice' ? 'Удерживай — голосовое' : 'Удерживай — кружок'}
+                    onClick={onClick}
+                    title={recording || canSend ? 'Отправить' : (recMode === 'voice' ? 'Удерживай — голосовое, вверх — закрепить' : 'Удерживай — кружок, вверх — закрепить')}
                   >
-                    <Icon name={recMode === 'voice' ? 'mic' : 'circle-video'} size={22} />
+                    {recording || canSend ? <Icon name="send" size={21} /> : <Icon name={recMode === 'voice' ? 'mic' : 'circle-video'} size={22} />}
                   </button>
                 )
               })()}
