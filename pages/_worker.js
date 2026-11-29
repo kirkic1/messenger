@@ -294,20 +294,103 @@ export default {
       }
       let update = null
       try { update = await request.json() } catch {}
+
+      const APP_URL = 'https://corngram.pages.dev'
+      const DOWNLOAD_URL = 'https://corngram.pages.dev/download'
+      const menu = {
+        keyboard: [
+          [{ text: '📱 Открыть CornGram' }],
+          [{ text: '🔗 Как привязать' }, { text: 'ℹ️ Помощь' }]
+        ],
+        resize_keyboard: true,
+        is_persistent: true
+      }
+      const adminMenu = {
+        inline_keyboard: [
+          [{ text: '📊 Статистика', callback_data: 'adm:stats' }, { text: '👥 Аккаунты', callback_data: 'adm:users' }],
+          [{ text: '📢 Рассылка всем', callback_data: 'adm:broadcast' }],
+          [{ text: '🔗 Ссылка на приложение', callback_data: 'adm:link' }],
+          [{ text: '🧹 Сбросить лимиты', callback_data: 'adm:cache' }],
+          [{ text: 'ℹ️ Помощь', callback_data: 'adm:help' }]
+        ]
+      }
+
+      // Inline button presses (creator menu)
+      const cb = update && update.callback_query
+      if (cb) {
+        const cid = cb.message && cb.message.chat && cb.message.chat.id
+        const data = String(cb.data || '')
+        await tgApi(env, 'answerCallbackQuery', { callback_query_id: cb.id }).catch(() => {})
+        const isAdmin = cid && (await env.PUSH_KV.get('admin:' + cid)) === '1'
+        if (!isAdmin) return json({ ok: true })
+        const send = (payload) => tgApi(env, 'sendMessage', { chat_id: cid, ...payload }).catch(() => {})
+        if (data === 'adm:stats') {
+          const accts = await env.PUSH_KV.list({ prefix: 'acct:', limit: 1000 })
+          const tgs = await env.PUSH_KV.list({ prefix: 'tg:', limit: 1000 })
+          await send({ text: `📊 Статистика CornGram\n\nАккаунтов: ${accts.keys.length}\nПривязано к Telegram: ${tgs.keys.length}`, reply_markup: adminMenu })
+        } else if (data === 'adm:users') {
+          const accts = await env.PUSH_KV.list({ prefix: 'acct:', limit: 30 })
+          const lines = []
+          for (const k of accts.keys) {
+            const rec = await env.PUSH_KV.get(k.name, 'json').catch(() => null)
+            lines.push('• ' + k.name.slice(5) + (rec && rec.email ? ' · ' + maskEmail(rec.email) : '') + (rec && rec.updatedAt ? ' · ' + new Date(rec.updatedAt).toLocaleDateString('ru-RU') : ''))
+          }
+          await send({ text: '👥 Аккаунты (до 30):\n' + (lines.join('\n') || 'нет'), reply_markup: adminMenu })
+        } else if (data === 'adm:broadcast') {
+          await env.PUSH_KV.put('admin:bcast:' + cid, '1', { expirationTtl: 600 })
+          await send({ text: '📢 Отправь текст для рассылки следующим сообщением (в течение 10 минут). Отмена — /cancel.' })
+        } else if (data === 'adm:link') {
+          await send({ text: '🔗 Ссылка на приложение:\n' + DOWNLOAD_URL, reply_markup: adminMenu })
+        } else if (data === 'adm:cache') {
+          const list = await env.PUSH_KV.list({ prefix: 'rl:', limit: 1000 })
+          let n = 0
+          for (const k of list.keys) { await env.PUSH_KV.delete(k.name); n++ }
+          await send({ text: '🧹 Сброшено лимитов: ' + n, reply_markup: adminMenu })
+        } else {
+          await send({ text: '🔐 Меню создателя\n\n/admin <пароль> — открыть доступ\n/panel — открыть меню', reply_markup: adminMenu })
+        }
+        return json({ ok: true })
+      }
+
       const msg = update && update.message
       if (msg && msg.text) {
         const chatId = msg.chat.id
         const text = String(msg.text)
-        const APP_URL = 'https://corngram.pages.dev'
-        const menu = {
-          keyboard: [
-            [{ text: '📱 Открыть CornGram' }],
-            [{ text: '🔗 Как привязать' }, { text: 'ℹ️ Помощь' }]
-          ],
-          resize_keyboard: true,
-          is_persistent: true
-        }
         const send = (payload) => tgApi(env, 'sendMessage', { chat_id: chatId, ...payload }).catch(() => {})
+
+        // Secret creator command
+        const adminM = text.match(/^\/admin\s+(\S+)/)
+        if (adminM) {
+          if (env.ADMIN_PASSWORD && adminM[1] === env.ADMIN_PASSWORD) {
+            await env.PUSH_KV.put('admin:' + chatId, '1')
+            await send({ text: '🔐 Доступ к меню создателя открыт.', reply_markup: adminMenu })
+          } else {
+            await send({ text: '⛔ Неверный пароль.' })
+          }
+          return json({ ok: true })
+        }
+        if (/^\/cancel\b/.test(text)) {
+          await env.PUSH_KV.delete('admin:bcast:' + chatId)
+          await send({ text: 'Отменено.', reply_markup: menu })
+          return json({ ok: true })
+        }
+        if (/^\/panel\b/.test(text) && (await env.PUSH_KV.get('admin:' + chatId)) === '1') {
+          await send({ text: '🔐 Меню создателя', reply_markup: adminMenu })
+          return json({ ok: true })
+        }
+        // Broadcast capture
+        if ((await env.PUSH_KV.get('admin:bcast:' + chatId)) === '1') {
+          await env.PUSH_KV.delete('admin:bcast:' + chatId)
+          const tgs = await env.PUSH_KV.list({ prefix: 'tg:', limit: 1000 })
+          let sent = 0
+          for (const k of tgs.keys) {
+            const cid = await env.PUSH_KV.get(k.name)
+            if (cid) { const r = await tgApi(env, 'sendMessage', { chat_id: Number(cid), text }).catch(() => null); if (r && r.ok) sent++ }
+          }
+          await send({ text: '📢 Рассылка отправлена: ' + sent + ' из ' + tgs.keys.length, reply_markup: adminMenu })
+          return json({ ok: true })
+        }
+
         const startM = text.match(/^\/start\s+(\S+)/)
         if (startM) {
           const link = await env.PUSH_KV.get('tglink:' + startM[1], 'json')
@@ -320,8 +403,8 @@ export default {
           }
         } else if (text.includes('Открыть CornGram')) {
           await send({
-            text: 'CornGram — приватный мессенджер. Открывай 👇',
-            reply_markup: { inline_keyboard: [[{ text: '🌽 Открыть CornGram', url: APP_URL }], [{ text: '📥 Скачать APK', url: url.origin + '/apk' }]] }
+            text: 'CornGram — приватный мессенджер для своих. Работает без VPN.',
+            reply_markup: { inline_keyboard: [[{ text: '📥 Скачать приложение', url: DOWNLOAD_URL }], [{ text: '🌐 Открыть в браузере', url: APP_URL }]] }
           })
         } else if (text.includes('Как привязать')) {
           await send({
@@ -330,12 +413,12 @@ export default {
           })
         } else if (text.includes('Помощь')) {
           await send({
-            text: 'Я бот CornGram 🌽\nПрисылаю коды входа и восстановления пароля.\n\nКоманды:\n/start — меню\n/menu — меню\n\nВопросы — просто напиши.',
+            text: 'Я бот CornGram 🌽\nПрисылаю коды входа и восстановления пароля.\n\nКоманды:\n/start — меню\n/menu — меню\n\nСкачать приложение: ' + DOWNLOAD_URL,
             reply_markup: menu
           })
         } else {
           await send({
-            text: 'Привет! Это бот CornGram 🌽\nЗдесь приходят коды входа и восстановления пароля.',
+            text: 'Привет! Это бот CornGram 🌽\nЗдесь приходят коды входа и восстановления пароля.\n\nСкачать приложение: ' + DOWNLOAD_URL,
             reply_markup: menu
           })
         }
