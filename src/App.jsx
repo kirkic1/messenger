@@ -1766,6 +1766,34 @@ export default function App() {
     return () => { dead = true; clearInterval(iv) }
   }, [pub, db.sk])
 
+  // Reliable call signaling through our worker (works even if Nostr relays are flaky).
+  useEffect(() => {
+    if (!pub || !db.sk) return
+    let dead = false
+    let busy = false
+    const poll = async () => {
+      if (dead || busy) return
+      busy = true
+      try {
+        const target = WORKER + '/call/poll'
+        const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) }, body: '{}' })
+        if (res.ok) {
+          const d = await res.json()
+          for (const it of (d.items || [])) {
+            if (dead) break
+            if (!it || !it.sig || !it.from) continue
+            const ev = { id: 'w' + (it.i || it.ts), pubkey: it.from, created_at: Math.floor((it.ts || Date.now()) / 1000) }
+            ingestCall(ev, { n: it.n, i: it.i, call: it.sig })
+          }
+        }
+      } catch {}
+      busy = false
+    }
+    const iv = setInterval(poll, 3000)
+    poll()
+    return () => { dead = true; clearInterval(iv) }
+  }, [pub, db.sk])
+
   // Ringtone melody: loops while there is an incoming call (and a soft dial tone while calling out).
   useEffect(() => {
     if (incoming) { startRing('incoming'); try { navigator.vibrate?.([400, 250, 400, 250, 400]) } catch {} }
@@ -1949,12 +1977,22 @@ export default function App() {
   async function sendSignal(peer, obj) {
     if (!db.sk || !peer) return
     try {
-      const payload = { n: db.name || '', ts: Date.now(), i: randomId(6), call: obj }
+      const i = randomId(6)
+      const payload = { n: db.name || '', ts: Date.now(), i, call: obj }
       const content = await nip04Encrypt(db.sk, peer, JSON.stringify(payload))
       const ev = finalizeEvent({ kind: 4, created_at: Math.floor(Date.now() / 1000), tags: [['p', peer]], content }, hexToBytes(db.sk))
       const ok = await publish(ev).catch(() => 0)
       const repeats = obj.t === 'offer' ? [1200, 3000, 6000, 10000] : ok === 0 ? [1200, 3000] : []
       for (const d of repeats) setTimeout(() => { publish(ev).catch(() => {}) }, d)
+      // Reliable fallback channel through our worker.
+      try {
+        const target = WORKER + '/call/send'
+        fetch(target, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) },
+          body: JSON.stringify({ to: peer, n: db.name || '', i, sig: obj })
+        }).catch(() => {})
+      } catch {}
     } catch {}
   }
 
@@ -2156,11 +2194,12 @@ export default function App() {
 
   // Process an incoming call-signal event (used by the live subscription and the safety-net poll).
   function ingestCall(ev, p) {
-    try { window.__diagIngest = { at: Date.now(), t: p && p.call && p.call.t, handled: handledCallsRef.current.has(ev.id), known: dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey), hasCall: !!callRef.current } } catch {}
+    try { window.__diagIngest = { at: Date.now(), t: p && p.call && p.call.t, handled: handledCallsRef.current.has((p && p.i) ? ('i' + p.i) : ev.id), known: dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey), hasCall: !!callRef.current } } catch {}
     const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
     if (age > 180 || age < -180) return
-    if (handledCallsRef.current.has(ev.id)) return
-    handledCallsRef.current.add(ev.id)
+    const key = (p && p.i) ? ('i' + p.i) : ev.id
+    if (handledCallsRef.current.has(key)) return
+    handledCallsRef.current.add(key)
     if (handledCallsRef.current.size > 300) handledCallsRef.current = new Set([...handledCallsRef.current].slice(-150))
     const known = dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey)
     if (!known) return

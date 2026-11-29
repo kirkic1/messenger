@@ -651,6 +651,29 @@ export default {
 
     const pub = checkAuth(request, url)
     if (!pub) return json({ error: 'unauthorized' }, 401)
+
+    // Call signaling relay (reliable fallback when Nostr relays are flaky).
+    if (request.method === 'POST' && url.pathname === '/call/send') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const to = String((body && body.to) || '')
+      if (!/^[0-9a-f]{64}$/.test(to)) return json({ error: 'bad to' }, 400)
+      if (!body || !body.sig) return json({ error: 'bad data' }, 400)
+      const key = 'callq:' + to
+      const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
+      const list = Array.isArray(prev) ? prev : []
+      list.push({ from: pub, n: String(body.n || '').slice(0, 40), i: String(body.i || '').slice(0, 16), sig: body.sig, ts: Date.now() })
+      await env.PUSH_KV.put(key, JSON.stringify(list.slice(-40)), { expirationTtl: 180 })
+      return json({ ok: true })
+    }
+    if (request.method === 'POST' && url.pathname === '/call/poll') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      const key = 'callq:' + pub
+      const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
+      if (Array.isArray(prev) && prev.length) await env.PUSH_KV.delete(key)
+      return json({ items: Array.isArray(prev) ? prev : [] })
+    }
     // Voice transcription via Groq Whisper (key stored as a worker secret).
     if (request.method === 'POST' && url.pathname === '/transcribe') {
       if (!env.GROQ_KEY) return json({ error: 'transcribe not configured' }, 500)
