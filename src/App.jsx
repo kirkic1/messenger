@@ -1841,6 +1841,7 @@ export default function App() {
   }
 
   function clearDraft(id) {
+    clearTimeout(draftTimer.current)
     setDb((s) => {
       const drafts = { ...(s.drafts || {}) }
       delete drafts[id]
