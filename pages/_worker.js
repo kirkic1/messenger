@@ -349,7 +349,7 @@ export default {
           const tgId = await env.PUSH_KV.get('tg:' + login)
           const blocked = (await env.PUSH_KV.get('blocked:' + login)) === '1'
           const txt = [
-            '👤 Аккаунт «' + login + '»',
+            '👤 Аккаунт «' + login + '»' + (rec.username ? ' (@' + rec.username + ')' : ''),
             'Статус: ' + (blocked ? '🚫 заблокирован' : '✅ активен'),
             'Почта: ' + (rec.email ? maskEmail(rec.email) : '—'),
             'OTP: ' + (rec.otp ? 'включён' : 'выключен'),
@@ -398,7 +398,11 @@ export default {
           const accts = await env.PUSH_KV.list({ prefix: 'acct:', limit: 1000 })
           const logins = accts.keys.map((k) => k.name.slice(5)).sort()
           const slice = logins.slice(page * per, page * per + per)
-          const rows = slice.map((l) => [{ text: '👤 ' + l, callback_data: 'adm:u:' + l }])
+          const rows = []
+          for (const l of slice) {
+            const r = await env.PUSH_KV.get('acct:' + l, 'json').catch(() => null)
+            rows.push([{ text: '👤 ' + l + (r && r.username ? ' (@' + r.username + ')' : ''), callback_data: 'adm:u:' + l }])
+          }
           const nav = []
           if (page > 0) nav.push({ text: '⬅️', callback_data: 'adm:users:' + (page - 1) })
           nav.push({ text: (page + 1) + ' / ' + Math.max(1, Math.ceil(logins.length / per)), callback_data: 'adm:noop' })
@@ -556,13 +560,17 @@ export default {
         // Find-user capture
         if ((await env.PUSH_KV.get('admin:find:' + chatId)) === '1') {
           await env.PUSH_KV.delete('admin:find:' + chatId)
-          const login = text.trim().toLowerCase().replace(/^@/, '')
+          let login = text.trim().toLowerCase().replace(/^@/, '')
           if (!/^[a-z0-9_]{3,24}$/.test(login)) { await send({ text: '⚠️ Неверный логин.', reply_markup: adminMenu }); return json({ ok: true }) }
-          const rec = await env.PUSH_KV.get('acct:' + login, 'json').catch(() => null)
-          if (!rec) { await send({ text: '❌ Аккаунт «' + login + '» не найден.', reply_markup: adminMenu }); return json({ ok: true }) }
+          let rec = await env.PUSH_KV.get('acct:' + login, 'json').catch(() => null)
+          if (!rec) {
+            const viaUname = await env.PUSH_KV.get('uname:' + login).catch(() => null)
+            if (viaUname) { login = viaUname; rec = await env.PUSH_KV.get('acct:' + login, 'json').catch(() => null) }
+          }
+          if (!rec) { await send({ text: '❌ Аккаунт «' + login + '» не найден (ни по логину, ни по @юзернейму).', reply_markup: adminMenu }); return json({ ok: true }) }
           const tgId = await env.PUSH_KV.get('tg:' + login)
           const blocked = (await env.PUSH_KV.get('blocked:' + login)) === '1'
-          await send({ text: '👤 «' + login + '»\nСтатус: ' + (blocked ? '🚫 заблокирован' : '✅ активен') + '\nПочта: ' + (rec.email ? maskEmail(rec.email) : '—') + '\nTelegram: ' + (tgId ? 'привязан' : 'нет') + '\nОбновлён: ' + fmtD(rec.updatedAt), reply_markup: { inline_keyboard: [[{ text: '🚫 Заблокировать', callback_data: 'adm:ublock:' + login }, { text: '🔑 Код', callback_data: 'adm:ucode:' + login }], [{ text: '🗑 Удалить', callback_data: 'adm:ukill:' + login }], backHome] } })
+          await send({ text: '👤 «' + login + '»' + (rec.username ? ' (@' + rec.username + ')' : '') + '\nСтатус: ' + (blocked ? '🚫 заблокирован' : '✅ активен') + '\nПочта: ' + (rec.email ? maskEmail(rec.email) : '—') + '\nTelegram: ' + (tgId ? 'привязан' : 'нет') + '\nОбновлён: ' + fmtD(rec.updatedAt), reply_markup: { inline_keyboard: [[{ text: '🚫 Заблокировать', callback_data: 'adm:ublock:' + login }, { text: '🔑 Код', callback_data: 'adm:ucode:' + login }], [{ text: '🗑 Удалить', callback_data: 'adm:ukill:' + login }], backHome] } })
           return json({ ok: true })
         }
         // Fun commands
@@ -792,7 +800,9 @@ export default {
       const key = 'acct:' + login
       const exists = await env.PUSH_KV.get(key)
       if (exists) return json({ error: 'login taken' }, 409)
-      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || '', email: normEmail(body.email), otp: body.otp === true, pub, updatedAt: Date.now() }))
+      const uname = String(body.username || '').trim().toLowerCase().slice(0, 20)
+      await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || '', email: normEmail(body.email), otp: body.otp === true, username: uname, pub, updatedAt: Date.now() }))
+      if (uname) { try { await env.PUSH_KV.put('uname:' + uname, login) } catch {} }
       try {
         const day = new Date().toISOString().slice(0, 10)
         const dk = 'stat:reg:' + day
@@ -819,6 +829,14 @@ export default {
       if (body.rblob) next.rblob = String(body.rblob)
       if (body.blob && body.salt) { next.blob = String(body.blob); next.salt = String(body.salt) }
       if (body.email !== undefined) next.email = normEmail(body.email)
+      if (body.username !== undefined) {
+        const un = String(body.username || '').trim().toLowerCase().slice(0, 20)
+        if (un !== next.username) {
+          if (next.username) { try { await env.PUSH_KV.delete('uname:' + next.username) } catch {} }
+          if (un) { try { await env.PUSH_KV.put('uname:' + un, login) } catch {} }
+        }
+        next.username = un
+      }
       next.updatedAt = Date.now()
       await env.PUSH_KV.put(key, JSON.stringify(next))
       const tgNow = await env.PUSH_KV.get('tg:' + login)

@@ -1213,6 +1213,7 @@ export default function App() {
 
   const dbRef = useRef(db)
   dbRef.current = db
+  const pendingOpenRef = useRef(null)
   const activeRef = useRef(activeId)
   activeRef.current = activeId
   const keyCache = useRef(new Map())
@@ -1291,7 +1292,7 @@ export default function App() {
         const data = { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: db.recovery || '' }
         const syncKey = await deriveSyncKey(db.sk)
         const sblob = await seal(syncKey, data)
-        const body = { login: db.login, sblob }
+        const body = { login: db.login, sblob, username: db.username || '' }
         if (db.recovery) {
           try { body.rblob = await seal(await deriveRecoveryKey(db.recovery, db.login), data) } catch {}
         }
@@ -1589,36 +1590,46 @@ export default function App() {
       }))
     }
 
-    const t = setTimeout(() => { if (!dead) setOnline(true) }, 1500)
-    return () => { dead = true; clearTimeout(t); closers.forEach((c) => c.close()) }
+    setOnline(true)
+    return () => { dead = true; closers.forEach((c) => c.close()) }
   }, [pub, chatsKey, netTick])
 
   // outbox
   useEffect(() => {
-    const iv = setInterval(async () => {
+    let busy = false
+    const flush = async () => {
+      if (busy) return
       const list = dbRef.current.outbox || []
       if (!list.length) return
+      busy = true
       const done = []
       const failed = []
       for (const ev of list) {
         const n = attemptsRef.current[ev.id] || 0
-        if (n >= 6) continue
+        if (n >= 8) continue
         attemptsRef.current[ev.id] = n + 1
         try {
           const ok = await publish(ev)
           if (ok > 0) done.push(ev.id)
-          else if (n + 1 >= 6) failed.push(ev.id)
+          else if (n + 1 >= 8) failed.push(ev.id)
         } catch {
-          if (n + 1 >= 6) failed.push(ev.id)
+          if (n + 1 >= 8) failed.push(ev.id)
         }
       }
+      busy = false
       if (done.length || failed.length) setDb((s) => ({
         ...s,
         outbox: (s.outbox || []).filter((e) => !done.includes(e.id)),
         msgs: Object.fromEntries(Object.entries(s.msgs).map(([k, v]) => [k, done.includes(k) ? { ...v, sent: true, failed: false } : failed.includes(k) ? { ...v, failed: true } : v]))
       }))
-    }, 15000)
-    return () => clearInterval(iv)
+    }
+    flush()
+    const iv = setInterval(flush, 8000)
+    const onOnline = () => flush()
+    const onVis = () => { if (document.visibilityState === 'visible') flush() }
+    window.addEventListener('online', onOnline)
+    document.addEventListener('visibilitychange', onVis)
+    return () => { clearInterval(iv); window.removeEventListener('online', onOnline); document.removeEventListener('visibilitychange', onVis) }
   }, [])
 
   useEffect(() => {
@@ -1906,6 +1917,22 @@ export default function App() {
       if (st === 'failed') { flash('Соединение не установилось'); cleanupCall() }
     }
     pc.onicecandidate = (e) => { if (e.candidate) sendSignal(peer, { t: 'ice', c: e.candidate }) }
+    pc.oniceconnectionstatechange = () => {
+      const s = pc.iceConnectionState
+      if ((s === 'failed' || s === 'disconnected') && !pc.__iceRestart) {
+        pc.__iceRestart = true
+        try { pc.restartIce() } catch {}
+        setTimeout(() => { try { pc.__iceRestart = false } catch {} }, 10000)
+      }
+    }
+    pc.onnegotiationneeded = async () => {
+      try {
+        if (pcRef.current !== pc || !pc.remoteDescription || pc.signalingState !== 'stable') return
+        const offer = await pc.createOffer({ iceRestart: true })
+        await pc.setLocalDescription(offer)
+        await sendSignal(peer, { t: 'offer', sdp: pc.localDescription.sdp, video: !!(callRef.current && callRef.current.video) })
+      } catch {}
+    }
     pc.ontrack = (e) => {
       if (!remoteStreamRef.current) remoteStreamRef.current = new MediaStream()
       remoteStreamRef.current.addTrack(e.track)
@@ -1932,10 +1959,11 @@ export default function App() {
         const kind = s.track && s.track.kind
         const p = s.getParameters()
         p.encodings = p.encodings && p.encodings.length ? p.encodings : [{}]
-        if (kind === 'audio') p.encodings[0].maxBitrate = 128000
+        if (kind === 'audio') p.encodings[0].maxBitrate = 64000
         if (kind === 'video') {
-          p.encodings[0].maxBitrate = 2500000
-          p.encodings[0].maxFramerate = 30
+          p.encodings[0].maxBitrate = 1000000
+          p.encodings[0].maxFramerate = 24
+          try { p.degradationPreference = 'balanced' } catch {}
         }
         s.setParameters(p).catch(() => {})
       } catch {}
@@ -2370,7 +2398,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', sk) },
-        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub: pubHex })
+        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub: pubHex, username: uname })
       })
       if (res.status === 409) { setBusy(''); setAccountMode('login'); return flash('Этот логин уже занят. Переключил на вход — введи пароль.') }
       if (!res.ok) throw new Error('register')
@@ -2787,6 +2815,8 @@ export default function App() {
   }
 
   function openChat(id) {
+    if (!id) return
+    if (!dbRef.current.chats.some((c) => c.id === id)) { pendingOpenRef.current = id; setView('list'); setModal(null); return }
     sfx('open')
     setActiveId(id)
     setView('chat')
@@ -2797,6 +2827,19 @@ export default function App() {
     setAtBottom(true)
     setDb((s) => ({ ...s, unread: { ...(s.unread || {}), [id]: 0 } }))
   }
+
+  // If a chat was requested (e.g. from a notification) before data loaded — open it once ready.
+  useEffect(() => {
+    const id = pendingOpenRef.current
+    if (!id) return
+    if (db.chats.some((c) => c.id === id)) { pendingOpenRef.current = null; openChat(id) }
+    else if (db.sk && db.chats.length) { pendingOpenRef.current = null }
+  }, [db.sk, chatsKey])
+
+  // Never leave the chat view empty (e.g. chat was deleted) — fall back to the list.
+  useEffect(() => {
+    if (view === 'chat' && !active && db.sk) setView('list')
+  }, [view, active, db.sk])
 
   function inviteLink(chat) {
     const n = chat.name ? '.' + encodeURIComponent(chat.name) : ''
