@@ -8,7 +8,7 @@ export const RELAYS = [
   'wss://offchain.pub',
   'wss://relay.nostrcheck.me',
   'wss://nostr.bitcoiner.social',
-  'wss://relay.damus.io',
+  'wss://relay.nostrplebs.com',
   'wss://relay.nostr.net',
   'wss://nostr.land',
   'wss://purplepag.es',
