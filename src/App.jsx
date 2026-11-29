@@ -4591,7 +4591,7 @@ export default function App() {
                   <button className="settings-row" onClick={testPush}>
                     <span>Отправить тестовый пуш</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
-                  <button className="settings-row" onClick={() => { copy('https://corngram.pages.dev/download.html'); flash('Ссылка на приложение скопирована — отправь её другу'); }}>
+                  <button className="settings-row" onClick={() => { copy('https://corngram.pages.dev/download'); flash('Ссылка на приложение скопирована — отправь её другу'); }}>
                     <span>Пригласить в CornGram</span><span className="settings-value">ссылка</span>
                   </button>
                   {!db.login ? (
