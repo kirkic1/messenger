@@ -115,7 +115,8 @@ const normalize = (d) => {
     wallpaper: d.wallpaper !== false,
     transcribe: d.transcribe !== false,
     scheduleGroup: d.scheduleGroup || null,
-    translateTo: d.translateTo || 'ru'
+    translateTo: d.translateTo || 'ru',
+    lastSeen: d.lastSeen || {}
   }
 }
 
@@ -349,8 +350,21 @@ async function compressVideo(url, opts = {}) {
   }
 }
 
-function nameHue(name) {
-  const s = String(name || '?')
+function lastSeenText(ts) {
+  if (!ts) return ''
+  const d = Date.now() - ts
+  if (d < 60000) return 'был(а) только что'
+  const m = Math.floor(d / 60000)
+  if (m < 60) return 'был(а) ' + m + ' мин назад'
+  const h = Math.floor(m / 60)
+  if (h < 24) return 'был(а) ' + h + ' ч назад'
+  const days = Math.floor(h / 24)
+  if (days === 1) return 'был(а) вчера'
+  if (days < 7) return 'был(а) ' + days + ' дн назад'
+  return 'был(а) ' + new Date(ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })
+}
+
+function nameHue(name) {  const s = String(name || '?')
   let h = 0
   for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) % 360
   return h
@@ -837,6 +851,16 @@ function PhotoEditor({ ed, onCancel, onSend }) {
   )
 }
 
+function Dice({ v }) {
+  const n = Math.max(1, Math.min(6, Number(v) || 1))
+  const dots = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] }[n]
+  return (
+    <div className="dice" aria-label={'кубик ' + n}>
+      {Array.from({ length: 9 }).map((_, i) => <span key={i} className={dots.includes(i) ? 'on' : ''} />)}
+    </div>
+  )
+}
+
 function GeoItem({ at }) {
   const z = 15
   const n = Math.pow(2, z)
@@ -1056,6 +1080,7 @@ function MediaItem({ at, sk, onPhoto, onVnote }) {
 
   if (at.kind === 'videonote') return <VideoNote at={at} sk={sk} onExpand={onVnote} />
   if (at.kind === 'geo') return <GeoItem at={at} />
+  if (at.kind === 'dice') return <div className="media dice-media"><Dice v={at.v} /></div>
 
   if (at.kind === 'voice') return <Voice at={at} sk={sk} />
 
@@ -1136,6 +1161,7 @@ export default function App() {
   const [sheet, setSheet] = useState(null)
   const [trans, setTrans] = useState({})
   const [trs, setTrs] = useState({})
+  const [cornRain, setCornRain] = useState(0)
   const [replyTo, setReplyTo] = useState(null)
   const [editing, setEditing] = useState(null)
   const [searchQuery, setSearchQuery] = useState('')
@@ -1385,6 +1411,7 @@ export default function App() {
         setDb((s) => ({ ...s, chats: s.chats.map((c) => (c.id === chatId ? { ...c, avatar: payload.gav } : c)) }))
         return
       }
+      if (payload.x && String(payload.x).includes('🌽')) setCornRain(Date.now())
       if (payload.rd) {
         setDb((s) => {
           const msgs = { ...s.msgs }
@@ -1463,6 +1490,11 @@ export default function App() {
             const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
             if (age > 180) return
             setPresence((prev) => ({ ...prev, [ev.pubkey]: Date.now() }))
+            setDb((s) => {
+              const prev = (s.lastSeen || {})[ev.pubkey] || 0
+              if (Date.now() - prev < 120000) return s
+              return { ...s, lastSeen: { ...(s.lastSeen || {}), [ev.pubkey]: Date.now() } }
+            })
             return
           }
           if (p.ty) {
@@ -1493,6 +1525,7 @@ export default function App() {
             msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, u: p.u, x: p.x, a: p.a, st: p.st, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, rdm: p.rdm, av: p.av, gav: p.gav, fwd: p.fwd }
             return { ...s, chats, unread, avatars, msgs }
           })
+          if (!p.rd && p.x && String(p.x).includes('🌽')) setCornRain(Date.now())
           if (!p.rd && (p.x || p.a?.length || p.st)) {
             setTyping((t) => { if (!t[ev.pubkey]) return t; const c = { ...t }; delete c[ev.pubkey]; return c })
             const c = dbRef.current.chats.find((x) => x.id === chatId)
@@ -2809,6 +2842,7 @@ export default function App() {
   async function send(textArg, attachments) {
     const text = (textArg ?? draft).trim()
     if ((!text && !attachments?.length) || !active || !db.sk) return
+    if (text.includes('🌽')) setCornRain(Date.now())
     setDraft('')
     navigator.vibrate?.(8)
     const reply = replyTo ? { id: replyTo.id, n: replyTo.n || '', x: (replyTo.x || (replyTo.st ? 'стикер' : replyTo.a?.length ? 'вложение' : '')).slice(0, 120), k: replyTo.a?.[0]?.kind || '' } : null
@@ -3482,6 +3516,13 @@ export default function App() {
     send('', [{ kind: 'sticker', path: st.path, k: st.k, name: 'sticker', mime: st.mime || 'image/jpeg', size: st.size || 0 }])
   }
 
+  function sendDice() {
+    setAttachOpen(false)
+    const v = 1 + Math.floor(Math.random() * 6)
+    sfx('tap')
+    send('', [{ kind: 'dice', v }])
+  }
+
   function sendGeo() {
     setAttachOpen(false)
     if (!navigator.geolocation) return flash('Геолокация недоступна')
@@ -4059,7 +4100,7 @@ export default function App() {
               <div className="chat-title-text">
                 <div className="chat-title-name">{active.name}</div>
                 <div className="muted small">
-                {typers.length ? <>{typers[0][1].n} печатает<span className="dots"><i /><i /><i /></span></> : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (peerOnline ? 'в сети' : 'личный чат') : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
+                {typers.length ? <>{typers[0][1].n} печатает<span className="dots"><i /><i /><i /></span></> : active.type === 'saved' ? 'избранное' : active.type === 'channel' ? 'канал' : isDm(active) ? (peerOnline ? 'в сети' : (lastSeenText((db.lastSeen || {})[active.peer]) || 'личный чат')) : `${members.length} участн. · ${online ? 'на связи' : 'подключение…'}`}
               </div>
               </div>
             </div>
@@ -4355,6 +4396,7 @@ export default function App() {
               <button onClick={startRec}><Icon name="mic" size={20} /> Голосовое</button>
               <button onClick={startVnote}><Icon name="circle-video" size={20} /> Видео кружок</button>
               <button onClick={sendGeo}><Icon name="location" size={20} /> Геопозиция</button>
+              <button onClick={sendDice}><Icon name="smile" size={20} /> Кубик 🎲</button>
               <button onClick={() => { setAttachOpen(false); setStickerOpen(true) }}><Icon name="sticker" size={20} /> Стикеры</button>
               <button onClick={() => stickerRef.current?.click()}><Icon name="image" size={20} /> Стикер из фото</button>
             </div>
@@ -5028,6 +5070,13 @@ export default function App() {
         </div>
       )}
 
+      {cornRain ? (
+        <div className="corn-rain" key={cornRain}>
+          {Array.from({ length: 20 }).map((_, i) => (
+            <span key={i} style={{ left: (i * 5.1) + '%', animationDelay: (i * 0.11) + 's', fontSize: (22 + (i % 4) * 9) + 'px', animationDuration: (2.2 + (i % 3) * 0.5) + 's' }}>🌽</span>
+          ))}
+        </div>
+      ) : null}
       {busy && <div className="busy"><span className="spinner" /> {busy}</div>}
       {toast && <div className="toast">{toast}</div>}
     </div>

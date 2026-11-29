@@ -930,6 +930,33 @@ input, textarea { outline: none; }
   font-size: 13.5px; z-index: 100; box-shadow: var(--sh-2); max-width: 88vw; text-align: center;
   animation: toastIn .26s var(--ease-out);
 }
+
+/* ============ dice ============ */
+.dice-media { padding: 6px; }
+.dice {
+  width: 96px; height: 96px; border-radius: 18px;
+  background: linear-gradient(145deg, #fff, #e6ebf4);
+  display: grid; grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 1fr);
+  padding: 14px; gap: 4px;
+  box-shadow: inset 0 -4px 10px rgba(0, 0, 0, .14), 0 8px 20px rgba(0, 0, 0, .35);
+  animation: diceRoll .55s var(--spring) both;
+}
+.dice span { border-radius: 50%; }
+.dice span.on { background: radial-gradient(circle at 34% 32%, #525865, #171a20); }
+@keyframes diceRoll { from { transform: rotate(-22deg) scale(.6); opacity: 0 } to { transform: none; opacity: 1 } }
+
+/* ============ corn rain (easter egg) ============ */
+.corn-rain { position: fixed; inset: 0; pointer-events: none; z-index: 120; overflow: hidden; }
+.corn-rain span {
+  position: absolute; top: -14%;
+  animation-name: cornFall; animation-timing-function: linear; animation-fill-mode: forwards;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, .4));
+}
+@keyframes cornFall {
+  0% { transform: translateY(0) rotate(0deg); opacity: 0 }
+  8% { opacity: 1 }
+  100% { transform: translateY(128vh) rotate(420deg); opacity: .9 }
+}
 .react-row { display: flex; gap: 6px; justify-content: space-between; padding: 4px 2px 12px; }
 .react-btn { font-size: 26px; padding: 6px 8px; border-radius: 12px; transition: transform .18s var(--spring), background .18s; }
 .react-btn:active { transform: scale(1.25); background: var(--panel2); }

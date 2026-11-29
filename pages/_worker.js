@@ -378,6 +378,22 @@ export default {
           await send({ text: '🔐 Меню создателя', reply_markup: adminMenu })
           return json({ ok: true })
         }
+        // Fun commands
+        if (/^\/dice\b/.test(text)) { await send({ text: '🎲 Выпало: ' + (1 + Math.floor(Math.random() * 6)), reply_markup: menu }); return json({ ok: true }) }
+        if (/^\/coin\b/.test(text)) { await send({ text: Math.random() < 0.5 ? '🪙 Орёл' : '🪙 Решка', reply_markup: menu }); return json({ ok: true }) }
+        if (/^\/8ball\b/.test(text)) {
+          const ans = ['Определённо да', 'Скорее да', 'Не могу сказать', 'Скорее нет', 'Определённо нет', 'Спроси позже', 'Даже не думай', 'Всё зависит от тебя']
+          await send({ text: '🎱 ' + ans[Math.floor(Math.random() * ans.length)], reply_markup: menu })
+          return json({ ok: true })
+        }
+        if (/^\/random\b/.test(text)) {
+          const m = text.match(/^\/random\s+(-?\d+)\s+(-?\d+)/)
+          let a = 1, b = 100
+          if (m) { a = parseInt(m[1], 10); b = parseInt(m[2], 10) }
+          if (!(b > a)) b = a + 100
+          await send({ text: '🎯 ' + (a + Math.floor(Math.random() * (b - a + 1))), reply_markup: menu })
+          return json({ ok: true })
+        }
         // Broadcast capture
         if ((await env.PUSH_KV.get('admin:bcast:' + chatId)) === '1') {
           await env.PUSH_KV.delete('admin:bcast:' + chatId)
