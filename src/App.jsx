@@ -3363,7 +3363,10 @@ export default function App() {
 
   function stopVnote() {
     const r = vnoteRecRef.current
-    if (r && r.mr && r.mr.state === 'recording') r.mr.stop()
+    if (r && r.mr && r.mr.state === 'recording') {
+      try { r.mr.requestData() } catch {}
+      setTimeout(() => { try { if (r.mr.state === 'recording') r.mr.stop() } catch {} }, 260)
+    }
   }
   function cancelVnote() {
     if (vnoteRecRef.current) vnoteRecRef.current.cancel()
