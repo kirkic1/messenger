@@ -1162,6 +1162,7 @@ export default function App() {
   const [trans, setTrans] = useState({})
   const [trs, setTrs] = useState({})
   const [fx, setFx] = useState(null)
+  const [maint, setMaint] = useState('')
   function triggerFx(text) {
     const s = String(text || '')
     if (s.includes('🌽')) setFx({ t: 'corn', k: Date.now() })
@@ -1618,6 +1619,14 @@ export default function App() {
       }))
     }, 15000)
     return () => clearInterval(iv)
+  }, [])
+
+  useEffect(() => {
+    let dead = false
+    const load = () => fetch(WORKER + '/status').then((r) => (r.ok ? r.json() : null)).then((d) => { if (!dead && d) setMaint(d.maint ? (d.msg || 'Ведутся технические работы') : '') }).catch(() => {})
+    load()
+    const iv = setInterval(load, 300000)
+    return () => { dead = true; clearInterval(iv) }
   }, [])
 
   useEffect(() => {
@@ -5097,6 +5106,7 @@ export default function App() {
           ))}
         </div>
       ) : null}
+      {maint ? <div className="maint-banner"><Icon name="alert" size={15} /> <span>{maint}</span></div> : null}
       {busy && <div className="busy"><span className="spinner" /> {busy}</div>}
       {toast && <div className="toast">{toast}</div>}
     </div>

@@ -153,6 +153,7 @@ export default {
       await env.PUSH_KV.put(rlKey, String(attempts + 1), { expirationTtl: 600 })
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
+      if ((await env.PUSH_KV.get('blocked:' + login)) === '1') return json({ error: 'blocked' }, 403)
       const token = String((body && body.token) || '')
       const tgId = await env.PUSH_KV.get('tg:' + login)
       const canOtp = !!tgId || !!rec.email
@@ -211,6 +212,7 @@ export default {
       if (!/^\d{6}$/.test(code)) return json({ error: 'bad code' }, 400)
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
+      if ((await env.PUSH_KV.get('blocked:' + login)) === '1') return json({ error: 'blocked' }, 403)
       const failKey = 'otpf:' + login
       const fails = parseInt((await env.PUSH_KV.get(failKey)) || '0', 10)
       if (fails >= 6) return json({ error: 'too many attempts' }, 429)
@@ -244,7 +246,14 @@ export default {
       await env.PUSH_KV.put(rlKey, String(attempts + 1), { expirationTtl: 600 })
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
+      if ((await env.PUSH_KV.get('blocked:' + login)) === '1') return json({ error: 'blocked' }, 403)
       return json({ rblob: rec.rblob || '' })
+    }
+
+    // Public status (maintenance banner) — no auth.
+    if (request.method === 'GET' && url.pathname === '/status') {
+      const m = env.PUSH_KV ? await env.PUSH_KV.get('maint', 'json').catch(() => null) : null
+      return json({ maint: !!(m && m.on), msg: (m && m.msg) || '' })
     }
 
     // Public update endpoints: serve the latest APK through Cloudflare so it is
@@ -307,13 +316,16 @@ export default {
       }
       const adminMenu = {
         inline_keyboard: [
-          [{ text: '📊 Статистика', callback_data: 'adm:stats' }, { text: '👥 Аккаунты', callback_data: 'adm:users' }],
+          [{ text: '📊 Статистика', callback_data: 'adm:stats' }, { text: '👥 Аккаунты', callback_data: 'adm:users:0' }],
+          [{ text: '🔎 Найти юзера', callback_data: 'adm:find' }, { text: '📈 Активность', callback_data: 'adm:act' }],
           [{ text: '📢 Рассылка всем', callback_data: 'adm:broadcast' }],
-          [{ text: '🔗 Ссылка на приложение', callback_data: 'adm:link' }],
-          [{ text: '🧹 Сбросить лимиты', callback_data: 'adm:cache' }],
-          [{ text: 'ℹ️ Помощь', callback_data: 'adm:help' }]
+          [{ text: '🛠 Обслуживание', callback_data: 'adm:maint' }, { text: '🧹 Сбросить лимиты', callback_data: 'adm:cache' }],
+          [{ text: '🎉 Приколы', callback_data: 'adm:fun' }, { text: '🔗 Привязки TG', callback_data: 'adm:tglist' }],
+          [{ text: '🔗 Ссылка', callback_data: 'adm:link' }, { text: '❓ Помощь', callback_data: 'adm:help' }]
         ]
       }
+      const backHome = [{ text: '⬅️ В меню', callback_data: 'adm:home' }]
+      const fmtD = (ts) => ts ? new Date(ts).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'
 
       // Inline button presses (creator menu)
       const cb = update && update.callback_query
@@ -324,30 +336,187 @@ export default {
         const isAdmin = cid && (await env.PUSH_KV.get('admin:' + cid)) === '1'
         if (!isAdmin) return json({ ok: true })
         const send = (payload) => tgApi(env, 'sendMessage', { chat_id: cid, ...payload }).catch(() => {})
-        if (data === 'adm:stats') {
+        const editOrSend = async (payload) => {
+          if (cb.message && cb.message.message_id) {
+            const r = await tgApi(env, 'editMessageText', { chat_id: cid, message_id: cb.message.message_id, ...payload }).catch(() => null)
+            if (r && r.ok) return
+          }
+          await send(payload)
+        }
+        const cardFor = async (login) => {
+          const rec = await env.PUSH_KV.get('acct:' + login, 'json').catch(() => null)
+          if (!rec) return { text: '❌ Аккаунт «' + login + '» не найден.', reply_markup: { inline_keyboard: [[{ text: '👥 Аккаунты', callback_data: 'adm:users:0' }], backHome] } }
+          const tgId = await env.PUSH_KV.get('tg:' + login)
+          const blocked = (await env.PUSH_KV.get('blocked:' + login)) === '1'
+          const txt = [
+            '👤 Аккаунт «' + login + '»',
+            'Статус: ' + (blocked ? '🚫 заблокирован' : '✅ активен'),
+            'Почта: ' + (rec.email ? maskEmail(rec.email) : '—'),
+            'OTP: ' + (rec.otp ? 'включён' : 'выключен'),
+            'Telegram: ' + (tgId ? 'привязан' : 'нет'),
+            'Обновлён: ' + fmtD(rec.updatedAt),
+            'Ключ: ' + String(rec.pub || '').slice(0, 12) + '…'
+          ].join('\n')
+          return {
+            text: txt,
+            reply_markup: { inline_keyboard: [
+              [{ text: '🔑 Код входа', callback_data: 'adm:ucode:' + login }, { text: '🧹 Лимиты', callback_data: 'adm:ulimits:' + login }],
+              [blocked ? { text: '✅ Разблокировать', callback_data: 'adm:uunblock:' + login } : { text: '🚫 Заблокировать', callback_data: 'adm:ublock:' + login }, { text: '🔌 Отвязать TG', callback_data: 'adm:uunlink:' + login }],
+              [{ text: '🔗 Привязать TG', callback_data: 'adm:utglink:' + login }],
+              [{ text: '🗑 Удалить', callback_data: 'adm:ukill:' + login }],
+              backHome
+            ] }
+          }
+        }
+        if (data === 'adm:home') {
+          await editOrSend({ text: '🔐 Меню создателя CornGram', reply_markup: adminMenu })
+        } else if (data === 'adm:stats') {
           const accts = await env.PUSH_KV.list({ prefix: 'acct:', limit: 1000 })
           const tgs = await env.PUSH_KV.list({ prefix: 'tg:', limit: 1000 })
-          await send({ text: `📊 Статистика CornGram\n\nАккаунтов: ${accts.keys.length}\nПривязано к Telegram: ${tgs.keys.length}`, reply_markup: adminMenu })
-        } else if (data === 'adm:users') {
-          const accts = await env.PUSH_KV.list({ prefix: 'acct:', limit: 30 })
+          const blocked = await env.PUSH_KV.list({ prefix: 'blocked:', limit: 1000 })
+          const today = new Date().toISOString().slice(0, 10)
+          const regToday = parseInt((await env.PUSH_KV.get('stat:reg:' + today)) || '0', 10)
+          const regAll = parseInt((await env.PUSH_KV.get('stat:reg:all')) || '0', 10)
+          const m = await env.PUSH_KV.get('maint', 'json').catch(() => null)
+          await editOrSend({
+            text: [
+              '📊 Статистика CornGram',
+              '',
+              '👥 Аккаунтов: ' + accts.keys.length,
+              '🔗 Привязано к Telegram: ' + tgs.keys.length,
+              '🚫 Заблокировано: ' + blocked.keys.length,
+              '📝 Регистраций сегодня: ' + regToday,
+              '📈 Регистраций всего: ' + regAll,
+              '🛠 Обслуживание: ' + (m && m.on ? 'ВКЛ' : 'выкл'),
+              '⏱ ' + new Date().toLocaleString('ru-RU')
+            ].join('\n'),
+            reply_markup: { inline_keyboard: [[{ text: '🔄 Обновить', callback_data: 'adm:stats' }], backHome] }
+          })
+        } else if (data.startsWith('adm:users')) {
+          const page = Math.max(0, parseInt(data.split(':')[2] || '0', 10) || 0)
+          const per = 8
+          const accts = await env.PUSH_KV.list({ prefix: 'acct:', limit: 1000 })
+          const logins = accts.keys.map((k) => k.name.slice(5)).sort()
+          const slice = logins.slice(page * per, page * per + per)
+          const rows = slice.map((l) => [{ text: '👤 ' + l, callback_data: 'adm:u:' + l }])
+          const nav = []
+          if (page > 0) nav.push({ text: '⬅️', callback_data: 'adm:users:' + (page - 1) })
+          nav.push({ text: (page + 1) + ' / ' + Math.max(1, Math.ceil(logins.length / per)), callback_data: 'adm:noop' })
+          if ((page + 1) * per < logins.length) nav.push({ text: '➡️', callback_data: 'adm:users:' + (page + 1) })
+          if (nav.length) rows.push(nav)
+          rows.push(backHome)
+          await editOrSend({ text: '👥 Аккаунты: ' + logins.length + ' (стр. ' + (page + 1) + ')', reply_markup: { inline_keyboard: rows } })
+        } else if (data.startsWith('adm:u:')) {
+          await editOrSend(await cardFor(data.slice(6)))
+        } else if (data.startsWith('adm:ublock:')) {
+          const login = data.slice(11)
+          await env.PUSH_KV.put('blocked:' + login, '1')
+          await editOrSend(await cardFor(login))
+        } else if (data.startsWith('adm:uunblock:')) {
+          const login = data.slice(13)
+          await env.PUSH_KV.delete('blocked:' + login)
+          await editOrSend(await cardFor(login))
+        } else if (data.startsWith('adm:uunlink:')) {
+          const login = data.slice(12)
+          await env.PUSH_KV.delete('tg:' + login)
+          await editOrSend(await cardFor(login))
+        } else if (data.startsWith('adm:utglink:')) {
+          const login = data.slice(12)
+          await env.PUSH_KV.put('admin:tglink:' + cid, login, { expirationTtl: 600 })
+          await send({ text: '🔗 Пришли числовой chat id Telegram для аккаунта «' + login + '» (список — «Привязки TG»). Отмена — /cancel.' })
+        } else if (data === 'adm:tglist') {
+          const tgs = await env.PUSH_KV.list({ prefix: 'tg:', limit: 1000 })
           const lines = []
-          for (const k of accts.keys) {
-            const rec = await env.PUSH_KV.get(k.name, 'json').catch(() => null)
-            lines.push('• ' + k.name.slice(5) + (rec && rec.email ? ' · ' + maskEmail(rec.email) : '') + (rec && rec.updatedAt ? ' · ' + new Date(rec.updatedAt).toLocaleDateString('ru-RU') : ''))
+          for (const k of tgs.keys) { const v = await env.PUSH_KV.get(k.name); lines.push('• ' + k.name.slice(3) + ' → ' + v) }
+          await editOrSend({ text: '🔗 Привязки Telegram (' + tgs.keys.length + '):\n' + (lines.slice(0, 40).join('\n') || 'нет'), reply_markup: { inline_keyboard: [[{ text: '🔄 Обновить', callback_data: 'adm:tglist' }], backHome] } })
+        } else if (data.startsWith('adm:ulimits:')) {
+          const login = data.slice(12)
+          for (const p of ['rl:', 'otprl:', 'otpf:', 'rc:']) await env.PUSH_KV.delete(p + login)
+          await send({ text: '🧹 Лимиты для «' + login + '» сброшены.', reply_markup: { inline_keyboard: [[{ text: '⬅️ К аккаунту', callback_data: 'adm:u:' + login }], backHome] } })
+        } else if (data.startsWith('adm:ucode:')) {
+          const login = data.slice(10)
+          const rec = await env.PUSH_KV.get('acct:' + login, 'json').catch(() => null)
+          const tgId = await env.PUSH_KV.get('tg:' + login)
+          if (!rec) { await send({ text: '❌ Аккаунт не найден.' }) }
+          else if (!tgId && !rec.email) { await send({ text: '⚠️ У аккаунта нет ни Telegram, ни почты для отправки кода.' }) }
+          else {
+            const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000))
+            await env.PUSH_KV.put('otp:' + login, JSON.stringify({ h: await sha256Hex(code), exp: Date.now() + 600000 }), { expirationTtl: 600 })
+            let ok = false
+            if (tgId) { const s = await tgApi(env, 'sendMessage', { chat_id: Number(tgId), text: 'Код входа в мессенджер: ' + code + '\nДействует 10 минут.' }); ok = !!(s && s.ok) }
+            else ok = await sendEmail(env, rec.email, 'Код входа в мессенджер', '<div style="font-family:sans-serif"><p>Код для входа:</p><p style="font-size:28px;font-weight:700;letter-spacing:4px">' + code + '</p><p>Код действует 10 минут.</p></div>')
+            await send({ text: ok ? ('🔑 Код отправлен (' + (tgId ? 'Telegram' : maskEmail(rec.email)) + ').') : '⚠️ Не удалось отправить код.', reply_markup: { inline_keyboard: [[{ text: '⬅️ К аккаунту', callback_data: 'adm:u:' + login }], backHome] } })
           }
-          await send({ text: '👥 Аккаунты (до 30):\n' + (lines.join('\n') || 'нет'), reply_markup: adminMenu })
+        } else if (data.startsWith('adm:ukill2:')) {
+          const login = data.slice(11)
+          const rec = await env.PUSH_KV.get('acct:' + login, 'json').catch(() => null)
+          await env.PUSH_KV.delete('acct:' + login)
+          await env.PUSH_KV.delete('tg:' + login)
+          await env.PUSH_KV.delete('trust:' + login)
+          await env.PUSH_KV.delete('blocked:' + login)
+          await env.PUSH_KV.delete('otp:' + login)
+          if (rec && rec.pub) { await env.PUSH_KV.delete('sub:' + rec.pub); await env.PUSH_KV.delete('fcm:' + rec.pub) }
+          await editOrSend({ text: '🗑 Аккаунт «' + login + '» удалён.', reply_markup: { inline_keyboard: [[{ text: '👥 Аккаунты', callback_data: 'adm:users:0' }], backHome] } })
+        } else if (data.startsWith('adm:ukill:')) {
+          const login = data.slice(10)
+          await editOrSend({ text: '🗑 Удалить аккаунт «' + login + '»? Это необратимо.', reply_markup: { inline_keyboard: [[{ text: '✅ Да, удалить', callback_data: 'adm:ukill2:' + login }], [{ text: 'Отмена', callback_data: 'adm:u:' + login }]] } })
+        } else if (data === 'adm:find') {
+          await env.PUSH_KV.put('admin:find:' + cid, '1', { expirationTtl: 600 })
+          await send({ text: '🔎 Отправь логин аккаунта следующим сообщением (например: test532896). Отмена — /cancel.' })
+        } else if (data === 'adm:act') {
+          const list = await env.PUSH_KV.list({ prefix: 'stat:log:', limit: 1000 })
+          const keys = list.keys.map((k) => k.name).sort().slice(-15).reverse()
+          const lines = keys.map((k) => { const p = k.split(':'); return '• ' + p[3] + ' — ' + fmtD(Number(p[2])) })
+          await editOrSend({ text: '📈 Последние регистрации:\n' + (lines.join('\n') || 'пока нет'), reply_markup: { inline_keyboard: [[{ text: '🔄 Обновить', callback_data: 'adm:act' }], backHome] } })
         } else if (data === 'adm:broadcast') {
           await env.PUSH_KV.put('admin:bcast:' + cid, '1', { expirationTtl: 600 })
           await send({ text: '📢 Отправь текст для рассылки следующим сообщением (в течение 10 минут). Отмена — /cancel.' })
-        } else if (data === 'adm:link') {
-          await send({ text: '🔗 Ссылка на приложение:\n' + DOWNLOAD_URL, reply_markup: adminMenu })
+        } else if (data === 'adm:maint') {
+          const m = await env.PUSH_KV.get('maint', 'json').catch(() => null)
+          await editOrSend({ text: '🛠 Режим обслуживания: ' + (m && m.on ? 'ВКЛ' : 'выкл') + (m && m.msg ? ('\nТекст: ' + m.msg) : '') + '\n\nКогда включён, приложение показывает предупреждение.', reply_markup: { inline_keyboard: [[{ text: '🟢 Включить', callback_data: 'adm:maint:on' }, { text: '⚪️ Выключить', callback_data: 'adm:maint:off' }], backHome] } })
+        } else if (data === 'adm:maint:on') {
+          await env.PUSH_KV.put('maint', JSON.stringify({ on: true, msg: 'Ведутся технические работы. Скоро вернёмся 🌽', ts: Date.now() }))
+          await editOrSend({ text: '🛠 Режим обслуживания ВКЛЮЧЁН.', reply_markup: { inline_keyboard: [[{ text: '⬅️ Назад', callback_data: 'adm:maint' }], backHome] } })
+        } else if (data === 'adm:maint:off') {
+          await env.PUSH_KV.put('maint', JSON.stringify({ on: false, msg: '', ts: Date.now() }))
+          await editOrSend({ text: '🛠 Режим обслуживания выключен.', reply_markup: { inline_keyboard: [[{ text: '⬅️ Назад', callback_data: 'adm:maint' }], backHome] } })
         } else if (data === 'adm:cache') {
-          const list = await env.PUSH_KV.list({ prefix: 'rl:', limit: 1000 })
           let n = 0
-          for (const k of list.keys) { await env.PUSH_KV.delete(k.name); n++ }
-          await send({ text: '🧹 Сброшено лимитов: ' + n, reply_markup: adminMenu })
+          for (const p of ['rl:', 'otprl:', 'otpf:', 'rc:', 'rl:tr:', 'rl:ai:', 'rl:translate:']) {
+            const list = await env.PUSH_KV.list({ prefix: p, limit: 1000 })
+            for (const k of list.keys) { await env.PUSH_KV.delete(k.name); n++ }
+          }
+          await editOrSend({ text: '🧹 Сброшено лимитов: ' + n, reply_markup: { inline_keyboard: [backHome] } })
+        } else if (data === 'adm:fun') {
+          await editOrSend({ text: '🎉 Приколы и мелочи:', reply_markup: { inline_keyboard: [
+            [{ text: '🎲 Кубик', callback_data: 'adm:f:dice' }, { text: '🪙 Монетка', callback_data: 'adm:f:coin' }],
+            [{ text: '🎱 Шар', callback_data: 'adm:f:8ball' }, { text: '🎯 Число', callback_data: 'adm:f:random' }],
+            [{ text: '🌽 Прогноз', callback_data: 'adm:f:corn' }, { text: '😄 Факт', callback_data: 'adm:f:fact' }],
+            [{ text: '🎨 Цвет дня', callback_data: 'adm:f:color' }, { text: '🔐 Пароль', callback_data: 'adm:f:pass' }],
+            [{ text: '🍀 Пожелание', callback_data: 'adm:f:wish' }],
+            backHome
+          ] } })
+        } else if (data.startsWith('adm:f:')) {
+          const k = data.slice(6)
+          let t = ''
+          if (k === 'dice') t = '🎲 Выпало: ' + (1 + Math.floor(Math.random() * 6))
+          else if (k === 'coin') t = Math.random() < 0.5 ? '🪙 Орёл' : '🪙 Решка'
+          else if (k === '8ball') { const a = ['Определённо да', 'Скорее да', 'Не могу сказать', 'Скорее нет', 'Определённо нет', 'Спроси позже', 'Даже не думай', 'Всё зависит от тебя']; t = '🎱 ' + a[Math.floor(Math.random() * a.length)] }
+          else if (k === 'random') t = '🎯 ' + (1 + Math.floor(Math.random() * 100))
+          else if (k === 'corn') { const a = ['День сложится ровно и сладко, как початок 🌽', 'Ждёт урожай хороших новостей', 'Не лузгай — действуй', 'Тянись к солнцу, как кукуруза', 'Отличный день для большого дела', 'Попкорн-настроение: лёгкое и взрывное']; t = '🌽 Кукурузный прогноз:\n' + a[Math.floor(Math.random() * a.length)] }
+          else if (k === 'fact') { const a = ['Кукурузу выращивают уже более 9000 лет.', 'В початке кукурузы обычно чётное число рядов зёрен.', 'Молния в 5 раз горячее поверхности Солнца.', 'У осьминога три сердца.', 'Бананы — это ягоды, а малина — нет.', 'Мёд не портится тысячелетиями.']; t = '😄 ' + a[Math.floor(Math.random() * a.length)] }
+          else if (k === 'color') { t = '🎨 Цвет дня: #' + Array.from(crypto.getRandomValues(new Uint8Array(3))).map((b) => b.toString(16).padStart(2, '0')).join('') }
+          else if (k === 'pass') { const ch = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'; t = '🔐 Пароль: ' + Array.from(crypto.getRandomValues(new Uint8Array(16))).map((b) => ch[b % ch.length]).join('') }
+          else if (k === 'wish') { const a = ['Пусть всё получится!', 'Ты справишься 💪', 'Хорошего дня и вкусного кофе', 'Пусть удача будет рядом', 'Сегодня твой день 🌽']; t = '🍀 ' + a[Math.floor(Math.random() * a.length)] }
+          await send({ text: t, reply_markup: { inline_keyboard: [[{ text: '🎉 Ещё', callback_data: 'adm:f:' + k }], [{ text: '⬅️ Назад', callback_data: 'adm:fun' }], backHome] } })
+        } else if (data === 'adm:link') {
+          await editOrSend({ text: '🔗 Ссылка на приложение:\n' + DOWNLOAD_URL, reply_markup: { inline_keyboard: [[{ text: '📥 Открыть страницу', url: DOWNLOAD_URL }], backHome] } })
+        } else if (data === 'adm:help') {
+          await editOrSend({ text: '❓ Команды создателя:\n/admin <пароль> — открыть меню\n/panel — открыть меню\n/cancel — отмена\n\nКнопки: статистика, аккаунты (блок/удаление/код/лимиты), поиск, активность, рассылка, обслуживание, приколы.', reply_markup: { inline_keyboard: [backHome] } })
+        } else if (data === 'adm:noop') {
+          // страница-индикатор, действий не требует
         } else {
-          await send({ text: '🔐 Меню создателя\n\n/admin <пароль> — открыть доступ\n/panel — открыть меню', reply_markup: adminMenu })
+          await send({ text: '🔐 Меню создателя', reply_markup: adminMenu })
         }
         return json({ ok: true })
       }
@@ -371,11 +540,29 @@ export default {
         }
         if (/^\/cancel\b/.test(text)) {
           await env.PUSH_KV.delete('admin:bcast:' + chatId)
+          await env.PUSH_KV.delete('admin:find:' + chatId)
+          await env.PUSH_KV.delete('admin:tglink:' + chatId)
           await send({ text: 'Отменено.', reply_markup: menu })
+          return json({ ok: true })
+        }
+        if (/^\/admin\b/.test(text)) {
+          await send({ text: '🔐 Введи пароль: /admin <пароль>' })
           return json({ ok: true })
         }
         if (/^\/panel\b/.test(text) && (await env.PUSH_KV.get('admin:' + chatId)) === '1') {
           await send({ text: '🔐 Меню создателя', reply_markup: adminMenu })
+          return json({ ok: true })
+        }
+        // Find-user capture
+        if ((await env.PUSH_KV.get('admin:find:' + chatId)) === '1') {
+          await env.PUSH_KV.delete('admin:find:' + chatId)
+          const login = text.trim().toLowerCase().replace(/^@/, '')
+          if (!/^[a-z0-9_]{3,24}$/.test(login)) { await send({ text: '⚠️ Неверный логин.', reply_markup: adminMenu }); return json({ ok: true }) }
+          const rec = await env.PUSH_KV.get('acct:' + login, 'json').catch(() => null)
+          if (!rec) { await send({ text: '❌ Аккаунт «' + login + '» не найден.', reply_markup: adminMenu }); return json({ ok: true }) }
+          const tgId = await env.PUSH_KV.get('tg:' + login)
+          const blocked = (await env.PUSH_KV.get('blocked:' + login)) === '1'
+          await send({ text: '👤 «' + login + '»\nСтатус: ' + (blocked ? '🚫 заблокирован' : '✅ активен') + '\nПочта: ' + (rec.email ? maskEmail(rec.email) : '—') + '\nTelegram: ' + (tgId ? 'привязан' : 'нет') + '\nОбновлён: ' + fmtD(rec.updatedAt), reply_markup: { inline_keyboard: [[{ text: '🚫 Заблокировать', callback_data: 'adm:ublock:' + login }, { text: '🔑 Код', callback_data: 'adm:ucode:' + login }], [{ text: '🗑 Удалить', callback_data: 'adm:ukill:' + login }], backHome] } })
           return json({ ok: true })
         }
         // Fun commands
@@ -392,6 +579,18 @@ export default {
           if (m) { a = parseInt(m[1], 10); b = parseInt(m[2], 10) }
           if (!(b > a)) b = a + 100
           await send({ text: '🎯 ' + (a + Math.floor(Math.random() * (b - a + 1))), reply_markup: menu })
+          return json({ ok: true })
+        }
+        // TG-link capture (creator)
+        if (await env.PUSH_KV.get('admin:tglink:' + chatId)) {
+          const login = await env.PUSH_KV.get('admin:tglink:' + chatId)
+          await env.PUSH_KV.delete('admin:tglink:' + chatId)
+          const cidTxt = text.trim()
+          const rec = await env.PUSH_KV.get('acct:' + login, 'json').catch(() => null)
+          if (!/^-?\d{5,20}$/.test(cidTxt)) { await send({ text: '⚠️ Нужен числовой chat id.', reply_markup: adminMenu }); return json({ ok: true }) }
+          if (!rec) { await send({ text: '❌ Аккаунт не найден.', reply_markup: adminMenu }); return json({ ok: true }) }
+          await env.PUSH_KV.put('tg:' + login, cidTxt)
+          await send({ text: '✅ Telegram привязан к «' + login + '».', reply_markup: adminMenu })
           return json({ ok: true })
         }
         // Broadcast capture
@@ -594,6 +793,13 @@ export default {
       const exists = await env.PUSH_KV.get(key)
       if (exists) return json({ error: 'login taken' }, 409)
       await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || '', email: normEmail(body.email), otp: body.otp === true, pub, updatedAt: Date.now() }))
+      try {
+        const day = new Date().toISOString().slice(0, 10)
+        const dk = 'stat:reg:' + day
+        await env.PUSH_KV.put(dk, String(parseInt((await env.PUSH_KV.get(dk)) || '0', 10) + 1), { expirationTtl: 60 * 60 * 24 * 45 })
+        await env.PUSH_KV.put('stat:reg:all', String(parseInt((await env.PUSH_KV.get('stat:reg:all')) || '0', 10) + 1))
+        await env.PUSH_KV.put('stat:log:' + String(Date.now()).padStart(16, '0') + ':' + login, '1', { expirationTtl: 60 * 60 * 24 * 30 })
+      } catch {}
       return json({ ok: true })
     }
 
