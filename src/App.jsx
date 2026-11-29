@@ -1355,8 +1355,10 @@ export default function App() {
   }
   useEffect(() => {
     checkUpdate(false)
-    const t = setInterval(() => checkUpdate(false), 3 * 60 * 60 * 1000)
-    return () => clearInterval(t)
+    const t = setInterval(() => checkUpdate(false), 30 * 60 * 1000)
+    const onVis = () => { if (document.visibilityState === 'visible') checkUpdate(false) }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis) }
   }, [])
   useEffect(() => {
     if (!atBottom) return
