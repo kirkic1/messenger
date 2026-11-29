@@ -1267,6 +1267,7 @@ export default function App() {
   const photoRef = useRef(null)
   const fileRef = useRef(null)
   const recRef = useRef(null)
+  const stopRecReqRef = useRef(false)
 
   const pub = db.sk ? getPublicKey(hexToBytes(db.sk)) : null
   const active = db.chats.find((c) => c.id === activeId) || null
@@ -3864,6 +3865,10 @@ export default function App() {
       await new Promise((r) => setTimeout(r, 280))
       mr.start(250)
       recRef.current = { mr, started, cancel: () => { cancelled = true } }
+      if (stopRecReqRef.current) {
+        stopRecReqRef.current = false
+        setTimeout(() => { try { if (mr.state === 'recording') mr.stop() } catch {} }, 260)
+      }
       setRecording(true)
       setRecSec(0)
       recRef.current.timer = setInterval(() => setRecSec(Math.floor((Date.now() - started) / 1000)), 400)
@@ -3879,6 +3884,8 @@ export default function App() {
       // Flush the buffer and let the recorder capture the trailing audio so the end is not cut off.
       try { r.mr.requestData() } catch {}
       setTimeout(() => { try { if (r.mr.state === 'recording') r.mr.stop() } catch {} }, 260)
+    } else {
+      stopRecReqRef.current = true
     }
   }
   function cancelRec() {
