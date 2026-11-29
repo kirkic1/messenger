@@ -259,19 +259,32 @@ export default {
     // Public update endpoints: serve the latest APK through Cloudflare so it is
     // reachable from anywhere (GitHub can be slow/blocked for some Russian ISPs).
     if (request.method === 'GET' && url.pathname === '/latest') {
-      // Prefer the exact build commit (version.txt uploaded with the APK).
       let sha = ''
+      let size = 0
+      let lastMod = ''
+      // Prefer the static assets deployed with the worker (fast, no GitHub dependency).
+      try {
+        const req = new Request(new URL('/version.txt', url.origin))
+        const vr = env.ASSETS ? await env.ASSETS.fetch(req) : await fetch(req)
+        if (vr.ok) sha = (await vr.text()).trim().slice(0, 64)
+      } catch {}
+      try {
+        const req = new Request(new URL('/messenger.apk', url.origin), { method: 'HEAD' })
+        const ar = env.ASSETS ? await env.ASSETS.fetch(req) : await fetch(req)
+        if (ar.ok) { size = Number(ar.headers.get('content-length') || 0); lastMod = ar.headers.get('last-modified') || '' }
+      } catch {}
+      if (sha || size) return json({ version: lastMod, sha, size, url: url.origin + '/messenger.apk' })
+      // Fallback: GitHub release.
       try {
         const vr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt', { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow' })
         if (vr.ok) sha = (await vr.text()).trim().slice(0, 64)
       } catch {}
-      // Prefer the asset's Last-Modified (no GitHub API rate limit).
       try {
         const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk', { method: 'HEAD', redirect: 'follow' })
         if (r.ok) {
-          const lastMod = r.headers.get('last-modified') || ''
-          const size = Number(r.headers.get('content-length') || 0)
-          if (sha || lastMod) return json({ version: lastMod || '', sha: sha || '', size, url: url.origin + '/apk' })
+          lastMod = r.headers.get('last-modified') || ''
+          size = Number(r.headers.get('content-length') || 0)
+          if (sha || lastMod) return json({ version: lastMod, sha, size, url: url.origin + '/apk' })
         }
       } catch {}
       try {
@@ -281,24 +294,33 @@ export default {
         if (!r.ok) return json({ error: 'latest', status: r.status }, 502)
         const rel = await r.json()
         const asset = (rel.assets || [])[0] || {}
-        return json({ version: rel.updated_at || rel.published_at || '', size: asset.size || 0, url: url.origin + '/apk' })
+        return json({ version: rel.updated_at || rel.published_at || '', sha: '', size: asset.size || 0, url: url.origin + '/apk' })
       } catch {
         return json({ error: 'latest failed' }, 502)
       }
     }
 
     if (request.method === 'GET' && url.pathname === '/apk') {
+      // Static APK deployed with the worker — served straight from Cloudflare's CDN.
+      try {
+        const req = new Request(new URL('/messenger.apk', url.origin))
+        const ar = env.ASSETS ? await env.ASSETS.fetch(req) : await fetch(req)
+        if (ar.ok) {
+          const headers = new Headers(ar.headers)
+          headers.set('Content-Disposition', 'attachment; filename="messenger.apk"')
+          return new Response(ar.body, { headers })
+        }
+      } catch {}
+      // Fallback: proxy GitHub.
       const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk', { redirect: 'follow' })
       if (!r.ok) return json({ error: 'apk', status: r.status }, 502)
-      const headers = {
-        ...CORS,
-        'Content-Type': 'application/vnd.android.package-archive',
-        'Content-Disposition': 'attachment; filename="messenger.apk"',
-        'Cache-Control': 'no-store'
-      }
-      const len = r.headers.get('content-length')
-      if (len) headers['Content-Length'] = len
-      return new Response(r.body, { headers })
+      return new Response(r.body, {
+        headers: {
+          ...CORS,
+          'Content-Type': 'application/vnd.android.package-archive',
+          'Content-Disposition': 'attachment; filename="messenger.apk"'
+        }
+      })
     }
 
     // Telegram bot webhook: menu with buttons + account linking.
