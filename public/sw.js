@@ -14,10 +14,13 @@ self.addEventListener('push', (e) => {
   let d = {}
   try { d = e.data ? e.data.json() : {} } catch {}
   e.waitUntil((async () => {
+    let visible = false
     try {
       const clients = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-      if (clients.some((c) => c.visibilityState === 'visible')) return
+      visible = clients.some((c) => c.visibilityState === 'visible')
+      for (const c of clients) { try { c.postMessage({ refresh: true }) } catch {} }
     } catch {}
+    if (visible) return
     await self.registration.showNotification(d.title || 'Новое сообщение', {
       body: d.body || '',
       tag: d.tag || 'msg',

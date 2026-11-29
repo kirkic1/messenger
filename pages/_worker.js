@@ -716,6 +716,29 @@ export default {
       if (Array.isArray(prev) && prev.length) await env.PUSH_KV.delete(key)
       return json({ items: Array.isArray(prev) ? prev : [] })
     }
+
+    // Reliable DM delivery fallback: sender queues the signed event, recipient polls for it.
+    if (request.method === 'POST' && url.pathname === '/msg/send') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const to = String((body && body.to) || '')
+      if (!/^[0-9a-f]{64}$/.test(to)) return json({ error: 'bad to' }, 400)
+      if (!body || !body.ev || !body.ev.id) return json({ error: 'bad data' }, 400)
+      const key = 'msgq:' + to
+      const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
+      const list = Array.isArray(prev) ? prev : []
+      if (!list.some((x) => x && x.id === body.ev.id)) list.push(body.ev)
+      await env.PUSH_KV.put(key, JSON.stringify(list.slice(-60)), { expirationTtl: 600 })
+      return json({ ok: true })
+    }
+    if (request.method === 'POST' && url.pathname === '/msg/poll') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      const key = 'msgq:' + pub
+      const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
+      if (Array.isArray(prev) && prev.length) await env.PUSH_KV.delete(key)
+      return json({ items: Array.isArray(prev) ? prev : [] })
+    }
     // Voice transcription via Groq Whisper (key stored as a worker secret).
     if (request.method === 'POST' && url.pathname === '/transcribe') {
       if (!env.GROQ_KEY) return json({ error: 'transcribe not configured' }, 500)

@@ -1505,74 +1505,7 @@ export default function App() {
     }
 
     closers.push(pool.subscribeMany(activeRelays(), { kinds: [4], '#p': [pub], limit: 300 }, {
-      onevent: async (ev) => {
-        if (dead || dbRef.current.msgs[ev.id]) return
-        try {
-          const p = JSON.parse(await nip04Decrypt(sk, ev.pubkey, ev.content))
-          if (ev.pubkey === pub && !p.call) return
-          if (p.inv && p.inv.id && p.inv.key) {            setDb((s) => (s.chats.some((c) => c.id === p.inv.id) ? s : { ...s, chats: [{ id: p.inv.id, key: p.inv.key, name: p.inv.name || 'Чат', type: p.inv.type === 'channel' ? 'channel' : 'group', ts: Date.now() }, ...s.chats] }))
-            flash('Приглашение: «' + (p.inv.name || 'чат') + '»')
-            return
-          }
-          const chatId = dmId(ev.pubkey)
-          if (p.call) { ingestCall(ev, p); return }
-          if (p.pr) {
-            const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
-            if (age > 180) return
-            if (p.off) {
-              setPresence((prev) => { if (!(ev.pubkey in prev)) return prev; const c = { ...prev }; delete c[ev.pubkey]; return c })
-              setDb((s) => ({ ...s, lastSeen: { ...(s.lastSeen || {}), [ev.pubkey]: Date.now() } }))
-              return
-            }
-            setPresence((prev) => ({ ...prev, [ev.pubkey]: Date.now() }))
-            setDb((s) => {
-              const prev = (s.lastSeen || {})[ev.pubkey] || 0
-              if (Date.now() - prev < 20000) return s
-              return { ...s, lastSeen: { ...(s.lastSeen || {}), [ev.pubkey]: Date.now() } }
-            })
-            return
-          }
-          if (p.ty) {
-            const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
-            if (age > 30) return
-            setTyping((t) => ({ ...t, [ev.pubkey]: { n: p.n || 'Кто-то', until: Date.now() + 4500 } }))
-            return
-          }
-          if (p.av && !p.x && !p.a && !p.st) {
-            setDb((s) => ({ ...s, avatars: { ...(s.avatars || {}), [ev.pubkey]: p.av } }))
-            return
-          }
-          setDb((s) => {
-            if (s.msgs[ev.id]) return s
-            let chats = s.chats
-            if (!chats.some((c) => c.id === chatId)) {
-              chats = [{ id: chatId, type: 'dm', peer: ev.pubkey, name: p.n || short(ev.pubkey), auto: true, ts: Date.now() }, ...chats]
-            } else if (p.n) {
-              chats = chats.map((c) => (c.id === chatId && c.auto !== false ? { ...c, name: p.n } : c))
-            }
-            const unread = { ...(s.unread || {}) }
-            if (activeRef.current !== chatId && !p.re && !p.del && !p.ed && p.pin === undefined && !p.ty && !p.rd) unread[chatId] = (unread[chatId] || 0) + 1
-            const avatars = p.av ? { ...(s.avatars || {}), [ev.pubkey]: p.av } : s.avatars
-            const msgs = { ...s.msgs }
-            if (p.rd) {
-              for (const [id, m] of Object.entries(msgs)) if (m.chatId === chatId && m.rd && m.pub === ev.pubkey) delete msgs[id]
-            }
-            msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, u: p.u, x: p.x, a: p.a, st: p.st, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, rdm: p.rdm, av: p.av, gav: p.gav, fwd: p.fwd }
-            return { ...s, chats, unread, avatars, msgs }
-          })
-          if (!p.rd && p.x) triggerFx(p.x)
-          if (!p.rd && (p.x || p.a?.length || p.st)) {
-            setTyping((t) => { if (!t[ev.pubkey]) return t; const c = { ...t }; delete c[ev.pubkey]; return c })
-            const c = dbRef.current.chats.find((x) => x.id === chatId)
-            if (activeRef.current !== chatId) {
-              flash(`${p.n || 'Сообщение'}: ${(p.x || 'вложение').slice(0, 50)}`)
-              if (!c || !c.muted) beep()
-            }
-            showNotify(chatId, p)
-          }
-          if (!p.rd && activeRef.current === chatId) sendRead()
-        } catch {}
-      }
+      onevent: (ev) => { handleDmEvent(ev) }
     }))
 
     closers.push(pool.subscribeMany(activeRelays(), { kinds: [4], authors: [pub], limit: 300 }, {
@@ -1804,6 +1737,35 @@ export default function App() {
     return () => { dead = true; clearInterval(iv); document.removeEventListener('visibilitychange', onVis) }
   }, [pub, db.sk])
 
+  // Reliable DM delivery: pull messages queued on our worker (works even if relays are flaky).
+  useEffect(() => {
+    if (!pub || !db.sk) return
+    let dead = false
+    let busy = false
+    const poll = async () => {
+      if (dead || busy) return
+      busy = true
+      try {
+        const target = WORKER + '/msg/poll'
+        const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) }, body: '{}' })
+        if (res.ok) {
+          const d = await res.json()
+          for (const ev of (d.items || [])) {
+            if (dead) break
+            if (!ev || !ev.id || !ev.pubkey) continue
+            await handleDmEvent(ev)
+          }
+        }
+      } catch {}
+      busy = false
+    }
+    const iv = setInterval(poll, 5000)
+    poll()
+    const onVis = () => { if (document.visibilityState === 'visible') poll() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { dead = true; clearInterval(iv); document.removeEventListener('visibilitychange', onVis) }
+  }, [pub, db.sk])
+
   // Ringtone melody: loops while there is an incoming call (and a soft dial tone while calling out).
   useEffect(() => {
     if (incoming) { startRing('incoming'); try { navigator.vibrate?.([400, 250, 400, 250, 400]) } catch {} }
@@ -1820,7 +1782,7 @@ export default function App() {
 
   useEffect(() => {
     if (!('serviceWorker' in navigator)) return
-    const onMsg = (e) => { if (e.data?.openChat) { openChat(e.data.openChat) } }
+    const onMsg = (e) => { if (e.data?.openChat) { openChat(e.data.openChat) } else if (e.data?.refresh) { setNetTick((t) => t + 1) } }
     navigator.serviceWorker.addEventListener('message', onMsg)
     return () => navigator.serviceWorker.removeEventListener('message', onMsg)
   }, [])
@@ -1863,8 +1825,10 @@ export default function App() {
       PushNotifications.addListener('registrationError', () => {})
       PushNotifications.addListener('pushNotificationActionPerformed', (a) => {
         const chatId = a && a.notification && a.notification.data && a.notification.data.chatId
+        setNetTick((t) => t + 1)
         if (chatId) openChat(chatId)
       })
+      PushNotifications.addListener('pushNotificationReceived', () => { setNetTick((t) => t + 1) })
       await PushNotifications.register()
     } catch {}
   }
@@ -3051,6 +3015,17 @@ export default function App() {
     } catch {
       if (!ephemeral) setDb((s) => ({ ...s, outbox: [...(s.outbox || []), ev] }))
     }
+    // Reliable delivery fallback for DMs: queue the signed event on our worker too.
+    if (!ephemeral && isDm(chat)) {
+      try {
+        const target = WORKER + '/msg/send'
+        fetch(target, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) },
+          body: JSON.stringify({ to: chat.peer, ev })
+        }).catch(() => {})
+      } catch {}
+    }
   }
 
   async function send(textArg, attachments) {
@@ -3123,6 +3098,79 @@ export default function App() {
     if (!msg || !active) return
     sfx('react')
     await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), re: msg.id, e: emoji || '' })
+  }
+
+  // Handles an incoming DM (kind 4) event — used by the live subscription and the safety-net poll.
+  async function handleDmEvent(ev) {
+    if (dbRef.current.msgs[ev.id]) return
+    const sk = dbRef.current.sk
+    if (!sk) return
+    try {
+      const p = JSON.parse(await nip04Decrypt(sk, ev.pubkey, ev.content))
+      if (ev.pubkey === pub && !p.call) return
+      if (p.inv && p.inv.id && p.inv.key) {
+        setDb((s) => (s.chats.some((c) => c.id === p.inv.id) ? s : { ...s, chats: [{ id: p.inv.id, key: p.inv.key, name: p.inv.name || 'Чат', type: p.inv.type === 'channel' ? 'channel' : 'group', ts: Date.now() }, ...s.chats] }))
+        flash('Приглашение: «' + (p.inv.name || 'чат') + '»')
+        return
+      }
+      const chatId = dmId(ev.pubkey)
+      if (p.call) { ingestCall(ev, p); return }
+      if (p.pr) {
+        const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
+        if (age > 180) return
+        if (p.off) {
+          setPresence((prev) => { if (!(ev.pubkey in prev)) return prev; const c = { ...prev }; delete c[ev.pubkey]; return c })
+          setDb((s) => ({ ...s, lastSeen: { ...(s.lastSeen || {}), [ev.pubkey]: Date.now() } }))
+          return
+        }
+        setPresence((prev) => ({ ...prev, [ev.pubkey]: Date.now() }))
+        setDb((s) => {
+          const prev = (s.lastSeen || {})[ev.pubkey] || 0
+          if (Date.now() - prev < 20000) return s
+          return { ...s, lastSeen: { ...(s.lastSeen || {}), [ev.pubkey]: Date.now() } }
+        })
+        return
+      }
+      if (p.ty) {
+        const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
+        if (age > 30) return
+        setTyping((t) => ({ ...t, [ev.pubkey]: { n: p.n || 'Кто-то', until: Date.now() + 4500 } }))
+        return
+      }
+      if (p.av && !p.x && !p.a && !p.st) {
+        setDb((s) => ({ ...s, avatars: { ...(s.avatars || {}), [ev.pubkey]: p.av } }))
+        return
+      }
+      setDb((s) => {
+        if (s.msgs[ev.id]) return s
+        let chats = s.chats
+        if (!chats.some((c) => c.id === chatId)) {
+          chats = [{ id: chatId, type: 'dm', peer: ev.pubkey, name: p.n || short(ev.pubkey), auto: true, ts: Date.now() }, ...chats]
+        } else if (p.n) {
+          chats = chats.map((c) => (c.id === chatId && c.auto !== false ? { ...c, name: p.n } : c))
+        }
+        const unread = { ...(s.unread || {}) }
+        if (activeRef.current !== chatId && !p.re && !p.del && !p.ed && p.pin === undefined && !p.ty && !p.rd) unread[chatId] = (unread[chatId] || 0) + 1
+        const avatars = p.av ? { ...(s.avatars || {}), [ev.pubkey]: p.av } : s.avatars
+        const msgs = { ...s.msgs }
+        if (p.rd) {
+          for (const [id, m] of Object.entries(msgs)) if (m.chatId === chatId && m.rd && m.pub === ev.pubkey) delete msgs[id]
+        }
+        msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, u: p.u, x: p.x, a: p.a, st: p.st, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, rdm: p.rdm, av: p.av, gav: p.gav, fwd: p.fwd }
+        return { ...s, chats, unread, avatars, msgs }
+      })
+      if (!p.rd && p.x) triggerFx(p.x)
+      if (!p.rd && (p.x || p.a?.length || p.st)) {
+        setTyping((t) => { if (!t[ev.pubkey]) return t; const c = { ...t }; delete c[ev.pubkey]; return c })
+        const c = dbRef.current.chats.find((x) => x.id === chatId)
+        if (activeRef.current !== chatId) {
+          flash(`${p.n || 'Сообщение'}: ${(p.x || 'вложение').slice(0, 50)}`)
+          if (!c || !c.muted) beep()
+        }
+        showNotify(chatId, p)
+      }
+      if (!p.rd && activeRef.current === chatId) sendRead()
+    } catch {}
   }
 
   async function ingest(chat, ev, countUnread = false) {

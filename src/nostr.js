@@ -26,7 +26,7 @@ export function activeRelays() {
 }
 
 function markFail(r) {
-  cooldown.set(r, Date.now() + 5 * 60 * 1000)
+  cooldown.set(r, Date.now() + 45 * 1000)
 }
 
 function markOk(r) {
