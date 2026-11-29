@@ -1238,6 +1238,7 @@ export default function App() {
   const callRef = useRef(null)
   const incomingRef = useRef(null)
   const ringTimerRef = useRef(null)
+  const dismissedCallsRef = useRef(new Set())
   const iceQueueRef = useRef([])
   const touchRef = useRef(null)
   const lastTapRef = useRef({ id: '', t: 0 })
@@ -1709,7 +1710,7 @@ export default function App() {
 
   useEffect(() => {
     if (!incoming) return
-    const t = setTimeout(() => { if (incoming) { sendSignal(incoming.peer, { t: 'decline' }); cleanupCall() } }, 45000)
+    const t = setTimeout(() => { if (incoming) { try { dismissedCallsRef.current.add(incoming.id) } catch {}; sendSignal(incoming.peer, { t: 'decline' }); cleanupCall() } }, 45000)
     return () => clearTimeout(t)
   }, [incoming?.id])
 
@@ -1736,10 +1737,23 @@ export default function App() {
         const evs = await pool.querySync(activeRelays(), { kinds: [4], '#p': [pub], since, limit: 40 })
         for (const ev of evs) {
           if (dead) return
-          if (ev.pubkey === pub || handledCallsRef.current.has(ev.id)) continue
+          if (ev.pubkey === pub) continue
           try {
             const p = JSON.parse(await nip04Decrypt(dbRef.current.sk, ev.pubkey, ev.content))
-            if (p && p.call) ingestCall(ev, p)
+            if (!p || !p.call) continue
+            if (p.call.t === 'offer') {
+              const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
+              if (age < 0 || age > 90) continue
+              if (dismissedCallsRef.current.has(ev.id)) continue
+              if (callRef.current || incomingRef.current) continue
+              if (!dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey)) continue
+              handledCallsRef.current.add(ev.id)
+              if (handledCallsRef.current.size > 300) handledCallsRef.current = new Set([...handledCallsRef.current].slice(-150))
+              if (dismissedCallsRef.current.size > 300) dismissedCallsRef.current = new Set([...dismissedCallsRef.current].slice(-150))
+              setIncoming({ peer: ev.pubkey, name: p.n || short(ev.pubkey), sdp: p.call.sdp, video: !!p.call.video, id: ev.id })
+            } else if (!handledCallsRef.current.has(ev.id)) {
+              ingestCall(ev, p)
+            }
           } catch {}
         }
       } catch {}
@@ -2183,6 +2197,7 @@ export default function App() {
       const answer = await pc.createAnswer()
       await pc.setLocalDescription(answer)
       setIncoming(null)
+      try { dismissedCallsRef.current.add(inc.id) } catch {}
       setCall({ peer: inc.peer, name: inc.name, state: 'active', muted: false, video: inc.video, facing: 'user', startedAt: Date.now() })
       await waitIce(pc)
       await sendSignal(inc.peer, { t: 'answer', sdp: pc.localDescription.sdp })
@@ -2193,7 +2208,7 @@ export default function App() {
   }
 
   function declineCall() {
-    if (incoming) sendSignal(incoming.peer, { t: 'decline' })
+    if (incoming) { try { dismissedCallsRef.current.add(incoming.id) } catch {}; sendSignal(incoming.peer, { t: 'decline' }) }
     cleanupCall()
   }
 
