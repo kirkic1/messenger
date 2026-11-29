@@ -1187,6 +1187,7 @@ export default function App() {
   const lpRef = useRef(null)
   const typingSentRef = useRef(0)
   const readSentRef = useRef(0)
+  const readTimerRef = useRef(null)
   const audioCtxRef = useRef(null)
   const suppressClickRef = useRef(false)
   const draftTimer = useRef(null)
@@ -1977,10 +1978,13 @@ export default function App() {
     if (!inc) return
     let stream = null
     try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-        video: inc.video ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' } : false
-      })
+      stream = await Promise.race([
+        navigator.mediaDevices.getUserMedia({
+          audio: { channelCount: 1, sampleRate: 48000, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+          video: inc.video ? { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 }, facingMode: 'user' } : false
+        }),
+        new Promise((_, rej) => setTimeout(() => rej(new Error('mic timeout')), 10000))
+      ])
     } catch {
       flash('Нет доступа к микрофону — звонок только на приём')
     }
@@ -2816,7 +2820,12 @@ export default function App() {
   function sendRead() {
     if (!active || !db.sk) return
     const now = Date.now()
-    if (now - readSentRef.current < 5000) return
+    if (now - readSentRef.current < 5000) {
+      // throttled — schedule a follow-up so the read receipt is not lost
+      clearTimeout(readTimerRef.current)
+      readTimerRef.current = setTimeout(() => sendRead(), 5100 - (now - readSentRef.current))
+      return
+    }
     readSentRef.current = now
     const list = Object.values(dbRef.current.msgs).filter((m) => m.chatId === active.id && !isControl(m)).sort((a, b) => (a.at || 0) - (b.at || 0))
     const last = list[list.length - 1]
