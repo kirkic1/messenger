@@ -1709,6 +1709,18 @@ export default function App() {
   }, [incoming?.id])
 
   useEffect(() => {
+    if (!call || call.state !== 'outgoing') return
+    const t = setTimeout(() => {
+      if (callRef.current && callRef.current.state === 'outgoing') {
+        try { sendSignal(callRef.current.peer, { t: 'end' }) } catch {}
+        flash('Нет ответа')
+        cleanupCall()
+      }
+    }, 45000)
+    return () => clearTimeout(t)
+  }, [call?.state, call?.peer])
+
+  useEffect(() => {
     if (!call || call.state !== 'active') return
     const iv = setInterval(() => setCallSec(Math.floor((Date.now() - (call.startedAt || Date.now())) / 1000)), 1000)
     return () => clearInterval(iv)
