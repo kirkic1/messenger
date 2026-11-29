@@ -414,6 +414,23 @@ export default {
       }
     }
 
+    // Short-lived TURN credentials (Cloudflare Calls) for reliable calls behind any NAT/CGNAT.
+    if (request.method === 'POST' && url.pathname === '/turn') {
+      if (!env.CF_TURN_KEY_ID || !env.CF_TURN_KEY_SECRET) return json({ error: 'turn not configured' }, 500)
+      try {
+        const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${env.CF_TURN_KEY_ID}/credentials/generate`, {
+          method: 'POST',
+          headers: { Authorization: 'Bearer ' + env.CF_TURN_KEY_SECRET, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ ttl: 86400 })
+        })
+        if (!r.ok) return json({ error: 'turn', status: r.status }, 502)
+        const d = await r.json()
+        return json({ iceServers: d.iceServers })
+      } catch {
+        return json({ error: 'turn failed' }, 502)
+      }
+    }
+
     // Free machine translation, proxied so the app avoids CORS. Google first, MyMemory as fallback.
     if (request.method === 'GET' && url.pathname === '/translate') {
       if (!(await rateLimit(env, 'rl:tl:' + pub + ':' + Math.floor(Date.now() / 3600000), 150, 3600))) return json({ error: 'too many requests' }, 429)

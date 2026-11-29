@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0e0f12" />
+    <title>Скачать CornGram</title>
+    <link rel="icon" href="./icon-192.png" type="image/png" />
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0; min-height: 100dvh; color: #e8ecf4;
+        font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Arial, sans-serif;
+        background:
+          radial-gradient(120% 90% at 8% -10%, #223056 0%, rgba(34,48,86,0) 58%),
+          radial-gradient(120% 90% at 100% 108%, #2c1d49 0%, rgba(44,29,73,0) 58%),
+          linear-gradient(165deg, #141b30 0%, #0e1224 55%, #171226 100%);
+        display: flex; align-items: center; justify-content: center; padding: 24px;
+      }
+      .card {
+        width: 100%; max-width: 460px; background: rgba(18,22,42,.9);
+        border: 1px solid rgba(255,255,255,.08); border-radius: 24px; padding: 30px 24px 26px;
+        box-shadow: 0 24px 60px rgba(0,0,0,.5); text-align: center;
+      }
+      .logo { width: 96px; height: 96px; border-radius: 24px; box-shadow: 0 12px 30px rgba(245,166,35,.35); }
+      h1 { margin: 16px 0 4px; font-size: 26px; }
+      .sub { color: #9aa3b5; margin: 0 0 22px; }
+      .btn {
+        display: flex; align-items: center; justify-content: center; gap: 10px;
+        width: 100%; padding: 16px; border-radius: 16px; font-size: 17px; font-weight: 700;
+        color: #fff; text-decoration: none; border: none; cursor: pointer;
+        background: linear-gradient(135deg, #f5a623, #ffca3a); color: #2a1a00;
+        box-shadow: 0 12px 30px rgba(245,166,35,.4);
+      }
+      .btn:active { transform: scale(.98); }
+      .btn.ghost { background: rgba(255,255,255,.08); color: #e8ecf4; box-shadow: none; margin-top: 10px; font-weight: 600; }
+      ol { text-align: left; color: #c3cad8; margin: 22px 0 6px; padding-left: 20px; font-size: 14.5px; }
+      ol li { margin: 7px 0; }
+      .note { color: #7f8a9e; font-size: 12.5px; margin-top: 16px; }
+      .feat { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; margin: 18px 0 4px; }
+      .feat span { background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.08); border-radius: 999px; padding: 6px 12px; font-size: 12.5px; color: #c3cad8; }
+    </style>
+  </head>
+  <body>
+    <div class="card">
+      <img class="logo" src="./icon-192.png" alt="CornGram" />
+      <h1>CornGram</h1>
+      <p class="sub">Приватный мессенджер для своих. Работает без VPN.</p>
+
+      <a class="btn" id="dl" href="https://ms-storage.pages.dev/apk" download>📥 Скачать для Android</a>
+      <a class="btn ghost" href="./">🌐 Открыть в браузере</a>
+
+      <div class="feat">
+        <span>сообщения</span><span>звонки</span><span>кружки</span>
+        <span>голосовые</span><span>фото и видео</span><span>шифрование</span>
+      </div>
+
+      <ol>
+        <li>Нажми «Скачать для Android» — скачается файл <b>messenger.apk</b>.</li>
+        <li>Открой его и разреши установку из этого источника, если телефон спросит.</li>
+        <li>Запусти CornGram, зарегистрируйся по логину и паролю.</li>
+        <li>Попроси у друга его @username, чтобы начать переписку.</li>
+      </ol>
+      <p class="note">Android может предупредить об установке «неизвестного приложения» — это нормально, приложение не из магазина. Данные не собираются: сообщения шифруются на устройстве.</p>
+    </div>
+    <script>
+      // если открыто с телефона — предложим сразу скачать
+      var a = document.getElementById('dl');
+      a.addEventListener('click', function () {});
+    </script>
+  </body>
+</html>

@@ -1809,14 +1809,30 @@ export default function App() {
     } catch {}
   }
 
+  const iceServersRef = useRef([
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' }
+  ])
+  const iceFetchedRef = useRef(0)
+  async function ensureIce() {
+    if (Date.now() - iceFetchedRef.current < 6 * 3600 * 1000) return
+    const target = WORKER + '/turn'
+    try {
+      const res = await fetch(target, { method: 'POST', headers: { Authorization: nip98Header(target, 'POST', dbRef.current.sk) } })
+      if (res.ok) {
+        const d = await res.json()
+        if (d && d.iceServers && d.iceServers.urls) {
+          iceServersRef.current = [d.iceServers, { urls: 'stun:stun.cloudflare.com:3478' }]
+          iceFetchedRef.current = Date.now()
+        }
+      }
+    } catch {}
+  }
+
   function makePc(peer) {
     const pc = new RTCPeerConnection({
-      iceServers: [
-        { urls: 'stun:stun.cloudflare.com:3478' },
-        { urls: 'stun:stun.relay.metered.ca:80' },
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
-      ],
+      iceServers: iceServersRef.current,
       iceCandidatePoolSize: 4,
       bundlePolicy: 'max-bundle',
       rtcpMuxPolicy: 'require'
@@ -1914,6 +1930,7 @@ export default function App() {
       flash('Нет доступа к микрофону — звонок только на приём')
     }
     try {
+      await ensureIce()
       const pc = makePc(peer)
       pcRef.current = pc
       if (stream) {
@@ -1989,6 +2006,7 @@ export default function App() {
       flash('Нет доступа к микрофону — звонок только на приём')
     }
     try {
+      await ensureIce()
       const pc = makePc(inc.peer)
       pcRef.current = pc
       if (stream) {
@@ -4572,6 +4590,9 @@ export default function App() {
                   </button>
                   <button className="settings-row" onClick={testPush}>
                     <span>Отправить тестовый пуш</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
+                  </button>
+                  <button className="settings-row" onClick={() => { copy('https://corngram.pages.dev/download.html'); flash('Ссылка на приложение скопирована — отправь её другу'); }}>
+                    <span>Пригласить в CornGram</span><span className="settings-value">ссылка</span>
                   </button>
                   {!db.login ? (
                     <button className="settings-row" onClick={() => { setLoginInput(''); setPassInput(''); setModal('bind') }}>
