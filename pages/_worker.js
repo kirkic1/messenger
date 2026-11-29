@@ -265,13 +265,13 @@ export default {
       // Prefer the static assets deployed with the worker (fast, no GitHub dependency).
       try {
         const req = new Request(new URL('/version.txt', url.origin))
-        const vr = env.ASSETS ? await env.ASSETS.fetch(req) : await fetch(req)
-        if (vr.ok) sha = (await vr.text()).trim().slice(0, 64)
+        const vr = env.ASSETS ? await env.ASSETS.fetch(req) : null
+        if (vr && vr.ok) sha = (await vr.text()).trim().slice(0, 64)
       } catch {}
       try {
         const req = new Request(new URL('/messenger.apk', url.origin), { method: 'HEAD' })
-        const ar = env.ASSETS ? await env.ASSETS.fetch(req) : await fetch(req)
-        if (ar.ok) { size = Number(ar.headers.get('content-length') || 0); lastMod = ar.headers.get('last-modified') || '' }
+        const ar = env.ASSETS ? await env.ASSETS.fetch(req) : null
+        if (ar && ar.ok) { size = Number(ar.headers.get('content-length') || 0); lastMod = ar.headers.get('last-modified') || '' }
       } catch {}
       if (sha || size) return json({ version: lastMod, sha, size, url: url.origin + '/messenger.apk' })
       // Fallback: GitHub release.
@@ -304,8 +304,8 @@ export default {
       // Static APK deployed with the worker — served straight from Cloudflare's CDN.
       try {
         const req = new Request(new URL('/messenger.apk', url.origin))
-        const ar = env.ASSETS ? await env.ASSETS.fetch(req) : await fetch(req)
-        if (ar.ok) {
+        const ar = env.ASSETS ? await env.ASSETS.fetch(req) : null
+        if (ar && ar.ok) {
           const headers = new Headers(ar.headers)
           headers.set('Content-Disposition', 'attachment; filename="messenger.apk"')
           return new Response(ar.body, { headers })
@@ -676,6 +676,19 @@ export default {
         }
       }
       return json({ ok: true })
+    }
+
+    // Static files deployed alongside the worker (APK + version) — serve via ASSETS.
+    if (request.method === 'GET' && (url.pathname === '/version.txt' || url.pathname === '/messenger.apk')) {
+      if (env.ASSETS) {
+        const ar = await env.ASSETS.fetch(request)
+        if (ar.status !== 404) {
+          const headers = new Headers(ar.headers)
+          if (url.pathname === '/messenger.apk') headers.set('Content-Disposition', 'attachment; filename="messenger.apk"')
+          return new Response(ar.body, { status: ar.status, headers })
+        }
+      }
+      return json({ error: 'not found' }, 404)
     }
 
     const pub = checkAuth(request, url)
