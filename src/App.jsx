@@ -1348,8 +1348,8 @@ export default function App() {
         return
       }
       const vt = Date.parse(v)
-      const bt = typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : 0
-      if (vt && bt && vt > bt + 1800000) { setUpdateInfo(d); if (force) flash('Доступно обновление') }
+      const bt = Date.parse(typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : '') || 0
+      if (vt && bt && vt > bt + 60000) { setUpdateInfo(d); if (force) flash('Доступно обновление') }
       else { setUpdateInfo(null); if (force) flash('Установлена последняя версия') }
     } catch { if (force) flash('Не удалось проверить обновление') }
   }
