@@ -1366,6 +1366,18 @@ export default function App() {
     if (el) el.scrollTop = el.scrollHeight
   }, [Object.keys(db.msgs).length, atBottom])
 
+  // When the on-screen keyboard opens/closes, keep the chat pinned to the bottom.
+  useEffect(() => {
+    const vv = window.visualViewport
+    if (!vv) return
+    const onResize = () => {
+      setAtBottom(true)
+      setTimeout(() => { const el = messagesRef.current; if (el) el.scrollTop = el.scrollHeight }, 60)
+    }
+    vv.addEventListener('resize', onResize)
+    return () => vv.removeEventListener('resize', onResize)
+  }, [])
+
   // While older history is streaming in above, keep the viewport pinned to the same
   // content (no jump) instead of letting the growing list push it around.
   useLayoutEffect(() => {
@@ -3154,6 +3166,11 @@ export default function App() {
         const avatars = p.av ? { ...(s.avatars || {}), [ev.pubkey]: p.av } : s.avatars
         const msgs = { ...s.msgs }
         if (p.rd) {
+          // Keep only the newest read receipt from this peer (ignore out-of-order ones).
+          const incoming = p.rd || 0
+          let existing = 0
+          for (const [id, m] of Object.entries(msgs)) if (m.chatId === chatId && m.rd && m.pub === ev.pubkey) { if ((m.rd || 0) > existing) existing = m.rd || 0 }
+          if (incoming < existing) return s
           for (const [id, m] of Object.entries(msgs)) if (m.chatId === chatId && m.rd && m.pub === ev.pubkey) delete msgs[id]
         }
         msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, u: p.u, x: p.x, a: p.a, st: p.st, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, rdm: p.rdm, av: p.av, gav: p.gav, fwd: p.fwd }
@@ -3379,7 +3396,7 @@ export default function App() {
     if (!text && !pending.length) return
     if (pending.some((p) => p.status === 'uploading')) return flash('Вложение ещё загружается…')
     if (pending.some((p) => p.status === 'error')) return flash('Убери вложение с ошибкой')
-    if (!pending.length) { await send(); return }
+    if (!pending.length) { await send(); try { inputRef.current?.focus() } catch {} return }
     const atts = pending.filter((p) => p.path).map((p) => ({
       kind: p.kind, path: p.path, k: p.k, name: p.name, mime: p.mime,
       size: p.size, w: p.w, h: p.h, dur: p.dur, wv: p.wv, tr: p.tr, poster: p.poster
@@ -3943,11 +3960,10 @@ export default function App() {
         const bars = wv.filter((_, i) => i % 2 === 0).slice(0, 40).map((v) => Math.max(0.08, Math.min(1, v / mx)))
         await addPending('voice', blob, { dur, wv: bars, tr: transcript.trim() || undefined, name: `Голосовое ${mmss(dur)}`, autoSend: true })
       }
-      // Let the mic/audio pipeline settle so the activation click is not recorded at the start.
-      await new Promise((r) => setTimeout(r, 280))
+      // Start recording right away; the gain gate silences the mic-activation sound at the start.
       started = Date.now()
       mr.start(250)
-      if (gate) setTimeout(() => { try { gate.gain.setTargetAtTime(1, ac.currentTime, 0.04) } catch {} }, 320)
+      if (gate) setTimeout(() => { try { gate.gain.setTargetAtTime(1, ac.currentTime, 0.04) } catch {} }, 700)
       recRef.current = { mr, started, cancel: () => { cancelled = true } }
       if (stopRecReqRef.current) {
         stopRecReqRef.current = false
@@ -3986,7 +4002,7 @@ export default function App() {
       const t = ev.touches && ev.touches[0]
       const y = t ? t.clientY : ev.clientY
       if (typeof y !== 'number') return
-      if (recStartYRef.current - y > 55) {
+      if (recStartYRef.current - y > 40) {
         recLockedRef.current = true
         setRecLocked(true)
         try { navigator.vibrate?.(16) } catch {}
@@ -4012,7 +4028,7 @@ export default function App() {
       try { navigator.vibrate?.(18) } catch {}
       if (recModeRef.current === 'voice') startRec()
       else startVnote()
-    }, 230)
+    }, 140)
   }
   function onRecMove() {}
   function onRecUp() {
@@ -4682,13 +4698,13 @@ export default function App() {
                     : <span className="muted small rec-hint"><Icon name="chevron-up" size={14} /> вверх, чтобы закрепить</span>}
                 </div>
               ) : (
-                <textarea ref={inputRef} className="field composer-input" rows={1} placeholder="Сообщение" value={draft} onChange={(e) => { setDraft(e.target.value); sendTyping(); saveDraft(e.target.value) }} onKeyDown={(e) => { if (e.nativeEvent && e.nativeEvent.isComposing) return; if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }} maxLength={4000} />
+                <textarea ref={inputRef} className="field composer-input" rows={1} placeholder="Сообщение" value={draft} onFocus={() => { setTimeout(() => { const el = messagesRef.current; if (el) el.scrollTop = el.scrollHeight }, 300) }} onChange={(e) => { setDraft(e.target.value); sendTyping(); saveDraft(e.target.value) }} onKeyDown={(e) => { if (e.nativeEvent && e.nativeEvent.isComposing) return; if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); submit() } }} maxLength={4000} />
               )}
               {(() => {
                 const canSend = !!(draft.trim() || pending.length) && !recording
                 const uploading = pending.some((p) => p.status === 'uploading')
                 if (canSend && uploading) return <button className="send" type="button" disabled><span className="spinner" /></button>
-                if (canSend) return <button className="send" type="submit"><Icon name="send" size={21} /></button>
+                if (canSend) return <button className="send" type="submit" onMouseDown={(e) => e.preventDefault()}><Icon name="send" size={21} /></button>
                 if (recording) return (
                   <button className="send rec" type="button" onPointerMove={onRecMove} onPointerUp={onRecUp} onPointerCancel={onRecUp} onClick={stopRec} title="Отправить">
                     <Icon name="send" size={21} />
@@ -4698,6 +4714,7 @@ export default function App() {
                   <button
                     className="send mic"
                     type="button"
+                    onMouseDown={(e) => e.preventDefault()}
                     onPointerDown={onRecDown}
                     onPointerMove={onRecMove}
                     onPointerUp={onRecUp}
