@@ -3353,6 +3353,8 @@ export default function App() {
         if (blob.size < 2000) { flash('Кружок не записался — попробуй ещё раз'); setVnote(null); return }
         setVnote({ blob, url: URL.createObjectURL(blob), dur })
       }
+      // Let the camera/mic pipeline settle so activation sounds are not recorded.
+      await new Promise((r) => setTimeout(r, 280))
       mr.start(250)
       vnoteRecRef.current = { mr, cancel: () => { cancelled = true } }
       setVnote({ state: 'rec' })
@@ -3858,6 +3860,8 @@ export default function App() {
         const bars = wv.filter((_, i) => i % 2 === 0).slice(0, 40).map((v) => Math.max(0.08, Math.min(1, v / mx)))
         await addPending('voice', blob, { dur, wv: bars, tr: transcript.trim() || undefined, name: `Голосовое ${mmss(dur)}`, autoSend: true })
       }
+      // Let the mic/audio pipeline settle so the activation click is not recorded at the start.
+      await new Promise((r) => setTimeout(r, 280))
       mr.start(250)
       recRef.current = { mr, started, cancel: () => { cancelled = true } }
       setRecording(true)
@@ -3928,7 +3932,6 @@ export default function App() {
     recWasHoldRef.current = false
     recSwallowRef.current = true
     if (recLockedRef.current) { return }
-    sfx('tap')
     if (recModeRef.current === 'voice') stopRec()
     else stopVnote()
   }
