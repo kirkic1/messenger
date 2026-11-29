@@ -3801,9 +3801,8 @@ export default function App() {
       const mime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
         ? 'audio/webm;codecs=opus'
         : MediaRecorder.isTypeSupported('audio/mp4') ? 'audio/mp4' : ''
-      const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 128000 } : { audioBitsPerSecond: 128000 })
       const chunks = []
-      const started = Date.now()
+      let started = Date.now()
       let cancelled = false
       let transcript = ''
       let recog = null
@@ -3829,12 +3828,21 @@ export default function App() {
       let wv = []
       let ac = null
       let wvTimer = null
+      let recStream = stream
+      let gate = null
       try {
         ac = new (window.AudioContext || window.webkitAudioContext)()
         const src = ac.createMediaStreamSource(stream)
+        // Gate the very beginning so any mic-activation click is silenced in the recording.
+        gate = ac.createGain()
+        gate.gain.value = 0
+        const dest = ac.createMediaStreamDestination()
         const analyser = ac.createAnalyser()
         analyser.fftSize = 512
-        src.connect(analyser)
+        src.connect(gate)
+        gate.connect(dest)
+        gate.connect(analyser)
+        recStream = dest.stream
         const buf = new Uint8Array(analyser.fftSize)
         wvTimer = setInterval(() => {
           analyser.getByteTimeDomainData(buf)
@@ -3842,7 +3850,9 @@ export default function App() {
           for (let i = 0; i < buf.length; i++) { const v = (buf[i] - 128) / 128; sum += v * v }
           wv.push(Math.sqrt(sum / buf.length))
         }, 90)
-      } catch {}
+      } catch { gate = null; recStream = stream }
+
+      const mr = new MediaRecorder(recStream, mime ? { mimeType: mime, audioBitsPerSecond: 128000 } : { audioBitsPerSecond: 128000 })
 
       mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data) }
       mr.onstop = async () => {
@@ -3863,7 +3873,9 @@ export default function App() {
       }
       // Let the mic/audio pipeline settle so the activation click is not recorded at the start.
       await new Promise((r) => setTimeout(r, 280))
+      started = Date.now()
       mr.start(250)
+      if (gate) setTimeout(() => { try { gate.gain.setTargetAtTime(1, ac.currentTime, 0.04) } catch {} }, 320)
       recRef.current = { mr, started, cancel: () => { cancelled = true } }
       if (stopRecReqRef.current) {
         stopRecReqRef.current = false
