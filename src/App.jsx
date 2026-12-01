@@ -1146,6 +1146,8 @@ export default function App() {
   const [accountMode, setAccountMode] = useState('login')
   const [newPass, setNewPass] = useState('')
   const [recCodeInput, setRecCodeInput] = useState('')
+  const [resetCode, setResetCode] = useState('')
+  const [resetSent, setResetSent] = useState(false)
   const [recoveryCode, setRecoveryCode] = useState('')
   const [emailInput, setEmailInput] = useState('')
   const [otpCode, setOtpCode] = useState('')
@@ -1299,7 +1301,7 @@ export default function App() {
         const data = { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: db.recovery || '' }
         const syncKey = await deriveSyncKey(db.sk)
         const sblob = await seal(syncKey, data)
-        const body = { login: db.login, sblob, username: db.username || '' }
+        const body = { login: db.login, sblob, username: db.username || '', recovery: db.recovery || '' }
         if (db.recovery) {
           try { body.rblob = await seal(await deriveRecoveryKey(db.recovery, db.login), data) } catch {}
         }
@@ -2515,7 +2517,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', sk) },
-        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub: pubHex, username: uname })
+        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub: pubHex, username: uname, recovery: recCode })
       })
       if (res.status === 409) { setBusy(''); setAccountMode('login'); return flash('Этот логин уже занят. Переключил на вход — введи пароль.') }
       if (!res.ok) throw new Error('register')
@@ -2640,6 +2642,38 @@ export default function App() {
     )
   }
 
+  async function requestResetCode() {
+    const login = loginInput.trim().toLowerCase()
+    if (!/^[a-z0-9_]{3,24}$/.test(login)) return flash('Введи логин')
+    setBusy('Отправляю код…')
+    try {
+      const res = await fetch(WORKER + '/auth/reset/request', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login }) })
+      setBusy('')
+      if (res.status === 400) return flash('К аккаунту не привязан Telegram — восстановление по коду недоступно')
+      if (res.status === 404) return flash('Аккаунт не найден')
+      if (res.status === 429) return flash('Слишком часто — попробуй позже')
+      if (!res.ok) return flash('Не удалось отправить код')
+      setResetSent(true)
+      flash('Код отправлен в Telegram')
+    } catch { setBusy(''); flash('Ошибка сети') }
+  }
+
+  async function confirmResetCode() {
+    const login = loginInput.trim().toLowerCase()
+    const code = resetCode.trim()
+    if (!/^\d{6}$/.test(code)) return flash('Код — 6 цифр')
+    setBusy('Проверяю код…')
+    try {
+      const res = await fetch(WORKER + '/auth/reset/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, code }) })
+      if (!res.ok) { setBusy(''); return flash(res.status === 409 ? 'Код восстановления не сохранён на сервере — сброс недоступен' : 'Неверный или просроченный код') }
+      const d = await res.json()
+      setBusy('')
+      setRecCodeInput(d.recovery || '')
+      setResetSent(false)
+      flash('Код принят — задай новый пароль и нажми «Восстановить пароль»')
+    } catch { setBusy(''); flash('Ошибка сети') }
+  }
+
   async function recoverAccount() {
     const login = loginInput.trim().toLowerCase()
     const code = recCodeInput.trim()
@@ -2666,7 +2700,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', acc.sk) },
-        body: JSON.stringify({ login, salt, blob, rblob })
+        body: JSON.stringify({ login, salt, blob, rblob, recovery: newCode })
       })
       if (!res.ok) throw new Error('put')
       let flags = {}
@@ -2794,7 +2828,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
-        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub })
+        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub, recovery: recCode })
       })
       if (res.status === 409) { setBusy(''); return flash('Этот логин уже занят') }
       if (!res.ok) throw new Error('bind')
@@ -4285,11 +4319,22 @@ export default function App() {
         ) : authMode === 'recover' ? (
           <>
             <input className="field" placeholder="Логин" value={loginInput} onChange={(e) => setLoginInput(e.target.value)} autoCapitalize="none" />
+            {!recCodeInput && (
+              <>
+                <button className="btn ghost wide" onClick={requestResetCode}>Получить код в Telegram</button>
+                {resetSent && (
+                  <div className="copy-row">
+                    <input className="field mono" placeholder="Код из Telegram (6 цифр)" value={resetCode} onChange={(e) => setResetCode(e.target.value)} inputMode="numeric" maxLength={6} />
+                    <button className="btn small" onClick={confirmResetCode}>ОК</button>
+                  </div>
+                )}
+              </>
+            )}
             <input className="field mono" placeholder="Код восстановления" value={recCodeInput} onChange={(e) => setRecCodeInput(e.target.value)} />
             <input className="field" type="password" placeholder="Новый пароль (минимум 8 символов)" value={newPass} onChange={(e) => setNewPass(e.target.value)} />
             <button className="btn wide" onClick={recoverAccount}>Восстановить пароль</button>
-            <button className="link" onClick={() => setAuthMode('account')}>Назад ко входу</button>
-            <p className="muted small">Нужен код восстановления, который показывался при регистрации. Без него аккаунт не восстановить.</p>
+            <button className="link" onClick={() => { setAuthMode('account'); setResetSent(false); setResetCode('') }}>Назад ко входу</button>
+            <p className="muted small">Можно получить код в Telegram (если аккаунт привязан) — он заменит код восстановления. Либо введи код восстановления, который показывался при регистрации.</p>
           </>
         ) : (
           <>
@@ -4980,7 +5025,7 @@ export default function App() {
                   <button className="settings-row" onClick={testPush}>
                     <span>Отправить тестовый пуш</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
-                  <button className="settings-row" onClick={() => { copy('https://corngram.pages.dev/download'); flash('Ссылка на приложение скопирована — отправь её другу'); }}>
+                  <button className="settings-row" onClick={() => { copy('https://ms-proxy.kirkic1.workers.dev/'); flash('Ссылка на приложение скопирована — отправь её другу'); }}>
                     <span>Пригласить в CornGram</span><span className="settings-value">ссылка</span>
                   </button>
                   {!db.login ? (

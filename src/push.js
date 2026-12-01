@@ -1,6 +1,6 @@
 import { finalizeEvent } from 'nostr-tools'
 
-const WORKER = 'https://ms-storage.pages.dev'
+const WORKER = 'https://ms-proxy.kirkic1.workers.dev'
 const VAPID_PUBLIC = 'BEkj9E2KkKw71Yoz5DUJyM9J0uIrAMdbhS0GnE_ygQ4Jb9GxlXgtUDbsmTABGO2kuGyYtmQNzhiiAaYeTmSbj3s'
 
 const hexToBytes = (h) => Uint8Array.from(h.match(/.{2}/g).map((b) => parseInt(b, 16)))

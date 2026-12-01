@@ -1,7 +1,7 @@
 import { finalizeEvent } from 'nostr-tools'
 import { b64u, b64uDec } from './crypto.js'
 
-const WORKER = 'https://ms-storage.pages.dev'
+const WORKER = 'https://ms-proxy.kirkic1.workers.dev'
 const cache = new Map()
 const CACHE_NAME = 'ms-media-v1'
 const cacheKey = (p) => 'https://ms-media.local/' + encodeURIComponent(p)

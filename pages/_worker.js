@@ -254,6 +254,55 @@ export default {
       return json({ rblob: rec.rblob || '' })
     }
 
+    // Password reset via a code sent to the user's Telegram bot.
+    if (request.method === 'POST' && url.pathname === '/auth/reset/request') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
+      const rec = await env.PUSH_KV.get('acct:' + login, 'json')
+      if (!rec) return json({ error: 'not found' }, 404)
+      if ((await env.PUSH_KV.get('blocked:' + login)) === '1') return json({ error: 'blocked' }, 403)
+      const tgId = await env.PUSH_KV.get('tg:' + login)
+      if (!tgId) return json({ error: 'no telegram' }, 400)
+      const rl = 'resetrl:' + login
+      const n = parseInt((await env.PUSH_KV.get(rl)) || '0', 10)
+      if (n >= 5) return json({ error: 'too many' }, 429)
+      await env.PUSH_KV.put(rl, String(n + 1), { expirationTtl: 600 })
+      const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000))
+      await env.PUSH_KV.put('reset:' + login, JSON.stringify({ h: await sha256Hex(code), exp: Date.now() + 600000 }), { expirationTtl: 600 })
+      const sent = await tgApi(env, 'sendMessage', { chat_id: Number(tgId), text: '🔑 Код для сброса пароля CornGram: ' + code + '\nДействует 10 минут. Если это не ты — просто игнорируй.' })
+      if (!(sent && sent.ok)) return json({ error: 'send failed' }, 502)
+      return json({ ok: true, hint: 'Telegram' })
+    }
+
+    if (request.method === 'POST' && url.pathname === '/auth/reset/verify') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const login = String((body && body.login) || '').trim().toLowerCase()
+      const code = String((body && body.code) || '').trim()
+      if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
+      if (!/^\d{6}$/.test(code)) return json({ error: 'bad code' }, 400)
+      const rec = await env.PUSH_KV.get('acct:' + login, 'json')
+      if (!rec) return json({ error: 'not found' }, 404)
+      const failKey = 'resetf:' + login
+      const fails = parseInt((await env.PUSH_KV.get(failKey)) || '0', 10)
+      if (fails >= 6) return json({ error: 'too many attempts' }, 429)
+      const stored = await env.PUSH_KV.get('reset:' + login, 'json')
+      if (!stored || stored.exp < Date.now()) return json({ error: 'code expired' }, 400)
+      if (stored.h !== await sha256Hex(code)) {
+        await env.PUSH_KV.put(failKey, String(fails + 1), { expirationTtl: 900 })
+        return json({ error: 'wrong code' }, 400)
+      }
+      await env.PUSH_KV.delete(failKey)
+      await env.PUSH_KV.delete('reset:' + login)
+      const recovery = await env.PUSH_KV.get('reccode:' + login)
+      if (!recovery) return json({ error: 'no recovery' }, 409)
+      return json({ ok: true, recovery, salt: rec.salt || '', rblob: rec.rblob || '' })
+    }
+
     // Public status (maintenance banner) — no auth.
     if (request.method === 'GET' && url.pathname === '/status') {
       const m = env.PUSH_KV ? await env.PUSH_KV.get('maint', 'json').catch(() => null) : null
@@ -401,6 +450,7 @@ export default {
             text: txt,
             reply_markup: { inline_keyboard: [
               [{ text: '🔑 Код входа', callback_data: 'adm:ucode:' + login }, { text: '🧹 Лимиты', callback_data: 'adm:ulimits:' + login }],
+              [{ text: '♻️ Код восстановления', callback_data: 'adm:urcode:' + login }],
               [blocked ? { text: '✅ Разблокировать', callback_data: 'adm:uunblock:' + login } : { text: '🚫 Заблокировать', callback_data: 'adm:ublock:' + login }, { text: '🔌 Отвязать TG', callback_data: 'adm:uunlink:' + login }],
               [{ text: '🔗 Привязать TG', callback_data: 'adm:utglink:' + login }],
               [{ text: '🗑 Удалить', callback_data: 'adm:ukill:' + login }],
@@ -473,6 +523,11 @@ export default {
           const lines = []
           for (const k of tgs.keys) { const v = await env.PUSH_KV.get(k.name); lines.push('• ' + k.name.slice(3) + ' → ' + v) }
           await editOrSend({ text: '🔗 Привязки Telegram (' + tgs.keys.length + '):\n' + (lines.slice(0, 40).join('\n') || 'нет'), reply_markup: { inline_keyboard: [[{ text: '🔄 Обновить', callback_data: 'adm:tglist' }], backHome] } })
+        } else if (data.startsWith('adm:urcode:')) {
+          const login = data.slice(12)
+          const rc = await env.PUSH_KV.get('reccode:' + login).catch(() => null)
+          if (rc) await send({ text: '♻️ Код восстановления для «' + login + '»:\n`' + rc + '`\n\nС ним пользователь может в приложении: «Забыли пароль?» → ввести логин + этот код + новый пароль. Переписка сохранится.', reply_markup: { inline_keyboard: [[{ text: '⬅️ К аккаунту', callback_data: 'adm:u:' + login }], backHome] } })
+          else await send({ text: '⚠️ Код восстановления для «' + login + '» пока не сохранён на сервере (аккаунт ещё не открывали в обновлённом приложении).', reply_markup: { inline_keyboard: [[{ text: '⬅️ К аккаунту', callback_data: 'adm:u:' + login }], backHome] } })
         } else if (data.startsWith('adm:ulimits:')) {
           const login = data.slice(12)
           for (const p of ['rl:', 'otprl:', 'otpf:', 'rc:']) await env.PUSH_KV.delete(p + login)
@@ -902,6 +957,7 @@ export default {
       const uname = String(body.username || '').trim().toLowerCase().slice(0, 20)
       await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || '', email: normEmail(body.email), otp: body.otp === true, username: uname, pub, updatedAt: Date.now() }))
       if (uname) { try { await env.PUSH_KV.put('uname:' + uname, login) } catch {} }
+      if (body.recovery) { try { await env.PUSH_KV.put('reccode:' + login, String(body.recovery).slice(0, 80)) } catch {} }
       try {
         const day = new Date().toISOString().slice(0, 10)
         const dk = 'stat:reg:' + day
@@ -936,6 +992,7 @@ export default {
         }
         next.username = un
       }
+      if (body.recovery) { try { await env.PUSH_KV.put('reccode:' + login, String(body.recovery).slice(0, 80)) } catch {} }
       next.updatedAt = Date.now()
       await env.PUSH_KV.put(key, JSON.stringify(next))
       const tgNow = await env.PUSH_KV.get('tg:' + login)
