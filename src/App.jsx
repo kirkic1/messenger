@@ -2666,12 +2666,40 @@ export default function App() {
     setBusy('Проверяю код…')
     try {
       const res = await fetch(WORKER + '/auth/reset/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, code }) })
-      if (!res.ok) { setBusy(''); return flash(res.status === 409 ? 'Код восстановления не сохранён на сервере — сброс недоступен' : 'Неверный или просроченный код') }
-      const d = await res.json()
-      setResetSent(false)
-      setResetCode('')
       setBusy('')
-      await recoverAccount(d.recovery || '')
+      if (!res.ok) return flash('Неверный или просроченный код')
+      const d = await res.json()
+      if (d.recovery) { setResetSent(false); setResetCode(''); await recoverAccount(d.recovery) }
+      else { await forceReset(code) }
+    } catch { setBusy(''); flash('Ошибка сети') }
+  }
+
+  async function forceReset(code) {
+    const login = loginInput.trim().toLowerCase()
+    if (newPass.length < 8) return flash('Введи новый пароль (минимум 8 символов)')
+    if (!confirm('Кода восстановления нет. Аккаунт начнётся заново — история и переписка будут ПОТЕРЯНЫ. Продолжить?')) return
+    setBusy('Сбрасываю…')
+    try {
+      const sk = bytesToHex(generateSecretKey())
+      const pubHex = getPublicKey(hexToBytes(sk))
+      const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
+      const key = await deriveAccountKey(newPass, salt)
+      const recCode = b64u(crypto.getRandomValues(new Uint8Array(32)))
+      const accData = { sk, name: '', username: login, avatar: null, chats: [], recovery: recCode }
+      const blob = await seal(key, accData)
+      const rblob = await seal(await deriveRecoveryKey(recCode, login), accData)
+      const target = WORKER + '/auth/reset/force'
+      const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, code, salt, blob, rblob, pub: pubHex, username: login, recovery: recCode }) })
+      if (!res.ok) { setBusy(''); return flash('Не удалось сбросить') }
+      accountKeyRef.current = key
+      accountSaltRef.current = salt
+      await rememberAccountKey(key)
+      rememberRecovery(login, recCode)
+      setDb((s) => ({ ...s, sk, name: '', username: login, avatar: null, chats: [], login, recovery: recCode }))
+      setResetSent(false); setResetCode(''); setNewPass('')
+      setBusy('')
+      setModal('recovery')
+      flash('Пароль сброшен — аккаунт создан заново')
     } catch { setBusy(''); flash('Ошибка сети') }
   }
 
