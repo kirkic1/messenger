@@ -2662,21 +2662,22 @@ export default function App() {
     const login = loginInput.trim().toLowerCase()
     const code = resetCode.trim()
     if (!/^\d{6}$/.test(code)) return flash('Код — 6 цифр')
+    if (newPass.length < 8) return flash('Введи новый пароль (минимум 8 символов)')
     setBusy('Проверяю код…')
     try {
       const res = await fetch(WORKER + '/auth/reset/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, code }) })
       if (!res.ok) { setBusy(''); return flash(res.status === 409 ? 'Код восстановления не сохранён на сервере — сброс недоступен' : 'Неверный или просроченный код') }
       const d = await res.json()
-      setBusy('')
-      setRecCodeInput(d.recovery || '')
       setResetSent(false)
-      flash('Код принят — задай новый пароль и нажми «Восстановить пароль»')
+      setResetCode('')
+      setBusy('')
+      await recoverAccount(d.recovery || '')
     } catch { setBusy(''); flash('Ошибка сети') }
   }
 
-  async function recoverAccount() {
+  async function recoverAccount(codeArg) {
     const login = loginInput.trim().toLowerCase()
-    const code = recCodeInput.trim()
+    const code = (typeof codeArg === 'string' && codeArg ? codeArg : recCodeInput).trim()
     if (!/^[a-z0-9_]{3,24}$/.test(login)) return flash('Введи логин')
     if (code.length < 20) return flash('Введи код восстановления')
     if (newPass.length < 8) return flash('Новый пароль — минимум 8 символов')
@@ -4319,22 +4320,21 @@ export default function App() {
         ) : authMode === 'recover' ? (
           <>
             <input className="field" placeholder="Логин" value={loginInput} onChange={(e) => setLoginInput(e.target.value)} autoCapitalize="none" />
-            {!recCodeInput && (
+            <input className="field" type="password" placeholder="Новый пароль (минимум 8 символов)" value={newPass} onChange={(e) => setNewPass(e.target.value)} />
+            {!resetSent ? (
+              <button className="btn wide" onClick={requestResetCode}>Сбросить через код в Telegram</button>
+            ) : (
               <>
-                <button className="btn ghost wide" onClick={requestResetCode}>Получить код в Telegram</button>
-                {resetSent && (
-                  <div className="copy-row">
-                    <input className="field mono" placeholder="Код из Telegram (6 цифр)" value={resetCode} onChange={(e) => setResetCode(e.target.value)} inputMode="numeric" maxLength={6} />
-                    <button className="btn small" onClick={confirmResetCode}>ОК</button>
-                  </div>
-                )}
+                <input className="field mono" placeholder="Код из Telegram (6 цифр)" value={resetCode} onChange={(e) => setResetCode(e.target.value)} inputMode="numeric" maxLength={6} />
+                <button className="btn wide" onClick={confirmResetCode}>Подтвердить код и задать пароль</button>
+                <button className="link" onClick={() => { setResetSent(false); setResetCode('') }}>Отмена</button>
               </>
             )}
+            <p className="muted small center">— или по коду восстановления —</p>
             <input className="field mono" placeholder="Код восстановления" value={recCodeInput} onChange={(e) => setRecCodeInput(e.target.value)} />
-            <input className="field" type="password" placeholder="Новый пароль (минимум 8 символов)" value={newPass} onChange={(e) => setNewPass(e.target.value)} />
-            <button className="btn wide" onClick={recoverAccount}>Восстановить пароль</button>
+            <button className="btn ghost wide" onClick={() => recoverAccount()}>Восстановить по коду восстановления</button>
             <button className="link" onClick={() => { setAuthMode('account'); setResetSent(false); setResetCode('') }}>Назад ко входу</button>
-            <p className="muted small">Можно получить код в Telegram (если аккаунт привязан) — он заменит код восстановления. Либо введи код восстановления, который показывался при регистрации.</p>
+            <p className="muted small">Код в Telegram придёт в бот, если аккаунт привязан. Код восстановления показывался при регистрации.</p>
           </>
         ) : (
           <>
