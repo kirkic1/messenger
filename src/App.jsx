@@ -2563,7 +2563,7 @@ export default function App() {
     accountSaltRef.current = data.salt
     await rememberAccountKey(key)
     setAcctReady((x) => x + 1)
-    const rec = acc.recovery || storedRecovery(login) || s.recovery || ''
+    const rec = acc.recovery || storedRecovery(login) || db.recovery || ''
     rememberRecovery(login, rec)
     setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: rec, email: data.email || s.email || '', otp: data.otp === true, tg: data.tg === true }))
     flash('Вход выполнен')
