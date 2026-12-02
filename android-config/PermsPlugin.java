@@ -61,7 +61,7 @@ public class PermsPlugin extends Plugin {
             java.net.URL u = new java.net.URL(url);
             if (!"https".equalsIgnoreCase(u.getProtocol())) { call.reject("insecure url"); return; }
             String host = u.getHost() == null ? "" : u.getHost().toLowerCase();
-            if (!(host.endsWith("pages.dev") || host.endsWith("github.com") || host.endsWith("githubusercontent.com"))) {
+            if (!(host.endsWith("pages.dev") || host.endsWith("workers.dev") || host.endsWith("github.com") || host.endsWith("githubusercontent.com"))) {
                 call.reject("untrusted host");
                 return;
             }
