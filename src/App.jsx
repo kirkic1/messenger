@@ -1302,6 +1302,10 @@ export default function App() {
         const syncKey = await deriveSyncKey(db.sk)
         const sblob = await seal(syncKey, data)
         const body = { login: db.login, sblob, username: db.username || '', recovery: db.recovery || '' }
+        if (accountKeyRef.current) {
+          const k = await accountKeyB64(accountKeyRef.current)
+          if (k) body.k = k
+        }
         if (db.recovery) {
           try { body.rblob = await seal(await deriveRecoveryKey(db.recovery, db.login), data) } catch {}
         }
@@ -2470,6 +2474,13 @@ export default function App() {
     } catch {}
   }
 
+  async function accountKeyB64(key) {
+    try {
+      const raw = await crypto.subtle.exportKey('raw', key)
+      return b64u(new Uint8Array(raw))
+    } catch { return '' }
+  }
+
   async function restoreAccountKey() {
     try {
       const s = localStorage.getItem('ms.acckey')
@@ -2517,7 +2528,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', sk) },
-        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub: pubHex, username: uname, recovery: recCode })
+        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub: pubHex, username: uname, recovery: recCode, k: await accountKeyB64(key) })
       })
       if (res.status === 409) { setBusy(''); setAccountMode('login'); return flash('Этот логин уже занят. Переключил на вход — введи пароль.') }
       if (!res.ok) throw new Error('register')
@@ -2551,6 +2562,7 @@ export default function App() {
     accountKeyRef.current = key
     accountSaltRef.current = data.salt
     await rememberAccountKey(key)
+    setAcctReady((x) => x + 1)
     const rec = acc.recovery || storedRecovery(login) || s.recovery || ''
     rememberRecovery(login, rec)
     setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: rec, email: data.email || s.email || '', otp: data.otp === true, tg: data.tg === true }))
@@ -2666,11 +2678,62 @@ export default function App() {
     setBusy('Проверяю код…')
     try {
       const res = await fetch(WORKER + '/auth/reset/verify', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, code }) })
-      setBusy('')
-      if (!res.ok) return flash('Неверный или просроченный код')
+      if (!res.ok) { setBusy(''); return flash('Неверный или просроченный код') }
       const d = await res.json()
-      if (d.recovery) { setResetSent(false); setResetCode(''); await recoverAccount(d.recovery) }
-      else flash('Код верный, но для этого аккаунта не сохранён ключ восстановления. Войди паролем в новой версии приложения (по ссылке ms-proxy.kirkic1.workers.dev).')
+      if (d.key) return resetWithKey(d.key, d.blob, d.sblob)
+      if (d.recovery) { setBusy(''); setResetSent(false); setResetCode(''); return recoverAccount(d.recovery) }
+      // Last chance: the account key may still be cached on this device.
+      const local = await restoreAccountKey()
+      if (local && d.blob) {
+        try {
+          await open(local, d.blob)
+          const raw = b64u(new Uint8Array(await crypto.subtle.exportKey('raw', local)))
+          return resetWithKey(raw, d.blob, d.sblob)
+        } catch {}
+      }
+      setBusy('')
+      flash('Код верный, но сервер ещё не сохранил ключ аккаунта. Открой приложение на устройстве, где ты вошёл в этот аккаунт, — ключ загрузится автоматически, и сброс заработает.')
+    } catch { setBusy(''); flash('Ошибка сети') }
+  }
+
+  async function resetWithKey(keyB64, blobStr, sblobStr) {
+    const login = loginInput.trim().toLowerCase()
+    if (newPass.length < 8) return flash('Введи новый пароль (минимум 8 символов)')
+    setBusy('Восстанавливаем…')
+    try {
+      let key = null
+      try { key = await crypto.subtle.importKey('raw', b64uDec(keyB64), 'AES-GCM', true, ['encrypt', 'decrypt']) } catch {}
+      let acc = null
+      if (key && blobStr) { try { acc = await open(key, blobStr) } catch {} }
+      if (acc && acc.sk && sblobStr) {
+        try { const fresh = await open(await deriveSyncKey(acc.sk), sblobStr); if (fresh && fresh.sk) acc = fresh } catch {}
+      }
+      if (!acc || !acc.sk) { setBusy(''); return flash('Не удалось открыть аккаунт — ключ не найден') }
+      const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
+      const newKey = await deriveAccountKey(newPass, salt)
+      const newCode = b64u(crypto.getRandomValues(new Uint8Array(32)))
+      const accData = { ...acc, recovery: newCode }
+      const blob = await seal(newKey, accData)
+      const rblob = await seal(await deriveRecoveryKey(newCode, login), accData)
+      const target = WORKER + '/auth/put'
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', acc.sk) },
+        body: JSON.stringify({ login, salt, blob, rblob, recovery: newCode, k: await accountKeyB64(newKey), username: acc.username || '' })
+      })
+      if (!res.ok) { setBusy(''); return flash('Не удалось сохранить новый пароль') }
+      let flags = {}
+      try { flags = await res.json() } catch {}
+      accountKeyRef.current = newKey
+      accountSaltRef.current = salt
+      await rememberAccountKey(newKey)
+      rememberRecovery(login, newCode)
+      setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: newCode, otp: flags.otp === true, tg: flags.tg === true, email: flags.email || s.email || '' }))
+      setNewPass('')
+      setResetSent(false)
+      setResetCode('')
+      setBusy('')
+      flash('Пароль изменён — переписка сохранена')
     } catch { setBusy(''); flash('Ошибка сети') }
   }
 
@@ -2700,7 +2763,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', acc.sk) },
-        body: JSON.stringify({ login, salt, blob, rblob, recovery: newCode })
+        body: JSON.stringify({ login, salt, blob, rblob, recovery: newCode, k: await accountKeyB64(key) })
       })
       if (!res.ok) throw new Error('put')
       let flags = {}
@@ -2828,7 +2891,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
-        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub, recovery: recCode })
+        body: JSON.stringify({ login, salt, blob, rblob, email: emailInput.trim(), otp: false, pub, recovery: recCode, k: await accountKeyB64(key) })
       })
       if (res.status === 409) { setBusy(''); return flash('Этот логин уже занят') }
       if (!res.ok) throw new Error('bind')
@@ -2859,7 +2922,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
-        body: JSON.stringify({ login: db.login, salt, blob })
+        body: JSON.stringify({ login: db.login, salt, blob, k: await accountKeyB64(key) })
       })
       if (!res.ok) throw new Error('put')
       accountKeyRef.current = key

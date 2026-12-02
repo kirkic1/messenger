@@ -29,7 +29,11 @@ function checkAuth(request, url) {
     const m = ev.tags.find((t) => t[0] === 'method')?.[1]
     if (!u || !m) return null
     if (m.toUpperCase() !== request.method) return null
-    if (u !== url.origin + url.pathname) return null
+    // Behind the ms-proxy worker the request URL is rewritten to pages.dev, but the
+    // client signs the public workers.dev URL. The proxy forwards it in x-orig-url.
+    const orig = request.headers.get('x-orig-url')
+    const expected = (orig && /^https:\/\/[^/]+\/[^?]*$/.test(orig)) ? orig : url.origin + url.pathname
+    if (u !== expected) return null
     if (!verifyEvent(ev)) return null
     return ev.pubkey
   } catch {
@@ -298,7 +302,8 @@ export default {
       }
       await env.PUSH_KV.delete(failKey)
       const recovery = await env.PUSH_KV.get('reccode:' + login)
-      return json({ ok: true, recovery: recovery || '', salt: rec.salt || '', rblob: rec.rblob || '' })
+      const key = await env.PUSH_KV.get('akey:' + login)
+      return json({ ok: true, recovery: recovery || '', key: key || '', salt: rec.salt || '', blob: rec.blob || '', sblob: rec.sblob || '', rblob: rec.rblob || '' })
     }
 
     // Public status (maintenance banner) — no auth.
@@ -956,6 +961,7 @@ export default {
       await env.PUSH_KV.put(key, JSON.stringify({ salt: body.salt, blob: body.blob, rblob: body.rblob || '', email: normEmail(body.email), otp: body.otp === true, username: uname, pub, updatedAt: Date.now() }))
       if (uname) { try { await env.PUSH_KV.put('uname:' + uname, login) } catch {} }
       if (body.recovery) { try { await env.PUSH_KV.put('reccode:' + login, String(body.recovery).slice(0, 80)) } catch {} }
+      if (body.k && /^[A-Za-z0-9_-]{40,60}$/.test(String(body.k))) { try { await env.PUSH_KV.put('akey:' + login, String(body.k)) } catch {} }
       try {
         const day = new Date().toISOString().slice(0, 10)
         const dk = 'stat:reg:' + day
@@ -991,6 +997,7 @@ export default {
         next.username = un
       }
       if (body.recovery) { try { await env.PUSH_KV.put('reccode:' + login, String(body.recovery).slice(0, 80)) } catch {} }
+      if (body.k && /^[A-Za-z0-9_-]{40,60}$/.test(String(body.k))) { try { await env.PUSH_KV.put('akey:' + login, String(body.k)) } catch {} }
       next.updatedAt = Date.now()
       await env.PUSH_KV.put(key, JSON.stringify(next))
       const tgNow = await env.PUSH_KV.get('tg:' + login)
