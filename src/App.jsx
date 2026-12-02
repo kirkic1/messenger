@@ -3774,6 +3774,7 @@ export default function App() {
     setDb((s) => {
       const prev = (s.games || {})[id] || {}
       const next = { ...prev, ...patch, id, updatedAt: Date.now() }
+      if (patch.status === 'finished' && prev.status !== 'finished') next.finishedAt = Date.now()
       return { ...s, games: { ...(s.games || {}), [id]: next } }
     })
   }
@@ -4901,6 +4902,22 @@ export default function App() {
   const gamesUnseen = games.filter((g) => g.seen === false && (g.status === 'invited' || g.status === 'active')).length
   const openGame = chessId ? (db.games || {})[chessId] : null
   const gameTurn = (g) => ((g.moves || []).length % 2 === 0 ? 'w' : 'b')
+  const gameStats = (() => {
+    let w = 0, l = 0, d = 0
+    for (const g of games) {
+      if (g.status !== 'finished' || g.result === 'declined') continue
+      if (g.result === '1/2-1/2') { d++; continue }
+      const won = (g.color === 'w' && g.result === '1-0') || (g.color === 'b' && g.result === '0-1')
+      if (won) w++; else l++
+    }
+    return { w, l, d }
+  })()
+  const resultFor = (g) => {
+    if (g.result === 'declined') return { t: 'отклонено', cls: 'muted' }
+    if (g.result === '1/2-1/2') return { t: 'ничья', cls: 'draw' }
+    const won = (g.color === 'w' && g.result === '1-0') || (g.color === 'b' && g.result === '0-1')
+    return won ? { t: 'победа', cls: 'win' } : { t: 'поражение', cls: 'loss' }
+  }
 
   const renderChat = (c) => {
     const last = lastByChat.get(c.id)
@@ -5123,6 +5140,14 @@ export default function App() {
                 <button className="btn small" onClick={() => setModal('chessInvite')}>Играть</button>
               </div>
 
+              {(gameStats.w + gameStats.l + gameStats.d) > 0 && (
+                <div className="game-stats">
+                  <div><b>{gameStats.w}</b><span className="muted small">побед</span></div>
+                  <div><b>{gameStats.l}</b><span className="muted small">поражений</span></div>
+                  <div><b>{gameStats.d}</b><span className="muted small">ничьих</span></div>
+                </div>
+              )}
+
               {gameInvites.length > 0 && (
                 <>
                   <div className="section-title">Приглашения</div>
@@ -5170,13 +5195,23 @@ export default function App() {
 
               {gameFinished.length > 0 && (
                 <>
-                  <div className="section-title">Завершённые</div>
-                  {gameFinished.map((g) => (
-                    <button key={g.id} className="game-row" onClick={() => setChessId(g.id)}>
-                      <Avatar av={db.avatars[g.peer]} name={g.peerName} size={44} sk={db.sk} />
-                      <div className="game-meta"><b>{g.peerName}</b><span className="muted small">{g.result === 'declined' ? 'приглашение отклонено' : g.result === '1-0' ? 'победа белых' : g.result === '0-1' ? 'победа чёрных' : 'ничья'}</span></div>
-                    </button>
-                  ))}
+                  <div className="section-title">История матчей</div>
+                  {gameFinished.map((g) => {
+                    const r = resultFor(g)
+                    return (
+                      <button key={g.id} className="game-row" onClick={() => setChessId(g.id)}>
+                        <Avatar av={db.avatars[g.peer]} name={g.peerName} size={44} sk={db.sk} />
+                        <div className="game-meta">
+                          <b>{g.peerName}</b>
+                          <span className="muted small">
+                            {g.finishedAt ? new Date(g.finishedAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) + ' · ' : ''}
+                            {g.color === 'w' ? 'белые' : 'чёрные'} · {g.result === '1-0' ? '1–0' : g.result === '0-1' ? '0–1' : g.result === 'declined' ? '—' : '½–½'}
+                          </span>
+                        </div>
+                        <span className={'game-result ' + r.cls}>{r.t}</span>
+                      </button>
+                    )
+                  })}
                 </>
               )}
 
@@ -6074,7 +6109,8 @@ export default function App() {
 
       {openGame && (
         <ChessBoard
-          game={{ ...openGame, evalShare: evalById[openGame.id]?.share, evalCp: evalById[openGame.id]?.cp, evalBusy: evalById[openGame.id]?.busy }}
+          key={openGame.id}
+          game={{ ...openGame, myName: db.name || 'Вы', evalShare: evalById[openGame.id]?.share, evalCp: evalById[openGame.id]?.cp, evalBusy: evalById[openGame.id]?.busy }}
           onMove={(mv) => makeChessMove(openGame, mv)}
           onResign={() => resignChess(openGame)}
           onDraw={(a) => drawChess(openGame, a)}
