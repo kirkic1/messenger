@@ -1102,3 +1102,6 @@ input, textarea { outline: none; }
 .chess-board.mated { box-shadow: 0 0 0 3px rgba(220,50,50,.6), 0 18px 50px rgba(0,0,0,.55); }
 .chess-mate-badge { position: absolute; left: 50%; top: 50%; transform: translate(-50%,-50%); z-index: 5; font-size: 34px; font-weight: 900; letter-spacing: .06em; color: #fff; text-shadow: 0 4px 24px rgba(0,0,0,.7); padding: 6px 26px; border-radius: 16px; background: rgba(200,40,40,.74); backdrop-filter: blur(3px); animation: matePop .5s var(--spring) both; pointer-events: none; }
 @keyframes matePop { 0% { opacity: 0; transform: translate(-50%,-50%) scale(.4) rotate(-6deg); } 60% { opacity: 1; transform: translate(-50%,-50%) scale(1.12) rotate(2deg); } 100% { transform: translate(-50%,-50%) scale(1) rotate(0); } }
+
+.color-chips { display: flex; gap: 8px; margin: 6px 0 12px; }
+.color-chips .chip { flex: 1; text-align: center; }

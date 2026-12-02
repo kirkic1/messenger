@@ -1320,6 +1320,7 @@ export default function App() {
   const [sessions, setSessions] = useState([])
   const [sessionsBusy, setSessionsBusy] = useState(false)
   const [chessId, setChessId] = useState(null)
+  const [chessColor, setChessColor] = useState('w')
   const [evalById, setEvalById] = useState({})
   const [remoteStream, setRemoteStream] = useState(null)
   const [presence, setPresence] = useState({})
@@ -3828,9 +3829,10 @@ export default function App() {
     if (!peer || !dbRef.current.sk) return
     const id = 'c' + randomId(8)
     const fen = new Chess().fen()
-    const g = { id, peer, peerName: peerName || short(peer), chatId: dmId(peer), color: 'w', status: 'pending', moves: [], fen, result: null, at: Date.now(), updatedAt: Date.now(), seen: true }
+    const myColor = chessColor === 'r' ? (Math.random() < 0.5 ? 'w' : 'b') : chessColor
+    const g = { id, peer, peerName: peerName || short(peer), chatId: dmId(peer), color: myColor, status: 'pending', moves: [], fen, result: null, at: Date.now(), updatedAt: Date.now(), seen: true }
     setDb((s) => ({ ...s, games: { ...(s.games || {}), [id]: g } }))
-    sendChess(peer, { t: 'invite', id, color: 'w', fen, name: dbRef.current.name || '' }, peerName)
+    sendChess(peer, { t: 'invite', id, color: myColor, fen, name: dbRef.current.name || '' }, peerName)
     try { sendPush(dbRef.current.sk, [peer], { title: 'Шахматы', body: (dbRef.current.name || 'Соперник') + ' приглашает в шахматы', chatId: dmId(pub), tag: 'chess' }) } catch {}
     setModal(null); setTab('games'); setChessId(id)
     flash('Приглашение отправлено')
@@ -5953,7 +5955,12 @@ export default function App() {
             {modal === 'chessInvite' && (
               <>
                 <h3>Пригласить в шахматы</h3>
-                <p className="muted small">Выбери человека из своих чатов. Вы играете белыми.</p>
+                <p className="muted small">Выбери цвет и человека из своих чатов.</p>
+                <div className="color-chips">
+                  <button className={'chip' + (chessColor === 'w' ? ' active' : '')} onClick={() => setChessColor('w')}>Белые</button>
+                  <button className={'chip' + (chessColor === 'b' ? ' active' : '')} onClick={() => setChessColor('b')}>Чёрные</button>
+                  <button className={'chip' + (chessColor === 'r' ? ' active' : '')} onClick={() => setChessColor('r')}>Случайно</button>
+                </div>
                 {contacts.length === 0 ? (
                   <p className="muted small">Пока нет контактов — начни с кем-нибудь переписку.</p>
                 ) : (
