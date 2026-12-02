@@ -958,6 +958,29 @@ function Weather() {
   )
 }
 
+function NewYearBanner({ onClose }) {
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => {
+    const iv = setInterval(() => { if (document.visibilityState === 'visible') setNow(Date.now()) }, 1000)
+    return () => clearInterval(iv)
+  }, [])
+  const d0 = new Date(now)
+  const target = new Date(d0.getFullYear() + 1, 0, 1).getTime()
+  const left = Math.max(0, target - now)
+  if (left <= 0) return null
+  const d = Math.floor(left / 86400000)
+  const h = Math.floor((left % 86400000) / 3600000)
+  const m = Math.floor((left % 3600000) / 60000)
+  const s = Math.floor((left % 60000) / 1000)
+  return (
+    <div className="ny-banner">
+      <span className="ny-emoji">🎄</span>
+      <div className="ny-text"><b>До Нового года</b><span>{d} дн {h} ч {m} мин {s} с</span></div>
+      <button className="ny-close" onClick={onClose} title="Скрыть"><Icon name="close" size={16} /></button>
+    </div>
+  )
+}
+
 const BRUSH_COLORS = ['#ff3b30', '#ffcc00', '#34c759', '#0a84ff', '#af52de', '#ffffff', '#111111']
 const EDITOR_EMOJI = ['😀', '😂', '😍', '😎', '🤔', '😭', '😡', '🔥', '❤️', '👍', '👎', '🎉', '✨', '💩', '🐱', '🍕']
 
@@ -1553,7 +1576,6 @@ export default function App() {
   const [chessId, setChessId] = useState(null)
   const [chessColor, setChessColor] = useState('w')
   const [evalById, setEvalById] = useState({})
-  const [nyNow, setNyNow] = useState(Date.now())
   const [ratingEdits, setRatingEdits] = useState({})
   const [remoteStream, setRemoteStream] = useState(null)
   const [presence, setPresence] = useState({})
@@ -2286,12 +2308,6 @@ export default function App() {
     }
     if (changed) setDb((s) => ({ ...s, ratings, games: next }))
   }, [db.games, pub])
-
-  // New Year countdown tick (only while the app is visible).
-  useEffect(() => {
-    const iv = setInterval(() => { if (document.visibilityState === 'visible') setNyNow(Date.now()) }, 1000)
-    return () => clearInterval(iv)
-  }, [])
 
   // Ringtone melody: loops while there is an incoming call (and a soft dial tone while calling out).
   useEffect(() => {
@@ -5235,13 +5251,6 @@ export default function App() {
   const ratingOf = (g) => g.oppRating || (db.ratings || {})[g.peer] || 1200
   const reasonText = (r) => r === 'stalemate' ? 'пат' : r === 'repetition' ? 'повторение' : r === 'fifty' ? '50 ходов' : r === 'material' ? 'недостаточно фигур' : r === 'agreement' ? 'по согласию' : r === 'resign' ? 'сдача' : r === 'mate' ? 'мат' : ''
 
-  const newYearTs = (() => { const d = new Date(nyNow); return new Date(d.getFullYear() + 1, 0, 1).getTime() })()
-  const nyLeft = Math.max(0, newYearTs - nyNow)
-  const nyD = Math.floor(nyLeft / 86400000)
-  const nyH = Math.floor((nyLeft % 86400000) / 3600000)
-  const nyM = Math.floor((nyLeft % 3600000) / 60000)
-  const nyS = Math.floor((nyLeft % 60000) / 1000)
-
   const ratingRows = (() => {
     const m = new Map()
     if (pub) m.set(pub, db.name || 'Я')
@@ -5410,13 +5419,7 @@ export default function App() {
                 <Icon name="arrow-down" size={18} /> Доступно обновление мессенджера — нажми, чтобы скачать
               </button>
             )}
-            {!db.hideNy && nyLeft > 0 && (
-              <div className="ny-banner">
-                <span className="ny-emoji">🎄</span>
-                <div className="ny-text"><b>До Нового года</b><span>{nyD} дн {nyH} ч {nyM} мин {nyS} с</span></div>
-                <button className="ny-close" onClick={() => setDb((s) => ({ ...s, hideNy: true }))} title="Скрыть"><Icon name="close" size={16} /></button>
-              </div>
-            )}
+            {!db.hideNy && <NewYearBanner onClose={() => setDb((s) => ({ ...s, hideNy: true }))} />}
             {db.chats.length === 0 && (
               <div className="empty">
                 <div className="empty-icon"><Icon name="chat" size={38} /></div>
