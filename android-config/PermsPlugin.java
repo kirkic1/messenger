@@ -27,7 +27,8 @@ import java.net.URL;
     name = "Perms",
     permissions = {
         @Permission(strings = { Manifest.permission.RECORD_AUDIO }, alias = "microphone"),
-        @Permission(strings = { Manifest.permission.CAMERA }, alias = "camera")
+        @Permission(strings = { Manifest.permission.CAMERA }, alias = "camera"),
+        @Permission(strings = { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION }, alias = "location")
     }
 )
 public class PermsPlugin extends Plugin {
@@ -49,6 +50,25 @@ public class PermsPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("microphone", getPermissionState("microphone") == PermissionState.GRANTED);
         ret.put("camera", getPermissionState("camera") == PermissionState.GRANTED);
+        call.resolve(ret);
+    }
+
+    // Location permission for the weather widget.
+    @PluginMethod
+    public void requestLocation(PluginCall call) {
+        if (getPermissionState("location") == PermissionState.GRANTED) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+        } else {
+            requestPermissionForAlias("location", call, "locCallback");
+        }
+    }
+
+    @PermissionCallback
+    private void locCallback(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", getPermissionState("location") == PermissionState.GRANTED);
         call.resolve(ret);
     }
 

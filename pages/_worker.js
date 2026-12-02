@@ -406,6 +406,52 @@ export default {
       return res
     }
 
+    // Proxy a public VK document (schedule changes). Server-side fetch avoids CORS.
+    if (request.method === 'GET' && url.pathname === '/vk/doc') {
+      const target = url.searchParams.get('url') || ''
+      let u = null
+      try { u = new URL(target) } catch { return json({ error: 'bad url' }, 400) }
+      const host = (u.hostname || '').toLowerCase()
+      const okHost = host === 'vk.com' || host === 'vk.ru' || host.endsWith('.vk.com') || host.endsWith('.vk.ru') || host.endsWith('.userapi.com') || host.endsWith('.vk-cdn.net') || host.endsWith('.mycdn.me')
+      if (!okHost) return json({ error: 'bad host' }, 400)
+      const isDoc = /\/doc-?\d+_\d+/.test(u.pathname)
+      const cacheKey = 'vkdoc:' + u.pathname.replace(/[^a-zA-Z0-9_]/g, '_')
+      if (isDoc && env.PUSH_KV) {
+        try {
+          const cached = await env.PUSH_KV.get(cacheKey, 'arrayBuffer')
+          if (cached && cached.byteLength > 1000) {
+            return new Response(cached, { headers: { ...CORS, 'Content-Type': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Cache-Control': 'no-store' } })
+          }
+        } catch {}
+      }
+      const headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36',
+        'Accept': '*/*',
+        'Accept-Language': 'ru-RU,ru;q=0.9',
+        'Referer': 'https://vk.com/'
+      }
+      let r = null
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          r = await fetch(u.toString(), { redirect: 'follow', headers })
+          if (r.ok) break
+        } catch { r = null }
+        await new Promise((res) => setTimeout(res, 400))
+      }
+      if (!r || !r.ok) return json({ error: 'vk', status: r ? r.status : 0 }, 502)
+      try {
+        const buf = await r.arrayBuffer()
+        if (buf.byteLength > 8 * 1024 * 1024) return json({ error: 'too big' }, 413)
+        const ct = r.headers.get('content-type') || 'application/octet-stream'
+        if (isDoc && env.PUSH_KV && buf.byteLength > 1000) {
+          try { await env.PUSH_KV.put(cacheKey, buf, { expirationTtl: 7 * 24 * 3600 }) } catch {}
+        }
+        return new Response(buf, { headers: { ...CORS, 'Content-Type': ct, 'Cache-Control': 'no-store' } })
+      } catch {
+        return json({ error: 'vk read failed' }, 502)
+      }
+    }
+
     // Telegram bot webhook: menu with buttons + account linking.
     if (request.method === 'POST' && url.pathname === '/tg/webhook') {
       if (!env.TG_TOKEN) return json({ ok: true })

@@ -20,6 +20,8 @@ const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭'
 // Open schedule API for ТКПСТ (Tyumen). Public, CORS-enabled.
 const SCHED_API = 'https://api.thisishyum.ru/schedule_api/tyumen'
 const SCHED_DEFAULT_GROUP = { id: 189, name: 'ЭМС-26-3', campus: 'Луначарского 1 курс' }
+// Creator account (gets the extra "Создатель" tools).
+const CREATOR = 'e8c83e19b47d9b2babb81cbfb5e1bedd89777f624b1de6f6e915ce22c5fb6521'
 
 const TRANS_LANGS = [
   ['ru', 'Русский'], ['en', 'English'], ['de', 'Deutsch'], ['es', 'Español'],
@@ -107,6 +109,7 @@ const normalize = (d) => {
     hidden: d.hidden || [],
     games: d.games || {},
     ratings: d.ratings || {},
+    hideNy: d.hideNy === true,
     avatars: d.avatars || {},
     avatar: d.avatar || null,
     stickerPacks: d.stickerPacks || [],
@@ -604,6 +607,74 @@ function Camera({ onClose, onShot }) {
   )
 }
 
+const VK_TOPIC = 'https://vk.ru/topic-477424_39136979?offset=0'
+
+// Parse VK topic HTML for document attachments (title / ext / date / url).
+function parseVkDocs(html) {
+  const s = html.replace(/\\"/g, '"').replace(/\\\//g, '/')
+  const out = []
+  const seen = new Set()
+  const re = /\{"[^{}]*?"title":"((?:[^"\\]|\\.)*)"[^{}]*?"ext":"([a-z0-9]+)"[^{}]*?"date":(\d+)[^{}]*?"url":"((?:[^"\\]|\\.)*)"[^{}]*?\}/g
+  let m
+  while ((m = re.exec(s))) {
+    const url = m[4]
+    if (seen.has(url)) continue
+    seen.add(url)
+    let title = m[1]
+    try { title = JSON.parse('"' + m[1] + '"') } catch {}
+    out.push({ title, ext: m[2], date: parseInt(m[3], 10) * 1000, url })
+  }
+  out.sort((a, b) => b.date - a.date)
+  return out.slice(0, 20)
+}
+
+// Extract plain text from a .docx (ZIP + word/document.xml) without libraries.
+async function docxText(buf) {
+  const u8 = new Uint8Array(buf)
+  const dv = new DataView(buf)
+  let eocd = -1
+  const min = Math.max(0, u8.length - 66000)
+  for (let i = u8.length - 22; i >= min; i--) {
+    if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break }
+  }
+  if (eocd < 0) throw new Error('zip')
+  const count = dv.getUint16(eocd + 10, true)
+  let off = dv.getUint32(eocd + 16, true)
+  let target = null
+  for (let n = 0; n < count; n++) {
+    if (dv.getUint32(off, true) !== 0x02014b50) break
+    const method = dv.getUint16(off + 10, true)
+    const compSize = dv.getUint32(off + 20, true)
+    const nameLen = dv.getUint16(off + 28, true)
+    const extraLen = dv.getUint16(off + 30, true)
+    const commentLen = dv.getUint16(off + 32, true)
+    const localOff = dv.getUint32(off + 42, true)
+    const name = new TextDecoder().decode(u8.subarray(off + 46, off + 46 + nameLen))
+    if (name === 'word/document.xml') { target = { method, compSize, localOff }; break }
+    off += 46 + nameLen + extraLen + commentLen
+  }
+  if (!target) throw new Error('no xml')
+  const lo = target.localOff
+  const lNameLen = dv.getUint16(lo + 26, true)
+  const lExtraLen = dv.getUint16(lo + 28, true)
+  const start = lo + 30 + lNameLen + lExtraLen
+  let data = u8.subarray(start, start + target.compSize)
+  if (target.method === 8) {
+    const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))
+    data = new Uint8Array(await new Response(stream).arrayBuffer())
+  }
+  const xml = new TextDecoder().decode(data)
+  return xml
+    .replace(/<w:p[ >]/g, '\n<w:p ')
+    .replace(/<w:tab\s*\/>/g, '    ')
+    .replace(/<w:br\s*\/>/g, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
 function Schedule({ group, onPick }) {
   const [campuses, setCampuses] = useState(null)
   const [q, setQ] = useState('')
@@ -612,6 +683,45 @@ function Schedule({ group, onPick }) {
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
   const [picking, setPicking] = useState(false)
+  const [vkDocs, setVkDocs] = useState(null)
+  const [vkText, setVkText] = useState('')
+  const [vkTitle, setVkTitle] = useState('')
+  const [vkBusy, setVkBusy] = useState(false)
+  const [vkErr, setVkErr] = useState('')
+  const [vkOpen, setVkOpen] = useState(false)
+
+  async function openDoc(doc) {
+    if (!doc) return
+    setVkTitle(doc.title)
+    setVkText('')
+    if (doc.ext !== 'docx') { try { window.open(doc.url, '_blank') } catch {}; return }
+    setVkBusy(true); setVkErr('')
+    try {
+      const r = await fetch(WORKER + '/vk/doc?url=' + encodeURIComponent(doc.url))
+      if (!r.ok) throw new Error('http ' + r.status)
+      const buf = await r.arrayBuffer()
+      const text = await docxText(buf)
+      if (!text.trim()) throw new Error('empty')
+      setVkText(text)
+    } catch { setVkErr('Не удалось загрузить документ') }
+    setVkBusy(false)
+  }
+
+  async function loadTopic() {
+    setVkBusy(true); setVkErr('')
+    try {
+      const r = await fetch(WORKER + '/vk/doc?url=' + encodeURIComponent(VK_TOPIC))
+      if (!r.ok) throw new Error('http ' + r.status)
+      const html = await r.text()
+      const docs = parseVkDocs(html)
+      if (!docs.length) throw new Error('none')
+      setVkDocs(docs)
+      const first = docs.find((d) => d.ext === 'docx') || docs[0]
+      if (first) openDoc(first)
+    } catch { setVkErr('Не удалось загрузить список изменений') }
+    setVkBusy(false)
+  }
+  useEffect(() => { loadTopic() }, [])
 
   useEffect(() => {
     if (campuses) return
@@ -637,10 +747,39 @@ function Schedule({ group, onPick }) {
     return () => { dead = true }
   }, [group && group.id, week])
 
+  const vkCard = (
+    <div className="vk-card">
+      <button className="vk-head" onClick={() => setVkOpen((v) => !v)}>
+        <span className="vk-ico">📄</span>
+        <span className="vk-title">Изменения из ВК</span>
+        <span className="muted small">{vkBusy ? '…' : vkOpen ? '▲' : '▼'}</span>
+      </button>
+      {vkOpen && (
+        <div className="vk-body">
+          {vkErr && <p className="muted small">{vkErr} <button className="link" onClick={loadTopic}>Повторить</button></p>}
+          {vkDocs && vkDocs.length > 0 && (
+            <div className="vk-list">
+              {vkDocs.map((d, i) => (
+                <button key={i} className={'vk-doc' + (d.title === vkTitle ? ' on' : '')} onClick={() => openDoc(d)}>
+                  <span className="vk-doc-ext">{d.ext.toUpperCase()}</span>
+                  <span className="vk-doc-title">{d.title}</span>
+                  <span className="muted small">{d.date ? new Date(d.date).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) : ''}</span>
+                </button>
+              ))}
+            </div>
+          )}
+          {vkText ? <pre className="vk-text">{vkText}</pre> : (vkBusy ? <div className="sched-empty"><span className="spinner" /> Загружаю…</div> : null)}
+        </div>
+      )}
+    </div>
+  )
+
   if (!group || picking) {
     const query = q.trim().toLowerCase()
     return (
       <div className="sched">
+        <Weather />
+        {vkCard}
         <div className="sched-head">
           <h2>Расписание</h2>
           {group && <button className="link" style={{ marginLeft: 'auto' }} onClick={() => setPicking(false)}>Назад</button>}
@@ -677,6 +816,8 @@ function Schedule({ group, onPick }) {
 
   return (
     <div className="sched">
+      <Weather />
+      {vkCard}
       <div className="sched-head">
         <div className="grow">
           <h2>Расписание</h2>
@@ -723,6 +864,96 @@ function Schedule({ group, onPick }) {
         )
       })}
       <p className="muted small center" style={{ marginTop: 14 }}>Данные: OpenScheduleApi · ТКПСТ</p>
+    </div>
+  )
+}
+
+const WMO = (code) => {
+  const m = {
+    0: ['Ясно', '☀️'], 1: ['Преим. ясно', '🌤️'], 2: ['Переменная облачность', '⛅'], 3: ['Пасмурно', '☁️'],
+    45: ['Туман', '🌫️'], 48: ['Изморозь', '🌫️'], 51: ['Морось', '🌦️'], 53: ['Морось', '🌦️'], 55: ['Морось', '🌦️'],
+    61: ['Дождь', '🌧️'], 63: ['Дождь', '🌧️'], 65: ['Ливень', '🌧️'], 66: ['Ледяной дождь', '🌧️'], 67: ['Ледяной дождь', '🌧️'],
+    71: ['Снег', '🌨️'], 73: ['Снег', '🌨️'], 75: ['Сильный снег', '❄️'], 77: ['Снежная крупа', '🌨️'],
+    80: ['Ливни', '🌦️'], 81: ['Ливни', '🌧️'], 82: ['Сильные ливни', '⛈️'], 85: ['Снегопад', '🌨️'], 86: ['Снегопад', '❄️'],
+    95: ['Гроза', '⛈️'], 96: ['Гроза с градом', '⛈️'], 99: ['Гроза с градом', '⛈️']
+  }
+  return m[code] || ['—', '🌡️']
+}
+
+function Weather() {
+  const [st, setSt] = useState({ status: 'loading' })
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    let dead = false
+    const ctrl = new AbortController()
+    const timer = setTimeout(() => ctrl.abort(), 15000)
+    const load = async (lat, lon, city) => {
+      const r = await fetch('https://api.open-meteo.com/v1/forecast?latitude=' + lat + '&longitude=' + lon + '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m&daily=weather_code,temperature_2m_max,temperature_2m_min&wind_speed_unit=ms&timezone=auto&forecast_days=3', { signal: ctrl.signal })
+      if (!r.ok) throw new Error('wx')
+      const d = await r.json()
+      if (!dead) setSt({ status: 'ok', city, cur: d.current, daily: d.daily })
+    }
+    if (!navigator.geolocation) { setSt({ status: 'nogeo' }); return }
+    const onOk = async (p) => {
+      const lat = p.coords.latitude, lon = p.coords.longitude
+      let city = 'Рядом с вами'
+      try {
+        const g = await fetch('https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=' + lat + '&longitude=' + lon + '&localityLanguage=ru', { signal: ctrl.signal })
+        const gj = await g.json()
+        city = gj.city || gj.locality || gj.principalSubdivision || city
+      } catch {}
+      try { await load(lat, lon, city) } catch { if (!dead) setSt({ status: 'error' }) }
+    }
+    const onErr = () => { if (!dead) setSt({ status: 'denied' }) }
+    const opts = { timeout: 12000, maximumAge: 30 * 60 * 1000 }
+    ;(async () => {
+      if (Capacitor.isNativePlatform()) { try { await Perms.requestLocation() } catch {} }
+      if (!dead) navigator.geolocation.getCurrentPosition(onOk, onErr, opts)
+    })()
+    return () => { dead = true; clearTimeout(timer); ctrl.abort() }
+  }, [tick])
+
+  if (st.status !== 'ok') {
+    return (
+      <div className="wx-card wx-load">
+        {st.status === 'loading' ? <><span className="spinner" /> Определяю погоду…</> : (
+          <>
+            <span>{st.status === 'nogeo' ? 'Геолокация недоступна' : st.status === 'denied' ? 'Нет доступа к геолокации' : 'Не удалось загрузить погоду'}</span>
+            <button className="link" onClick={() => setTick((t) => t + 1)}>Повторить</button>
+          </>
+        )}
+      </div>
+    )
+  }
+  const [desc, ico] = WMO(st.cur.weather_code)
+  const days = (st.daily?.time || []).slice(0, 3)
+  return (
+    <div className="wx-card">
+      <div className="wx-now">
+        <div className="wx-ico">{ico}</div>
+        <div className="wx-main">
+          <div className="wx-city">{st.city}</div>
+          <div className="wx-temp">{Math.round(st.cur.temperature_2m)}°</div>
+          <div className="wx-desc">{desc} · ощущ. {Math.round(st.cur.apparent_temperature)}°</div>
+        </div>
+        <div className="wx-meta">
+          <span>💨 {Math.round(st.cur.wind_speed_10m)} м/с</span>
+          <span>💧 {st.cur.relative_humidity_2m}%</span>
+        </div>
+      </div>
+      <div className="wx-days">
+        {days.map((t, i) => {
+          const [, i2] = WMO(st.daily.weather_code[i])
+          const dt = new Date(t + 'T12:00:00')
+          return (
+            <div key={t} className="wx-day">
+              <span>{i === 0 ? 'Сегодня' : dt.toLocaleDateString('ru-RU', { weekday: 'short' })}</span>
+              <span className="wx-day-ico">{i2}</span>
+              <span><b>{Math.round(st.daily.temperature_2m_max[i])}°</b> {Math.round(st.daily.temperature_2m_min[i])}°</span>
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }
@@ -1322,6 +1553,8 @@ export default function App() {
   const [chessId, setChessId] = useState(null)
   const [chessColor, setChessColor] = useState('w')
   const [evalById, setEvalById] = useState({})
+  const [nyNow, setNyNow] = useState(Date.now())
+  const [ratingEdits, setRatingEdits] = useState({})
   const [remoteStream, setRemoteStream] = useState(null)
   const [presence, setPresence] = useState({})
   const [editor, setEditor] = useState(null)
@@ -2053,6 +2286,12 @@ export default function App() {
     }
     if (changed) setDb((s) => ({ ...s, ratings, games: next }))
   }, [db.games, pub])
+
+  // New Year countdown tick (only while the app is visible).
+  useEffect(() => {
+    const iv = setInterval(() => { if (document.visibilityState === 'visible') setNyNow(Date.now()) }, 1000)
+    return () => clearInterval(iv)
+  }, [])
 
   // Ringtone melody: loops while there is an incoming call (and a soft dial tone while calling out).
   useEffect(() => {
@@ -4996,6 +5235,34 @@ export default function App() {
   const ratingOf = (g) => g.oppRating || (db.ratings || {})[g.peer] || 1200
   const reasonText = (r) => r === 'stalemate' ? 'пат' : r === 'repetition' ? 'повторение' : r === 'fifty' ? '50 ходов' : r === 'material' ? 'недостаточно фигур' : r === 'agreement' ? 'по согласию' : r === 'resign' ? 'сдача' : r === 'mate' ? 'мат' : ''
 
+  const newYearTs = (() => { const d = new Date(nyNow); return new Date(d.getFullYear() + 1, 0, 1).getTime() })()
+  const nyLeft = Math.max(0, newYearTs - nyNow)
+  const nyD = Math.floor(nyLeft / 86400000)
+  const nyH = Math.floor((nyLeft % 86400000) / 3600000)
+  const nyM = Math.floor((nyLeft % 3600000) / 60000)
+  const nyS = Math.floor((nyLeft % 60000) / 1000)
+
+  const ratingRows = (() => {
+    const m = new Map()
+    if (pub) m.set(pub, db.name || 'Я')
+    for (const [p, n] of contacts) if (!m.has(p)) m.set(p, n)
+    for (const p of Object.keys(db.ratings || {})) if (!m.has(p)) m.set(p, short(p))
+    return [...m.entries()]
+  })()
+  function saveCreatorRatings() {
+    setDb((s) => {
+      const r = { ...(s.ratings || {}) }
+      for (const [p, v] of Object.entries(ratingEdits)) {
+        const n = parseInt(v, 10)
+        if (Number.isFinite(n)) r[p] = Math.max(100, Math.min(3500, n))
+      }
+      return { ...s, ratings: r }
+    })
+    setRatingEdits({})
+    setModal(null)
+    flash('Рейтинги обновлены')
+  }
+
   const renderChat = (c) => {
     const last = lastByChat.get(c.id)
     const u = (db.unread || {})[c.id] || 0
@@ -5142,6 +5409,13 @@ export default function App() {
               <button className="banner update-banner" onClick={updateApp}>
                 <Icon name="arrow-down" size={18} /> Доступно обновление мессенджера — нажми, чтобы скачать
               </button>
+            )}
+            {!db.hideNy && nyLeft > 0 && (
+              <div className="ny-banner">
+                <span className="ny-emoji">🎄</span>
+                <div className="ny-text"><b>До Нового года</b><span>{nyD} дн {nyH} ч {nyM} мин {nyS} с</span></div>
+                <button className="ny-close" onClick={() => setDb((s) => ({ ...s, hideNy: true }))} title="Скрыть"><Icon name="close" size={16} /></button>
+              </div>
             )}
             {db.chats.length === 0 && (
               <div className="empty">
@@ -5930,6 +6204,14 @@ export default function App() {
                     <span>Проверить обновление</span><span className="settings-arrow"><Icon name="arrow-down" size={16} /></span>
                   </button>
                 </div>
+                {pub === CREATOR && (
+                  <div className="settings-group">
+                    <div className="settings-title">Создатель</div>
+                    <button className="settings-row" onClick={() => { setRatingEdits({}); setModal('creatorRatings') }}>
+                      <span>Рейтинг шахмат</span><span className="settings-value">изменить</span>
+                    </button>
+                  </div>
+                )}
               </>
             )}
 
@@ -5974,6 +6256,28 @@ export default function App() {
                     ))}
                   </div>
                 )}
+              </>
+            )}
+
+            {modal === 'creatorRatings' && (
+              <>
+                <h3>Рейтинг шахмат</h3>
+                <p className="muted small">Рейтинг Elo для вас и соперников. Изменения применяются сразу.</p>
+                <div className="rating-list">
+                  {ratingRows.map(([p, n]) => (
+                    <div key={p} className="settings-row rating-row">
+                      <span className="rating-name">{p === pub ? (db.name || 'Я') : n}</span>
+                      <input
+                        className="field rating-input"
+                        type="number"
+                        inputMode="numeric"
+                        value={ratingEdits[p] !== undefined ? ratingEdits[p] : String((db.ratings || {})[p] || 1200)}
+                        onChange={(e) => setRatingEdits((x) => ({ ...x, [p]: e.target.value }))}
+                      />
+                    </div>
+                  ))}
+                </div>
+                <button className="btn wide" onClick={saveCreatorRatings}>Сохранить</button>
               </>
             )}
 
