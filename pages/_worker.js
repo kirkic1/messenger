@@ -301,38 +301,6 @@ export default {
       return json({ ok: true, recovery: recovery || '', salt: rec.salt || '', rblob: rec.rblob || '' })
     }
 
-    // Force reset (no recovery code): verifies the Telegram code and lets the app
-    // overwrite the account with a fresh identity + the new password. History is lost.
-    if (request.method === 'POST' && url.pathname === '/auth/reset/force') {
-      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
-      let body = null
-      try { body = await request.json() } catch {}
-      const login = String((body && body.login) || '').trim().toLowerCase()
-      const code = String((body && body.code) || '').trim()
-      if (!/^[a-z0-9_]{3,24}$/.test(login)) return json({ error: 'bad login' }, 400)
-      if (!body || !body.salt || !body.blob || !body.pub) return json({ error: 'bad data' }, 400)
-      const rec = await env.PUSH_KV.get('acct:' + login, 'json')
-      if (!rec) return json({ error: 'not found' }, 404)
-      const failKey = 'resetf:' + login
-      const fails = parseInt((await env.PUSH_KV.get(failKey)) || '0', 10)
-      if (fails >= 6) return json({ error: 'too many attempts' }, 429)
-      const stored = await env.PUSH_KV.get('reset:' + login, 'json')
-      if (!stored || stored.exp < Date.now()) return json({ error: 'code expired' }, 400)
-      if (stored.h !== await sha256Hex(code)) {
-        await env.PUSH_KV.put(failKey, String(fails + 1), { expirationTtl: 900 })
-        return json({ error: 'wrong code' }, 400)
-      }
-      await env.PUSH_KV.delete(failKey)
-      await env.PUSH_KV.delete('reset:' + login)
-      const uname = String(body.username || '').trim().toLowerCase().slice(0, 20)
-      const next = { salt: String(body.salt), blob: String(body.blob), rblob: String(body.rblob || ''), email: rec.email || '', otp: false, username: uname, pub: String(body.pub), updatedAt: Date.now() }
-      await env.PUSH_KV.put('acct:' + login, JSON.stringify(next))
-      if (rec.username && rec.username !== uname) { try { await env.PUSH_KV.delete('uname:' + rec.username) } catch {} }
-      if (uname) { try { await env.PUSH_KV.put('uname:' + uname, login) } catch {} }
-      if (body.recovery) { try { await env.PUSH_KV.put('reccode:' + login, String(body.recovery).slice(0, 80)) } catch {} }
-      return json({ ok: true })
-    }
-
     // Public status (maintenance banner) — no auth.
     if (request.method === 'GET' && url.pathname === '/status') {
       const m = env.PUSH_KV ? await env.PUSH_KV.get('maint', 'json').catch(() => null) : null
