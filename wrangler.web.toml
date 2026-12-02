@@ -1,0 +1,10 @@
+name = "ms-web"
+compatibility_date = "2025-11-01"
+
+# Static CornGram PWA served from a workers.dev host (pages.dev is blocked
+# by some Russian ISPs). Deploy with:
+#   npm run build:app
+#   npx wrangler deploy --config wrangler.web.toml
+[assets]
+directory = "./build-app"
+not_found_handling = "single-page-application"

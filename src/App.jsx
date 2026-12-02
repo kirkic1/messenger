@@ -2719,7 +2719,7 @@ export default function App() {
       const res = await fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', acc.sk) },
-        body: JSON.stringify({ login, salt, blob, rblob, recovery: newCode, k: await accountKeyB64(newKey), username: acc.username || '' })
+        body: JSON.stringify({ login, salt, blob, rblob, recovery: newCode, k: await accountKeyB64(newKey) })
       })
       if (!res.ok) { setBusy(''); return flash('Не удалось сохранить новый пароль') }
       let flags = {}
