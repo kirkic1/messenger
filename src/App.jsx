@@ -1832,6 +1832,7 @@ export default function App() {
         callIdRef.current = incoming.cid || callIdRef.current
         markCallEnded(callIdRef.current)
         sendSignal(incoming.peer, { t: 'decline', cid: callIdRef.current })
+        sendSelfSignal({ t: 'end', cid: callIdRef.current })
         cleanupCall()
       }
     }, 45000)
@@ -1896,6 +1897,7 @@ export default function App() {
             if (!it || !it.sig || !it.from) continue
             const q = Number(it.qts) || Number(it.ts) || Date.now()
             if (q > since) since = q
+            if (it.from === pub) { handleSelfCallSignal(it.sig); continue }
             const ev = { id: 'w' + (it.i || it.ts), pubkey: it.from, created_at: Math.floor((it.ts || Date.now()) / 1000) }
             ingestCall(ev, { n: it.n, i: it.i, call: it.sig })
           }
@@ -2156,6 +2158,49 @@ export default function App() {
     if (!cid) return false
     const t = endedCallsRef.current.get(cid)
     return !!t && Date.now() - t < 10 * 60 * 1000
+  }
+
+  // Tell the *other devices of this account* that a call changed state.
+  // Goes through the worker call queue (reliable, no relays/VPN needed).
+  function sendSelfSignal(obj) {
+    if (!dbRef.current.sk || !pub) return
+    try {
+      const cid = obj.cid || callIdRef.current || ''
+      const sig = { ...obj, cid, dev: getDeviceId() }
+      const target = WORKER + '/call/send'
+      fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) },
+        body: JSON.stringify({ to: pub, n: dbRef.current.name || '', i: randomId(6), sig })
+      }).catch(() => {})
+    } catch {}
+  }
+
+  // A call state change made on another device of the same account.
+  function handleSelfCallSignal(sig) {
+    if (!sig) return
+    if (sig.dev && sig.dev === getDeviceId()) return
+    const cid = sig.cid || ''
+    if (sig.t === 'active') {
+      const inc = incomingRef.current
+      if (inc && (!cid || !inc.cid || inc.cid === cid)) {
+        try { dismissedCallsRef.current.add(inc.id) } catch {}
+        cleanupCall()
+      }
+      return
+    }
+    if (sig.t === 'end' || sig.t === 'decline') {
+      const cur = callRef.current
+      const inc = incomingRef.current
+      const curCid = callIdRef.current || ''
+      if (cid && curCid && cid !== curCid) return
+      if (cid && !curCid && inc && inc.cid && cid !== inc.cid) return
+      if (cur || inc) {
+        if (inc) { try { dismissedCallsRef.current.add(inc.id) } catch {} }
+        markCallEnded(cid)
+        cleanupCall()
+      }
+    }
   }
 
   function queueEvent(to, ev) {
@@ -2430,6 +2475,7 @@ export default function App() {
         iceQueueRef.current = []
         for (const c of queued) await pcRef.current.addIceCandidate(c).catch(() => {})
         setCall((c) => (c ? { ...c, state: 'active', startedAt: Date.now() } : c))
+        sendSelfSignal({ t: 'active', cid })
         return
       }
       if (sig.t === 'ice') {
@@ -2495,6 +2541,7 @@ export default function App() {
       setIncoming(null)
       try { dismissedCallsRef.current.add(inc.id) } catch {}
       setCall({ peer: inc.peer, name: inc.name, state: 'active', muted: false, video: inc.video, facing: 'user', startedAt: Date.now() })
+      sendSelfSignal({ t: 'active', cid: callIdRef.current })
       await waitIce(pc)
       await sendSignal(inc.peer, { t: 'answer', sdp: pc.localDescription.sdp })
     } catch {
@@ -2510,6 +2557,7 @@ export default function App() {
       callIdRef.current = inc.cid || callIdRef.current
       markCallEnded(callIdRef.current)
       sendSignal(inc.peer, { t: 'decline', cid: callIdRef.current })
+      sendSelfSignal({ t: 'end', cid: callIdRef.current })
     }
     cleanupCall()
   }
@@ -2519,6 +2567,7 @@ export default function App() {
     if (call) {
       markCallEnded(callIdRef.current)
       sendSignal(call.peer, { t: 'end', cid: callIdRef.current })
+      sendSelfSignal({ t: 'end', cid: callIdRef.current })
     }
     cleanupCall()
   }
