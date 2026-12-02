@@ -358,37 +358,48 @@ export default {
     }
 
     if (request.method === 'GET' && url.pathname === '/apk') {
-      // Cache the APK at the edge, keyed by the current build sha (fresh + fast).
+      // Always take the APK from the GitHub release (single source of truth).
+      // The edge cache is keyed by build sha AND exact byte size, so a stale or
+      // half-updated release can never be served again for a new build.
+      const cb = Math.floor(Date.now() / 60000)
       let sha = ''
       try {
-        const vr = await fetch(('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt?cb=' + Math.floor(Date.now() / 60000)), { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow', cf: { cacheTtl: 60 } })
+        const vr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt?cb=' + cb, { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow' })
         if (vr.ok) sha = (await vr.text()).trim().slice(0, 40)
       } catch {}
-      const cacheKey = new Request(url.origin + '/apk-cache/' + (sha || 'latest'))
+      let size = 0
+      try {
+        const hr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk?cb=' + cb, { method: 'HEAD', redirect: 'follow' })
+        if (hr.ok) size = Number(hr.headers.get('content-length') || 0)
+      } catch {}
+      const cacheKey = new Request(url.origin + '/apk-cache/' + (sha || 'latest') + '-' + (size || 0))
       try { const cached = await caches.default.match(cacheKey); if (cached) return cached } catch {}
-      // If the static asset matches the current build, serve it (fastest).
-      if (sha) {
+      let buf = null
+      try {
+        const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk?cb=' + cb, { redirect: 'follow' })
+        if (r.ok) {
+          const b = await r.arrayBuffer()
+          // Reject a partially-updated release: size must match the fresh HEAD.
+          if (!size || b.byteLength === size) buf = b
+        }
+      } catch {}
+      if (!buf) {
+        // Fallback: bundled static asset, only when it matches the current sha.
         try {
           const ar = env.ASSETS ? await env.ASSETS.fetch(new Request(new URL('/messenger.apk', url.origin))) : null
           const avr = env.ASSETS ? await env.ASSETS.fetch(new Request(new URL('/version.txt', url.origin))) : null
           const asha = avr && avr.ok ? (await avr.text()).trim().slice(0, 40) : ''
-          if (ar && ar.ok && asha && asha === sha) {
-            const headers = new Headers(ar.headers)
-            headers.set('Content-Disposition', 'attachment; filename="messenger.apk"')
-            return new Response(ar.body, { headers })
-          }
+          if (ar && ar.ok && sha && asha === sha) buf = await ar.arrayBuffer()
         } catch {}
       }
-      const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk', { redirect: 'follow' })
-      if (!r.ok) return json({ error: 'apk', status: r.status }, 502)
-      const buf = await r.arrayBuffer()
+      if (!buf) return json({ error: 'apk unavailable' }, 502)
       const res = new Response(buf, {
         headers: {
           ...CORS,
           'Content-Type': 'application/vnd.android.package-archive',
           'Content-Disposition': 'attachment; filename="messenger.apk"',
           'Content-Length': String(buf.byteLength),
-          'Cache-Control': 'public, max-age=300'
+          'Cache-Control': 'no-store'
         }
       })
       try { await caches.default.put(cacheKey, res.clone()) } catch {}

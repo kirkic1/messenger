@@ -3,6 +3,15 @@ name: Android APK
 on:
   push:
     branches: [main]
+    # Worker/proxy/docs changes do not affect the app bundle, so they must not
+    # produce a new APK (otherwise every server tweak shows a false "update").
+    paths-ignore:
+      - 'pages/**'
+      - 'proxy-worker/**'
+      - 'worker/**'
+      - 'docs/**'
+      - '*.md'
+      - '.github/**'
   workflow_dispatch:
 
 permissions:
