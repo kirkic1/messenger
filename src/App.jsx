@@ -106,6 +106,7 @@ const normalize = (d) => {
     unread: d.unread || {},
     hidden: d.hidden || [],
     games: d.games || {},
+    ratings: d.ratings || {},
     avatars: d.avatars || {},
     avatar: d.avatar || null,
     stickerPacks: d.stickerPacks || [],
@@ -1235,7 +1236,7 @@ function MediaItem({ at, sk, onPhoto, onVnote }) {
 }
 
 export default function App() {
-  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], games: {}, avatars: {}, avatar: null, sound: true, notify: true, drafts: {} })
+  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], games: {}, ratings: {}, avatars: {}, avatar: null, sound: true, notify: true, drafts: {} })
   const [view, setView] = useState('list')
   const [tab, setTab] = useState('chats')
   const [updateInfo, setUpdateInfo] = useState(null)
@@ -2020,6 +2021,37 @@ export default function App() {
     }, 40)
     return () => { dead = true; clearTimeout(t) }
   }, [chessId, (db.games || {})[chessId]?.moves?.length, (db.games || {})[chessId]?.status])
+
+  // Chess: Elo rating update, applied exactly once per finished game.
+  useEffect(() => {
+    const games = db.games || {}
+    const ratings = { ...(db.ratings || {}) }
+    let changed = false
+    const next = { ...games }
+    for (const [id, g0] of Object.entries(games)) {
+      let g = g0
+      // Repair games finished by an older build whose status was rolled back.
+      if (g.result && g.status !== 'finished' && g.result !== 'declined') {
+        g = { ...g, status: 'finished', finishedAt: g.finishedAt || Date.now() }
+        next[id] = g
+        changed = true
+      }
+      if (g.status !== 'finished' || g.rated || !g.result || g.result === 'declined') continue
+      const me = ratings[pub] || 1200
+      const opp = g.oppRating || ratings[g.peer] || 1200
+      let score = 0.5
+      if (g.result === '1-0') score = g.color === 'w' ? 1 : 0
+      else if (g.result === '0-1') score = g.color === 'b' ? 1 : 0
+      const K = 28
+      const exp = 1 / (1 + Math.pow(10, (opp - me) / 400))
+      const delta = Math.round(K * (score - exp))
+      ratings[pub] = me + delta
+      ratings[g.peer] = opp - delta
+      next[id] = { ...g, rated: true, ratingDelta: delta, myRatingAfter: me + delta }
+      changed = true
+    }
+    if (changed) setDb((s) => ({ ...s, ratings, games: next }))
+  }, [db.games, pub])
 
   // Ringtone melody: loops while there is an incoming call (and a soft dial tone while calling out).
   useEffect(() => {
@@ -3774,6 +3806,8 @@ export default function App() {
     setDb((s) => {
       const prev = (s.games || {})[id] || {}
       const next = { ...prev, ...patch, id, updatedAt: Date.now() }
+      // A finished game can never be revived by a late/duplicate message.
+      if (prev.status === 'finished' && next.status && next.status !== 'finished') next.status = 'finished'
       if (patch.status === 'finished' && prev.status !== 'finished') next.finishedAt = Date.now()
       return { ...s, games: { ...(s.games || {}), [id]: next } }
     })
@@ -3785,7 +3819,8 @@ export default function App() {
 
   async function sendChess(peer, msg, peerName) {
     try {
-      await sendRaw({ n: dbRef.current.name || '', u: dbRef.current.username || '', ts: Date.now(), i: randomId(6), chess: msg }, chessChat(peer, peerName))
+      const r = (dbRef.current.ratings || {})[pub] || 1200
+      await sendRaw({ n: dbRef.current.name || '', u: dbRef.current.username || '', ts: Date.now(), i: randomId(6), chess: { ...msg, r } }, chessChat(peer, peerName))
     } catch {}
   }
 
@@ -3823,6 +3858,23 @@ export default function App() {
     return c
   }
 
+  // End-of-game detection with the exact reason (mate / stalemate / repetition / 50 moves / material).
+  function endInfo(chess) {
+    if (chess.isCheckmate()) return { status: 'finished', result: chess.turn() === 'w' ? '0-1' : '1-0', reason: 'mate' }
+    if (chess.isStalemate()) return { status: 'finished', result: '1/2-1/2', reason: 'stalemate' }
+    if (chess.isInsufficientMaterial()) return { status: 'finished', result: '1/2-1/2', reason: 'material' }
+    if (chess.isThreefoldRepetition()) return { status: 'finished', result: '1/2-1/2', reason: 'repetition' }
+    if (chess.isDraw()) return { status: 'finished', result: '1/2-1/2', reason: 'fifty' }
+    return { status: 'active', result: null, reason: null }
+  }
+
+  function playChessResultSound(result, myColor) {
+    if (!result) return
+    if (result === '1/2-1/2') { setTimeout(() => sfx('chess-draw'), 320); return }
+    const won = (myColor === 'w' && result === '1-0') || (myColor === 'b' && result === '0-1')
+    setTimeout(() => sfx(won ? 'chess-win' : 'chess-lose'), 320)
+  }
+
   function makeChessMove(g, mv) {
     if (!g || g.status !== 'active') return
     const chess = chessFromMoves(g.moves, g.fen)
@@ -3832,13 +3884,12 @@ export default function App() {
     if (!res) return
     const move = { from: res.from, to: res.to, ...(res.promotion ? { promotion: res.promotion } : {}), san: res.san }
     const moves = [...(g.moves || []), move]
-    let status = 'active'
-    let result = null
-    if (chess.isCheckmate()) { status = 'finished'; result = chess.turn() === 'w' ? '0-1' : '1-0' }
-    else if (chess.isDraw()) { status = 'finished'; result = '1/2-1/2' }
-    upsertGame(g.id, { moves, fen: chess.fen(), status, result, drawOffer: false })
-    sendChess(g.peer, { t: 'move', id: g.id, moves, fen: chess.fen(), status, result }, g.peerName)
-    sfx('tap')
+    const info = endInfo(chess)
+    upsertGame(g.id, { moves, fen: chess.fen(), status: info.status, result: info.result, reason: info.reason, drawOffer: false })
+    sendChess(g.peer, { t: 'move', id: g.id, moves, fen: chess.fen(), status: info.status, result: info.result, reason: info.reason }, g.peerName)
+    sfx(res.captured ? 'chess-capture' : 'chess-move')
+    if (info.status === 'finished') playChessResultSound(info.result, g.color)
+    else if (chess.isCheck()) setTimeout(() => sfx('chess-check'), 130)
   }
 
   function resignChess(g) {
@@ -3846,13 +3897,14 @@ export default function App() {
     const result = g.color === 'w' ? '0-1' : '1-0'
     upsertGame(g.id, { status: 'finished', result, reason: 'resign' })
     sendChess(g.peer, { t: 'resign', id: g.id, result }, g.peerName)
+    playChessResultSound(result, g.color)
     setChessId(null)
   }
 
   function drawChess(g, action) {
     if (!g) return
     if (action === 'offer') { upsertGame(g.id, { drawOffer: false }); sendChess(g.peer, { t: 'draw', id: g.id }, g.peerName); flash('Предложение ничьей отправлено') }
-    else if (action === 'accept') { upsertGame(g.id, { status: 'finished', result: '1/2-1/2', drawOffer: false }); sendChess(g.peer, { t: 'drawYes', id: g.id }, g.peerName); setChessId(null) }
+    else if (action === 'accept') { upsertGame(g.id, { status: 'finished', result: '1/2-1/2', reason: 'agreement', drawOffer: false }); sendChess(g.peer, { t: 'drawYes', id: g.id }, g.peerName); playChessResultSound('1/2-1/2', g.color); setChessId(null) }
     else if (action === 'decline') { upsertGame(g.id, { drawOffer: false }); sendChess(g.peer, { t: 'drawNo', id: g.id }, g.peerName) }
   }
 
@@ -3864,12 +3916,16 @@ export default function App() {
       chessSeenRef.current.add(evId)
       if (chessSeenRef.current.size > 400) chessSeenRef.current = new Set([...chessSeenRef.current].slice(-200))
     }
+    if (msg.r && peer && dbRef.current.ratings?.[peer] !== msg.r) {
+      setDb((s) => ({ ...s, ratings: { ...(s.ratings || {}), [peer]: msg.r } }))
+    }
     const cur = (dbRef.current.games || {})[msg.id]
     const name = peerName || msg.name || (cur && cur.peerName) || short(peer)
+    const oppRating = msg.r || (cur && cur.oppRating) || 1200
     if (msg.t === 'invite') {
       if (cur && cur.status && cur.status !== 'invited') return
       const base = cur || { id: msg.id, peer, peerName: name, chatId: dmId(peer), color: msg.color === 'w' ? 'b' : 'w', moves: [], fen: msg.fen || new Chess().fen(), at: Date.now() }
-      upsertGame(msg.id, { ...base, peer, peerName: name, chatId: dmId(peer), status: 'invited', seen: false })
+      upsertGame(msg.id, { ...base, peer, peerName: name, chatId: dmId(peer), oppRating, status: 'invited', seen: false })
       flash('Приглашение в шахматы: ' + name)
       try { beep() } catch {}
       return
@@ -3878,20 +3934,29 @@ export default function App() {
     if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); flash(name + ' принял игру'); return }
     if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); flash(name + ' отклонил игру'); return }
     if (msg.t === 'move') {
+      if (cur.status === 'finished') return
       // Never let a stale or duplicate move message roll the position back.
       if ((msg.moves || []).length <= (cur.moves || []).length) return
       const chess = new Chess()
       try { for (const m of (msg.moves || [])) chess.move({ from: m.from, to: m.to, ...(m.promotion ? { promotion: m.promotion } : {}) }) } catch { return }
-      let status = 'active'
-      let result = null
-      if (chess.isCheckmate()) { status = 'finished'; result = chess.turn() === 'w' ? '0-1' : '1-0' }
-      else if (chess.isDraw()) { status = 'finished'; result = '1/2-1/2' }
-      upsertGame(msg.id, { moves: msg.moves || [], fen: chess.fen(), status, result, drawOffer: false, seen: false })
+      const info = endInfo(chess)
+      upsertGame(msg.id, { moves: msg.moves || [], fen: chess.fen(), status: info.status, result: info.result, reason: info.reason, oppRating, drawOffer: false, seen: false })
+      const hist = chess.history({ verbose: true })
+      const lastMv = hist[hist.length - 1]
+      sfx(lastMv && lastMv.captured ? 'chess-capture' : 'chess-move')
+      if (info.status === 'finished') playChessResultSound(info.result, cur.color)
+      else if (chess.isCheck()) setTimeout(() => sfx('chess-check'), 130)
       return
     }
-    if (msg.t === 'resign') { upsertGame(msg.id, { status: 'finished', result: msg.result || (cur.color === 'w' ? '0-1' : '1-0'), seen: false }); flash(name + ' сдался'); return }
+    if (msg.t === 'resign') {
+      const result = msg.result || (cur.color === 'w' ? '0-1' : '1-0')
+      upsertGame(msg.id, { status: 'finished', result, reason: 'resign', oppRating, seen: false })
+      flash(name + ' сдался')
+      playChessResultSound(result, cur.color)
+      return
+    }
     if (msg.t === 'draw') { upsertGame(msg.id, { drawOffer: true, seen: false }); flash(name + ' предлагает ничью'); return }
-    if (msg.t === 'drawYes') { upsertGame(msg.id, { status: 'finished', result: '1/2-1/2', drawOffer: false, seen: false }); flash('Ничья'); return }
+    if (msg.t === 'drawYes') { upsertGame(msg.id, { status: 'finished', result: '1/2-1/2', reason: 'agreement', drawOffer: false, oppRating, seen: false }); flash('Ничья'); playChessResultSound('1/2-1/2', cur.color); return }
     if (msg.t === 'drawNo') { upsertGame(msg.id, { drawOffer: false }); flash(name + ' отклонил ничью'); return }
   }
 
@@ -4720,6 +4785,13 @@ export default function App() {
       else if (kind === 'end') { tone('sine', 760, 460, 0.18, 0.05); tone('sine', 560, 340, 0.2, 0.04, 0.16) }
       else if (kind === 'error') tone('triangle', 360, 250, 0.2, 0.04)
       else if (kind === 'pop') tone('sine', 1050, 780, 0.08, 0.035)
+      // chess
+      else if (kind === 'chess-move') { tone('triangle', 430, 300, 0.05, 0.05); tone('sine', 260, 200, 0.04, 0.02, 0.012) }
+      else if (kind === 'chess-capture') { tone('triangle', 300, 170, 0.07, 0.075); tone('square', 170, 110, 0.05, 0.03, 0.02) }
+      else if (kind === 'chess-check') { tone('sine', 900, 1150, 0.09, 0.05); tone('sine', 1180, 1500, 0.1, 0.04, 0.09) }
+      else if (kind === 'chess-win') { tone('sine', 660, 660, 0.13, 0.05); tone('sine', 880, 880, 0.13, 0.05, 0.13); tone('sine', 1180, 1180, 0.26, 0.055, 0.26) }
+      else if (kind === 'chess-lose') { tone('sine', 560, 430, 0.2, 0.05); tone('sine', 430, 300, 0.28, 0.045, 0.18) }
+      else if (kind === 'chess-draw') { tone('sine', 520, 520, 0.16, 0.045); tone('sine', 520, 520, 0.2, 0.04, 0.2) }
     } catch {}
   }
 
@@ -4793,7 +4865,7 @@ export default function App() {
     try { localStorage.removeItem('ms.acckey') } catch {}
     accountKeyRef.current = null
     accountSaltRef.current = ''
-    setDb({ sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], games: {}, avatars: {}, avatar: null, drafts: {} })
+    setDb({ sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], games: {}, ratings: {}, avatars: {}, avatar: null, drafts: {} })
     setView('list'); setActiveId(null); setModal(null)
   }
 
@@ -4918,6 +4990,9 @@ export default function App() {
     const won = (g.color === 'w' && g.result === '1-0') || (g.color === 'b' && g.result === '0-1')
     return won ? { t: 'победа', cls: 'win' } : { t: 'поражение', cls: 'loss' }
   }
+  const myRating = (db.ratings || {})[pub] || 1200
+  const ratingOf = (g) => g.oppRating || (db.ratings || {})[g.peer] || 1200
+  const reasonText = (r) => r === 'stalemate' ? 'пат' : r === 'repetition' ? 'повторение' : r === 'fifty' ? '50 ходов' : r === 'material' ? 'недостаточно фигур' : r === 'agreement' ? 'по согласию' : r === 'resign' ? 'сдача' : r === 'mate' ? 'мат' : ''
 
   const renderChat = (c) => {
     const last = lastByChat.get(c.id)
@@ -5136,7 +5211,7 @@ export default function App() {
               <div className="section-title">Игры</div>
               <div className="games-hero">
                 <div className="games-hero-icon"><Icon name="games" size={30} /></div>
-                <div className="games-hero-text"><b>Шахматы</b><span className="muted small">Играйте с людьми из ваших чатов</span></div>
+                <div className="games-hero-text"><b>Шахматы</b><span className="muted small">Ваш рейтинг · <b className="chess-rating">{myRating}</b></span></div>
                 <button className="btn small" onClick={() => setModal('chessInvite')}>Играть</button>
               </div>
 
@@ -5172,7 +5247,7 @@ export default function App() {
                     return (
                       <button key={g.id} className="game-row" onClick={() => setChessId(g.id)}>
                         <Avatar av={db.avatars[g.peer]} name={g.peerName} size={44} sk={db.sk} />
-                        <div className="game-meta"><b>{g.peerName}</b><span className={'muted small' + (my ? ' game-my-turn' : '')}>{my ? 'Ваш ход' : 'Ход соперника'} · {g.color === 'w' ? 'вы белые' : 'вы чёрные'}</span></div>
+                        <div className="game-meta"><b>{g.peerName} <span className="chess-rating">{ratingOf(g)}</span></b><span className={'muted small' + (my ? ' game-my-turn' : '')}>{my ? 'Ваш ход' : 'Ход соперника'} · {g.color === 'w' ? 'вы белые' : 'вы чёрные'}</span></div>
                         <span className="game-side">{g.color === 'w' ? '♔' : '♚'}</span>
                       </button>
                     )
@@ -5202,10 +5277,12 @@ export default function App() {
                       <button key={g.id} className="game-row" onClick={() => setChessId(g.id)}>
                         <Avatar av={db.avatars[g.peer]} name={g.peerName} size={44} sk={db.sk} />
                         <div className="game-meta">
-                          <b>{g.peerName}</b>
+                          <b>{g.peerName} <span className="chess-rating">{ratingOf(g)}</span></b>
                           <span className="muted small">
                             {g.finishedAt ? new Date(g.finishedAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) + ' · ' : ''}
                             {g.color === 'w' ? 'белые' : 'чёрные'} · {g.result === '1-0' ? '1–0' : g.result === '0-1' ? '0–1' : g.result === 'declined' ? '—' : '½–½'}
+                            {g.reason && g.result === '1/2-1/2' && reasonText(g.reason) ? ' · ' + reasonText(g.reason) : ''}
+                            {g.ratingDelta ? ' · ' + (g.ratingDelta > 0 ? '+' : '') + g.ratingDelta : ''}
                           </span>
                         </div>
                         <span className={'game-result ' + r.cls}>{r.t}</span>
@@ -6110,7 +6187,7 @@ export default function App() {
       {openGame && (
         <ChessBoard
           key={openGame.id}
-          game={{ ...openGame, myName: db.name || 'Вы', evalShare: evalById[openGame.id]?.share, evalCp: evalById[openGame.id]?.cp, evalBusy: evalById[openGame.id]?.busy }}
+          game={{ ...openGame, myName: db.name || 'Вы', myRating, oppRating: ratingOf(openGame), evalShare: evalById[openGame.id]?.share, evalCp: evalById[openGame.id]?.cp, evalBusy: evalById[openGame.id]?.busy }}
           onMove={(mv) => makeChessMove(openGame, mv)}
           onResign={() => resignChess(openGame)}
           onDraw={(a) => drawChess(openGame, a)}
