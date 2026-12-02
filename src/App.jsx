@@ -2574,12 +2574,19 @@ export default function App() {
     if (!/^[a-z0-9_]{3,24}$/.test(login)) return flash('Неверный логин')
     if (!passInput) return flash('Введи пароль')
     setBusy('Вход…')
+    let res = null
     try {
-      const res = await fetch(WORKER + '/auth/get', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, token: localStorage.getItem('ms.trust.' + login) || '' }) })
-      if (res.status === 404) { setBusy(''); setAccountMode('register'); return flash('Аккаунт не найден. Заполни имя и @username и нажми «Создать аккаунт».') }
-      if (res.status === 429) { setBusy(''); return flash('Слишком много попыток, подожди 10 минут') }
-      if (!res.ok) throw new Error('get')
-      const data = await res.json()
+      res = await fetch(WORKER + '/auth/get', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login, token: localStorage.getItem('ms.trust.' + login) || '' }) })
+    } catch {
+      setBusy('')
+      return flash('Нет связи с сервером. Проверь интернет и нажми «Войти» ещё раз.')
+    }
+    if (res.status === 404) { setBusy(''); setAccountMode('register'); return flash('Аккаунт не найден. Заполни имя и @username и нажми «Создать аккаунт».') }
+    if (res.status === 429) { setBusy(''); return flash('Слишком много попыток, подожди 10 минут') }
+    if (!res.ok) { setBusy(''); return flash('Ошибка входа: сервер ответил ' + res.status + '. Попробуй ещё раз через минуту.') }
+    let data = null
+    try { data = await res.json() } catch { setBusy(''); return flash('Ошибка входа: сервер прислал непонятный ответ') }
+    try {
       if (data.needOtp) {
         setOtpLogin(login)
         setOtpHint(data.hint)
@@ -2592,9 +2599,9 @@ export default function App() {
       }
       setBusy('')
       await finishLogin(data, login)
-    } catch {
+    } catch (e) {
       setBusy('')
-      flash('Ошибка входа')
+      flash('Ошибка входа: не удалось открыть аккаунт' + (e && e.message ? ' (' + String(e.message).slice(0, 60) + ')' : ''))
     }
   }
 
@@ -3658,7 +3665,8 @@ export default function App() {
   }
 
   async function updateApp() {
-    const url = (updateInfo && updateInfo.url) || (WORKER + '/apk')
+    // Always download through workers.dev: pages.dev is blocked by some RU ISPs.
+    const url = WORKER + '/apk'
     if (Capacitor.isNativePlatform()) {
       setBusy('Скачиваю обновление…')
       try {
@@ -4417,6 +4425,7 @@ export default function App() {
             </button>
             <button className="link" onClick={() => setAuthMode('login')}>У меня есть ключ доступа</button>
             {accountMode === 'login' && <button className="link" onClick={() => setAuthMode('recover')}>Забыли пароль?</button>}
+            {accountMode === 'login' && <button className="link" onClick={() => { try { window.open(WORKER + '/diag', '_blank') } catch {} }}>Проверить связь с сервером</button>}
             <p className="muted small">Один аккаунт на всех устройствах: логин и пароль восстанавливают ключ и чаты. Пароль не хранится — восстановить его нельзя.</p>
             <p className="muted small">Аккаунт создаётся один раз: нажми «Создать новый аккаунт», заполни имя и @username.</p>
           </>
