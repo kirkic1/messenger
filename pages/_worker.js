@@ -405,8 +405,8 @@ export default {
       let update = null
       try { update = await request.json() } catch {}
 
-      const APP_URL = 'https://corngram.pages.dev'
-      const DOWNLOAD_URL = 'https://corngram.pages.dev/download'
+      const APP_URL = 'https://ms-web.kirkic1.workers.dev'
+      const DOWNLOAD_URL = 'https://ms-proxy.kirkic1.workers.dev/'
       const menu = {
         keyboard: [
           [{ text: '📱 Открыть CornGram' }],
