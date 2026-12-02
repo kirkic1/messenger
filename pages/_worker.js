@@ -782,17 +782,27 @@ export default {
       if (!body || !body.sig) return json({ error: 'bad data' }, 400)
       const key = 'callq:' + to
       const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
-      const list = Array.isArray(prev) ? prev : []
-      list.push({ from: pub, n: String(body.n || '').slice(0, 40), i: String(body.i || '').slice(0, 16), sig: body.sig, ts: Date.now() })
-      await env.PUSH_KV.put(key, JSON.stringify(list.slice(-40)), { expirationTtl: 180 })
+      const now = Date.now()
+      const list = (Array.isArray(prev) ? prev : []).filter((x) => x && now - (Number(x.qts) || 0) < 120000)
+      list.push({ from: pub, n: String(body.n || '').slice(0, 40), i: String(body.i || '').slice(0, 16), sig: body.sig, ts: now, qts: now })
+      await env.PUSH_KV.put(key, JSON.stringify(list.slice(-60)), { expirationTtl: 180 })
       return json({ ok: true })
     }
     if (request.method === 'POST' && url.pathname === '/call/poll') {
       if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const since = Math.max(0, Number(body && body.since) || 0)
       const key = 'callq:' + pub
       const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
-      if (Array.isArray(prev) && prev.length) await env.PUSH_KV.delete(key)
-      return json({ items: Array.isArray(prev) ? prev : [] })
+      const cutoff = Date.now() - 120000
+      // Non-destructive: every signed-in device rings. Clients keep their own cursor.
+      const items = (Array.isArray(prev) ? prev : []).filter((x) => {
+        if (!x || !x.sig) return false
+        const q = Number(x.qts) || Number(x.ts) || 0
+        return q >= cutoff && q > since
+      })
+      return json({ items, serverNow: Date.now() })
     }
 
     // Reliable DM delivery fallback: sender queues the signed event, recipient polls for it.
@@ -830,6 +840,39 @@ export default {
       })
       return json({ items, serverNow: Date.now() })
     }
+
+    // Account sessions/devices (Telegram-style "Active sessions").
+    if (request.method === 'POST' && (url.pathname === '/sessions/register' || url.pathname === '/sessions/list' || url.pathname === '/sessions/remove')) {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const key = 'sess:' + pub
+      const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
+      const now = Date.now()
+      const maxAge = 90 * 24 * 3600 * 1000
+      let list = (Array.isArray(prev) ? prev : []).filter((s) => s && s.id && now - (Number(s.lastSeen) || 0) < maxAge)
+      if (url.pathname === '/sessions/list') {
+        list.sort((a, b) => (Number(b.lastSeen) || 0) - (Number(a.lastSeen) || 0))
+        return json({ items: list, serverNow: now })
+      }
+      const id = String((body && body.id) || '')
+      if (!/^[a-zA-Z0-9_-]{6,40}$/.test(id)) return json({ error: 'bad id' }, 400)
+      if (url.pathname === '/sessions/remove') {
+        list = list.filter((s) => s.id !== id)
+        await env.PUSH_KV.put(key, JSON.stringify(list), { expirationTtl: 90 * 24 * 3600 })
+        return json({ ok: true, items: list })
+      }
+      const existing = list.find((s) => s.id === id)
+      const name = String((body && body.name) || (existing && existing.name) || 'Устройство').slice(0, 60)
+      const platform = String((body && body.platform) || (existing && existing.platform) || '').slice(0, 40)
+      const ua = String((body && body.ua) || (existing && existing.ua) || '').slice(0, 240)
+      list = list.filter((s) => s.id !== id)
+      list.push({ id, name, platform, ua, created: (existing && existing.created) || now, lastSeen: now })
+      list.sort((a, b) => (Number(b.lastSeen) || 0) - (Number(a.lastSeen) || 0))
+      await env.PUSH_KV.put(key, JSON.stringify(list.slice(0, 20)), { expirationTtl: 90 * 24 * 3600 })
+      return json({ ok: true, items: list.slice(0, 20), serverNow: now })
+    }
+
     // Voice transcription via Groq Whisper (key stored as a worker secret).
     if (request.method === 'POST' && url.pathname === '/transcribe') {
       if (!env.GROQ_KEY) return json({ error: 'transcribe not configured' }, 500)

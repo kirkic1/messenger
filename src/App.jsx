@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools'
 import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/nip04'
 import Icon from './Icons'
-import { pool, publish, activeRelays } from './nostr'
+import { pool, publish, publishFirst, activeRelays } from './nostr'
 import { b64u, b64uDec, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
 import { compressImage, humanSize, mediaUrl, prime, renderAnnotated, renderEdited, storeBlob, uploadEncrypted } from './media'
@@ -362,6 +362,53 @@ function lastSeenText(ts) {
   if (days === 1) return 'был(а) вчера'
   if (days < 7) return 'был(а) ' + days + ' дн назад'
   return 'был(а) ' + new Date(ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })
+}
+
+function sessionSeen(ts) {
+  if (!ts) return 'нет данных'
+  const d = Date.now() - ts
+  if (d < 2 * 60000) return 'в сети'
+  const m = Math.floor(d / 60000)
+  if (m < 60) return m + ' мин назад'
+  const h = Math.floor(m / 60)
+  if (h < 24) return h + ' ч назад'
+  const days = Math.floor(h / 24)
+  if (days === 1) return 'вчера'
+  if (days < 7) return days + ' дн назад'
+  return new Date(ts).toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })
+}
+
+function getDeviceId() {
+  try {
+    let id = localStorage.getItem('ms.deviceId')
+    if (!id || !/^[a-zA-Z0-9_-]{6,40}$/.test(id)) {
+      id = randomId(12)
+      localStorage.setItem('ms.deviceId', id)
+    }
+    return id
+  } catch {
+    return 'web-' + randomId(6)
+  }
+}
+
+function getDeviceInfo() {
+  const ua = (typeof navigator !== 'undefined' && navigator.userAgent) || ''
+  const native = (() => { try { return Capacitor.isNativePlatform() } catch { return false } })()
+  let platform = 'Web'
+  if (native) platform = 'Android'
+  else if (/Android/i.test(ua)) platform = 'Android'
+  else if (/iPhone|iPad|iPod/i.test(ua)) platform = 'iOS'
+  else if (/Windows/i.test(ua)) platform = 'Windows'
+  else if (/Mac OS X/i.test(ua)) platform = 'macOS'
+  else if (/Linux/i.test(ua)) platform = 'Linux'
+  let browser = 'Браузер'
+  if (native) browser = 'CornGram'
+  else if (/Edg\//.test(ua)) browser = 'Edge'
+  else if (/OPR\//.test(ua)) browser = 'Opera'
+  else if (/Chrome\//.test(ua)) browser = 'Chrome'
+  else if (/Firefox\//.test(ua)) browser = 'Firefox'
+  else if (/Safari\//.test(ua)) browser = 'Safari'
+  return { name: browser + (platform !== 'Web' ? ' · ' + platform : ''), platform, ua: ua.slice(0, 240) }
 }
 
 function nameHue(name) {  const s = String(name || '?')
@@ -885,6 +932,7 @@ function VideoNote({ at, sk, onExpand }) {
   const [url, setUrl] = useState('')
   const [playing, setPlaying] = useState(false)
   const ref = useRef(null)
+  const vref = useRef(null)
   useEffect(() => {
     if (at.url) { setUrl(at.url); return }
     if (!sk) return
@@ -892,6 +940,13 @@ function VideoNote({ at, sk, onExpand }) {
     mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
     return () => { dead = true }
   }, [sk, at.path, at.url])
+  useEffect(() => {
+    const v = vref.current
+    if (!v || !url) return
+    v.muted = true
+    const p = v.play()
+    if (p?.catch) p.catch(() => {})
+  }, [url])
   const open = () => {
     if (!onExpand) return
     const r = ref.current?.getBoundingClientRect()
@@ -899,10 +954,67 @@ function VideoNote({ at, sk, onExpand }) {
   }
   return (
     <div className={'videonote' + (playing ? ' playing' : '')} ref={ref} onClick={open}>
-      {url ? <video src={url} playsInline autoPlay muted loop onPlaying={() => setPlaying(true)} /> : <div className="media-load">…</div>}
+      {url ? (
+        <video
+          ref={vref}
+          src={url}
+          playsInline
+          autoPlay
+          muted
+          loop
+          preload="auto"
+          disablePictureInPicture
+          onPlaying={() => setPlaying(true)}
+        />
+      ) : <div className="media-load">…</div>}
+      {url && !playing ? <span className="vn-play"><Icon name="play" size={26} /></span> : null}
       <span className="vn-badge"><Icon name="volume-off" size={13} /></span>
       {at.dur ? <span className="vn-time">{mmss(at.dur)}</span> : null}
     </div>
+  )
+}
+
+// Preview used while recording and before sending a video note.
+// Native media controls are hidden (they caused the stretched play triangle);
+// playback is started explicitly and can be paused by tapping the circle.
+function VnotePreview({ stream, src }) {
+  const ref = useRef(null)
+  const [paused, setPaused] = useState(false)
+  useEffect(() => {
+    const v = ref.current
+    if (!v) return
+    if (stream) {
+      v.srcObject = stream
+      v.muted = true
+    } else if (src) {
+      v.srcObject = null
+      v.src = src
+      v.muted = false
+    }
+    const onPlay = () => setPaused(false)
+    const onPause = () => setPaused(true)
+    v.addEventListener('play', onPlay)
+    v.addEventListener('pause', onPause)
+    const p = v.play()
+    if (p?.catch) p.catch(() => setPaused(true))
+    return () => {
+      v.removeEventListener('play', onPlay)
+      v.removeEventListener('pause', onPause)
+      try { v.pause() } catch {}
+    }
+  }, [stream, src])
+  const toggle = () => {
+    if (!src) return
+    const v = ref.current
+    if (!v) return
+    if (v.paused) v.play().catch(() => {})
+    else v.pause()
+  }
+  return (
+    <>
+      <video ref={ref} playsInline autoPlay preload="auto" disablePictureInPicture onClick={toggle} />
+      {!stream && paused ? <span className="vn-play"><Icon name="play" size={30} /></span> : null}
+    </>
   )
 }
 
@@ -1198,6 +1310,8 @@ export default function App() {
   const [recLocked, setRecLocked] = useState(false)
   const sfxRef = useRef(null)
   const [profileUser, setProfileUser] = useState(null)
+  const [sessions, setSessions] = useState([])
+  const [sessionsBusy, setSessionsBusy] = useState(false)
   const [remoteStream, setRemoteStream] = useState(null)
   const [presence, setPresence] = useState({})
   const [editor, setEditor] = useState(null)
@@ -1239,6 +1353,8 @@ export default function App() {
   const remoteStreamRef = useRef(null)
   const callRef = useRef(null)
   const incomingRef = useRef(null)
+  const callIdRef = useRef('')
+  const endedCallsRef = useRef(new Map())
   const ringTimerRef = useRef(null)
   const dismissedCallsRef = useRef(new Set())
   const iceQueueRef = useRef([])
@@ -1591,8 +1707,10 @@ export default function App() {
         if (n >= 8) continue
         attemptsRef.current[ev.id] = n + 1
         try {
-          const ok = await publish(ev)
-          if (ok > 0) done.push(ev.id)
+          const chat = chatForEvent(ev)
+          const queued = chat ? await queueEventForChat(ev, chat).catch(() => false) : false
+          const ok = await publishFirst(ev).catch(() => 0)
+          if (queued || ok > 0) done.push(ev.id)
           else if (n + 1 >= 8) failed.push(ev.id)
         } catch {
           if (n + 1 >= 8) failed.push(ev.id)
@@ -1664,6 +1782,40 @@ export default function App() {
     if (typeof Notification !== 'undefined' && Notification.permission === 'granted') registerPush(db.sk).catch(() => {})
   }, [db.sk])
 
+  // Active sessions: register this device and refresh "last seen" every 10 min.
+  useEffect(() => {
+    if (!pub || !db.sk) return
+    let dead = false
+    let last = 0
+    const ping = (force) => {
+      if (dead) return
+      const now = Date.now()
+      if (!force && now - last < 10 * 60 * 1000) return
+      last = now
+      try {
+        const target = WORKER + '/sessions/register'
+        const info = getDeviceInfo()
+        fetch(target, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) },
+          body: JSON.stringify({ id: getDeviceId(), ...info })
+        }).catch(() => {})
+      } catch {}
+    }
+    ping(true)
+    const iv = setInterval(() => ping(false), 60000)
+    const onVis = () => { if (document.visibilityState === 'visible') ping(false) }
+    const onOnline = () => ping(false)
+    document.addEventListener('visibilitychange', onVis)
+    window.addEventListener('online', onOnline)
+    return () => {
+      dead = true
+      clearInterval(iv)
+      document.removeEventListener('visibilitychange', onVis)
+      window.removeEventListener('online', onOnline)
+    }
+  }, [pub, db.sk])
+
   useEffect(() => {
     const on = () => setNetOnline(true)
     const off = () => setNetOnline(false)
@@ -1674,7 +1826,15 @@ export default function App() {
 
   useEffect(() => {
     if (!incoming) return
-    const t = setTimeout(() => { if (incoming) { try { dismissedCallsRef.current.add(incoming.id) } catch {}; sendSignal(incoming.peer, { t: 'decline' }); cleanupCall() } }, 45000)
+    const t = setTimeout(() => {
+      if (incoming) {
+        try { dismissedCallsRef.current.add(incoming.id) } catch {}
+        callIdRef.current = incoming.cid || callIdRef.current
+        markCallEnded(callIdRef.current)
+        sendSignal(incoming.peer, { t: 'decline', cid: callIdRef.current })
+        cleanupCall()
+      }
+    }, 45000)
     return () => clearTimeout(t)
   }, [incoming?.id])
 
@@ -1705,19 +1865,7 @@ export default function App() {
           try {
             const p = JSON.parse(await nip04Decrypt(dbRef.current.sk, ev.pubkey, ev.content))
             if (!p || !p.call) continue
-            if (p.call.t === 'offer') {
-              const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
-              if (age < 0 || age > 90) continue
-              if (dismissedCallsRef.current.has(ev.id)) continue
-              if (callRef.current || incomingRef.current) continue
-              if (!dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey)) continue
-              handledCallsRef.current.add(ev.id)
-              if (handledCallsRef.current.size > 300) handledCallsRef.current = new Set([...handledCallsRef.current].slice(-150))
-              if (dismissedCallsRef.current.size > 300) dismissedCallsRef.current = new Set([...dismissedCallsRef.current].slice(-150))
-              setIncoming({ peer: ev.pubkey, name: p.n || short(ev.pubkey), sdp: p.call.sdp, video: !!p.call.video, id: ev.id })
-            } else if (!handledCallsRef.current.has(ev.id)) {
-              ingestCall(ev, p)
-            }
+            ingestCall(ev, p)
           } catch {}
         }
       } catch {}
@@ -1732,17 +1880,22 @@ export default function App() {
     if (!pub || !db.sk) return
     let dead = false
     let busy = false
+    // Only signals received after this app session started; prevents an old offer
+    // from ringing the phone again when the app is reopened.
+    let since = Date.now() - 15000
     const poll = async () => {
       if (dead || busy) return
       busy = true
       try {
         const target = WORKER + '/call/poll'
-        const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) }, body: '{}' })
+        const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) }, body: JSON.stringify({ since }) })
         if (res.ok) {
           const d = await res.json()
           for (const it of (d.items || [])) {
             if (dead) break
             if (!it || !it.sig || !it.from) continue
+            const q = Number(it.qts) || Number(it.ts) || Date.now()
+            if (q > since) since = q
             const ev = { id: 'w' + (it.i || it.ts), pubkey: it.from, created_at: Math.floor((it.ts || Date.now()) / 1000) }
             ingestCall(ev, { n: it.n, i: it.i, call: it.sig })
           }
@@ -1750,7 +1903,7 @@ export default function App() {
       } catch {}
       busy = false
     }
-    const iv = setInterval(poll, 3000)
+    const iv = setInterval(() => { if (document.visibilityState === 'visible') poll() }, 2000)
     poll()
     const onVis = () => { if (document.visibilityState === 'visible') poll() }
     document.addEventListener('visibilitychange', onVis)
@@ -1775,7 +1928,22 @@ export default function App() {
           for (const ev of (d.items || [])) {
             if (dead) break
             if (!ev || !ev.id || !ev.pubkey) continue
-            await handleDmEvent(ev)
+            if (ev.kind === 1) {
+              // Group/channel events also travel through the worker queue.
+              const t = (ev.tags || []).find((x) => x[0] === 't')?.[1]
+              const chat = t ? dbRef.current.chats.find((c) => c.id === t && !isDm(c)) : null
+              if (chat) {
+                const p = await ingest(chat, ev, true)
+                if (p && ev.pubkey !== pub && activeRef.current !== chat.id) {
+                  flash(`${p.n || 'Сообщение'}: ${(p.x || 'вложение').slice(0, 50)}`)
+                  const c = dbRef.current.chats.find((x) => x.id === chat.id)
+                  if (!c || !c.muted) beep()
+                  showNotify(chat.id, p)
+                }
+              }
+            } else {
+              await handleDmEvent(ev)
+            }
             const q = Number(ev.qts) || (Number(ev.created_at) || 0) * 1000
             if (q > since) { since = q; try { localStorage.setItem(cursorKey, String(q)) } catch {} }
           }
@@ -1783,7 +1951,7 @@ export default function App() {
       } catch {}
       busy = false
     }
-    const iv = setInterval(poll, 5000)
+    const iv = setInterval(() => { if (document.visibilityState === 'visible') poll() }, 2000)
     poll()
     const onVis = () => { if (document.visibilityState === 'visible') poll() }
     const onOnline = () => poll()
@@ -1975,25 +2143,88 @@ export default function App() {
     }
   }
 
+  function markCallEnded(cid) {
+    if (!cid) return
+    const now = Date.now()
+    endedCallsRef.current.set(cid, now)
+    if (endedCallsRef.current.size > 80) {
+      for (const [k, t] of endedCallsRef.current) if (now - t > 10 * 60 * 1000) endedCallsRef.current.delete(k)
+    }
+  }
+
+  function callWasEnded(cid) {
+    if (!cid) return false
+    const t = endedCallsRef.current.get(cid)
+    return !!t && Date.now() - t < 10 * 60 * 1000
+  }
+
+  function queueEvent(to, ev) {
+    if (!to || !ev || !ev.id) return Promise.resolve(false)
+    try {
+      const target = WORKER + '/msg/send'
+      return fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) },
+        body: JSON.stringify({ to, ev })
+      }).then((r) => r.ok).catch(() => false)
+    } catch {
+      return Promise.resolve(false)
+    }
+  }
+
+  function groupRecipients(chatId) {
+    const pubs = new Set()
+    for (const m of Object.values(dbRef.current.msgs)) {
+      if (m.chatId === chatId && m.pub) pubs.add(m.pub)
+    }
+    if (pub) pubs.add(pub)
+    return [...pubs]
+  }
+
+  // Queue a signed event on the worker for every known recipient (group/channel too).
+  function queueEventForChat(ev, chat) {
+    if (!ev || !ev.id || !chat) return Promise.resolve(false)
+    if (isDm(chat)) return queueEvent(chat.peer, ev)
+    if (chat.type === 'saved') return Promise.resolve(false)
+    const recips = groupRecipients(chat.id)
+    return Promise.all(recips.map((to) => queueEvent(to, ev))).then((r) => r.some(Boolean)).catch(() => false)
+  }
+
+  function chatForEvent(ev) {
+    if (!ev || !Array.isArray(ev.tags)) return null
+    if (ev.kind === 4) {
+      const peer = ev.tags.find((t) => t[0] === 'p')?.[1]
+      if (!peer) return null
+      return dbRef.current.chats.find((c) => c.id === dmId(peer)) || { id: dmId(peer), type: 'dm', peer }
+    }
+    if (ev.kind === 1) {
+      const id = ev.tags.find((t) => t[0] === 't')?.[1]
+      return id ? (dbRef.current.chats.find((c) => c.id === id) || null) : null
+    }
+    return null
+  }
+
   async function sendSignal(peer, obj) {
     if (!db.sk || !peer) return
     try {
       const i = randomId(6)
-      const payload = { n: db.name || '', ts: Date.now(), i, call: obj }
+      const cid = obj.cid || callIdRef.current || ''
+      const call = cid ? { ...obj, cid } : { ...obj }
+      const payload = { n: db.name || '', ts: Date.now(), i, call }
       const content = await nip04Encrypt(db.sk, peer, JSON.stringify(payload))
       const ev = finalizeEvent({ kind: 4, created_at: Math.floor(Date.now() / 1000), tags: [['p', peer]], content }, hexToBytes(db.sk))
-      const ok = await publish(ev).catch(() => 0)
-      const repeats = obj.t === 'offer' ? [1200, 3000, 6000, 10000] : ok === 0 ? [1200, 3000] : []
-      for (const d of repeats) setTimeout(() => { publish(ev).catch(() => {}) }, d)
-      // Reliable fallback channel through our worker.
+      // Reliable channel through our worker first — do not wait for public relays.
       try {
         const target = WORKER + '/call/send'
         fetch(target, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) },
-          body: JSON.stringify({ to: peer, n: db.name || '', i, sig: obj })
+          body: JSON.stringify({ to: peer, n: db.name || '', i, sig: call })
         }).catch(() => {})
       } catch {}
+      const ok = await publishFirst(ev).catch(() => 0)
+      const repeats = obj.t === 'offer' ? [1200, 3000, 6000, 10000] : ok === 0 ? [1200, 3000] : []
+      for (const d of repeats) setTimeout(() => { publishFirst(ev).catch(() => {}) }, d)
     } catch {}
   }
 
@@ -2100,6 +2331,7 @@ export default function App() {
     setRemoteStream(null)
     iceQueueRef.current = []
     clearInterval(callTimerRef.current)
+    callIdRef.current = ''
     setCall(null)
     setIncoming(null)
     setCallSec(0)
@@ -2122,6 +2354,8 @@ export default function App() {
     const name = nameArg || (active ? active.name : '')
     if (!peer) return
     if (call || incoming) return flash('Уже идёт звонок')
+    const cid = randomId(6)
+    callIdRef.current = cid
     let stream = null
     try {
       stream = await Promise.race([
@@ -2148,47 +2382,62 @@ export default function App() {
       const offer = await pc.createOffer()
       await pc.setLocalDescription(offer)
       await waitIce(pc)
-      await sendSignal(peer, { t: 'offer', sdp: pc.localDescription.sdp, video })
+      await sendSignal(peer, { t: 'offer', sdp: pc.localDescription.sdp, video, cid })
       sendPush(db.sk, [peer], { title: video ? 'Видеозвонок' : 'Входящий звонок', body: db.name || 'Звонок', chatId: dmId(pub), tag: 'call' })
       setCall({ peer, name, state: 'outgoing', muted: false, video, facing: 'user' })
-    } catch { flash('Не удалось начать звонок') }
+    } catch { callIdRef.current = ''; flash('Не удалось начать звонок') }
   }
 
   async function handleCallSignal(peer, sig, name, callId) {
     try {
+      const cid = sig.cid || ''
       if (sig.t === 'offer') {
+        if (cid && callWasEnded(cid)) return
         if (callRef.current && pcRef.current) {
+          // A late offer from another call must never touch the active connection.
+          if (cid && callIdRef.current && cid !== callIdRef.current) return
           try {
             await pcRef.current.setRemoteDescription({ type: 'offer', sdp: sig.sdp })
             const answer = await pcRef.current.createAnswer()
             await pcRef.current.setLocalDescription(answer)
             await waitIce(pcRef.current)
-            await sendSignal(peer, { t: 'answer', sdp: pcRef.current.localDescription.sdp })
+            await sendSignal(peer, { t: 'answer', sdp: pcRef.current.localDescription.sdp, cid })
             setCall((c) => (c ? { ...c, video: sig.video === true } : c))
           } catch {}
           return
         }
-        setIncoming({ peer, name: name || short(peer), sdp: sig.sdp, video: !!sig.video, id: callId })
+        if (incomingRef.current) return
+        setIncoming({ peer, name: name || short(peer), sdp: sig.sdp, video: !!sig.video, cid: cid || callId || '', id: callId })
         return
       }
+      if (sig.t === 'end' || sig.t === 'decline') {
+        // Ignore an end that belongs to a previous call while a new one is running.
+        const activeCid = callIdRef.current || ''
+        const ringCid = incomingRef.current?.cid || ''
+        if (cid && activeCid && cid !== activeCid) return
+        if (cid && !activeCid && ringCid && cid !== ringCid) return
+        markCallEnded(cid)
+        flash(sig.t === 'decline' ? 'Звонок отклонён' : 'Звонок завершён')
+        cleanupCall()
+        return
+      }
+      if (cid && callWasEnded(cid)) return
       if (sig.t === 'answer') {
-        if (pcRef.current) {
-          await pcRef.current.setRemoteDescription({ type: 'answer', sdp: sig.sdp })
-          const queued = iceQueueRef.current
-          iceQueueRef.current = []
-          for (const c of queued) await pcRef.current.addIceCandidate(c).catch(() => {})
-          setCall((c) => (c ? { ...c, state: 'active', startedAt: Date.now() } : c))
-        }
+        if (!pcRef.current) return
+        if (cid && callIdRef.current && cid !== callIdRef.current) return
+        await pcRef.current.setRemoteDescription({ type: 'answer', sdp: sig.sdp })
+        const queued = iceQueueRef.current
+        iceQueueRef.current = []
+        for (const c of queued) await pcRef.current.addIceCandidate(c).catch(() => {})
+        setCall((c) => (c ? { ...c, state: 'active', startedAt: Date.now() } : c))
         return
       }
       if (sig.t === 'ice') {
+        if (cid && callIdRef.current && cid !== callIdRef.current) return
         const pc = pcRef.current
         if (pc && pc.remoteDescription) await pc.addIceCandidate(sig.c).catch(() => {})
         else iceQueueRef.current.push(sig.c)
-        return
       }
-      if (sig.t === 'decline') { flash('Звонок отклонён'); cleanupCall(); return }
-      if (sig.t === 'end') { flash('Звонок завершён'); cleanupCall() }
     } catch {}
   }
   callHandlerRef.current = handleCallSignal
@@ -2197,19 +2446,23 @@ export default function App() {
   function ingestCall(ev, p) {
     const age = Math.floor(Date.now() / 1000) - (ev.created_at || 0)
     if (age > 180 || age < -180) return
+    const sig = p?.call || {}
+    if (sig.t === 'offer' && age > 90) return
+    if (sig.cid && callWasEnded(sig.cid)) return
     const key = (p && p.i) ? ('i' + p.i) : ev.id
     if (handledCallsRef.current.has(key)) return
     handledCallsRef.current.add(key)
     if (handledCallsRef.current.size > 300) handledCallsRef.current = new Set([...handledCallsRef.current].slice(-150))
     const known = dbRef.current.chats.some((c) => c.type === 'dm' && c.peer === ev.pubkey)
     if (!known) return
-    callHandlerRef.current?.(ev.pubkey, p.call, p.n, ev.id)
+    callHandlerRef.current?.(ev.pubkey, sig, p.n, ev.id)
   }
 
   async function acceptCall() {
     await ensurePerms()
     const inc = incoming
     if (!inc) return
+    callIdRef.current = inc.cid || randomId(6)
     let stream = null
     try {
       stream = await Promise.race([
@@ -2251,13 +2504,22 @@ export default function App() {
   }
 
   function declineCall() {
-    if (incoming) { try { dismissedCallsRef.current.add(incoming.id) } catch {}; sendSignal(incoming.peer, { t: 'decline' }) }
+    const inc = incoming
+    if (inc) {
+      try { dismissedCallsRef.current.add(inc.id) } catch {}
+      callIdRef.current = inc.cid || callIdRef.current
+      markCallEnded(callIdRef.current)
+      sendSignal(inc.peer, { t: 'decline', cid: callIdRef.current })
+    }
     cleanupCall()
   }
 
   function endCall() {
     sfx('end')
-    if (call) sendSignal(call.peer, { t: 'end' })
+    if (call) {
+      markCallEnded(callIdRef.current)
+      sendSignal(call.peer, { t: 'end', cid: callIdRef.current })
+    }
     cleanupCall()
   }
 
@@ -2879,6 +3141,26 @@ export default function App() {
     } catch { flash('Ошибка проверки пушей') }
   }
 
+  async function loadSessions(notify = false) {
+    if (!dbRef.current.sk) return
+    setSessionsBusy(true)
+    try {
+      const target = WORKER + '/sessions/list'
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) },
+        body: '{}'
+      })
+      if (!res.ok) throw new Error('http ' + res.status)
+      const d = await res.json()
+      setSessions(Array.isArray(d.items) ? d.items : [])
+      if (notify) flash('Сеансы обновлены')
+    } catch {
+      if (notify) flash('Не удалось загрузить сеансы — проверь связь')
+    }
+    setSessionsBusy(false)
+  }
+
   async function testEmail() {
     if (!db.email && !db.tg) return flash('Сначала добавь почту или привяжи Telegram')
     if (!db.login) return flash('Сначала привяжи логин')
@@ -3106,6 +3388,7 @@ export default function App() {
       ev = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags, content }, sk)
     }
     const ephemeral = !!(payload.ty || payload.rd || payload.gav || (payload.av && !payload.x && !payload.a))
+    const isMessage = !!(payload.x || payload.a?.length || payload.st)
     if (replaceId) noAnimRef.current.add(ev.id)
     if (!ephemeral) setDb((s) => {
       const msgs = { ...s.msgs }
@@ -3113,43 +3396,48 @@ export default function App() {
       msgs[ev.id] = { ...payload, id: ev.id, pub, chatId: chat.id, at: Date.now(), sent: false }
       return { ...s, msgs }
     })
-    try {
-      const ok = await publish(ev)
-      if (ok > 0) {
-        if (!ephemeral && (payload.x || payload.a?.length || payload.st)) sfx('send')
-        if (!ephemeral) setDb((s) => (s.msgs[ev.id] ? { ...s, msgs: { ...s.msgs, [ev.id]: { ...s.msgs[ev.id], sent: true } } } : s))
-        if (!ephemeral && ok < 3) {
-          setDb((s) => ((s.outbox || []).some((e) => e.id === ev.id) ? s : { ...s, outbox: [...(s.outbox || []), ev] }))
-        }
-        if (!ephemeral && (payload.x || payload.a?.length || payload.st) && chat.type !== 'saved') {
-          const body = pushPreview(payload).slice(0, 120)
-          if (isDm(chat)) {
-            // The peer's chat id is 'dm:' + our pubkey (their perspective).
-            sendPush(db.sk, [chat.peer], { title: db.name || 'Сообщение', body, chatId: dmId(pub), tag: dmId(pub) })
-            // Our other devices use our own chat id.
-            sendPush(db.sk, [pub], { title: db.name || 'Сообщение', body, chatId: chat.id, tag: chat.id })
-          } else {
-            const recips = [...new Set([...Object.values(dbRef.current.msgs).filter((m) => m.chatId === chat.id && m.pub).map((m) => m.pub), pub])]
-            if (recips.length) sendPush(db.sk, recips, { title: db.name || 'Сообщение', body, chatId: chat.id, tag: chat.id })
-          }
-        }
-      } else if (!ephemeral) {
-        setDb((s) => ({ ...s, outbox: [...(s.outbox || []), ev] }))
+
+    const markSent = () => setDb((s) => {
+      if (!s.msgs[ev.id]) return s
+      return { ...s, msgs: { ...s.msgs, [ev.id]: { ...s.msgs[ev.id], sent: true, failed: false } }, outbox: (s.outbox || []).filter((e) => e.id !== ev.id) }
+    })
+    const markUnsent = () => setDb((s) => ({
+      ...s,
+      outbox: (s.outbox || []).some((e) => e.id === ev.id) ? s.outbox : [...(s.outbox || []), ev],
+      msgs: s.msgs[ev.id] ? { ...s.msgs, [ev.id]: { ...s.msgs[ev.id], sent: false, failed: true } } : s.msgs
+    }))
+
+    // Typing/read/presence/call signals are fire-and-forget and must stay instant.
+    if (ephemeral) {
+      publishFirst(ev).catch(() => {})
+      return
+    }
+
+    if (isMessage) sfx('send')
+
+    // Push immediately: it must not wait for the slowest public relay.
+    if (isMessage && chat.type !== 'saved') {
+      const body = pushPreview(payload).slice(0, 120)
+      if (isDm(chat)) {
+        // The peer's chat id is 'dm:' + our pubkey (their perspective).
+        sendPush(db.sk, [chat.peer], { title: db.name || 'Сообщение', body, chatId: dmId(pub), tag: dmId(pub) })
+        // Our other devices use our own chat id.
+        sendPush(db.sk, [pub], { title: db.name || 'Сообщение', body, chatId: chat.id, tag: chat.id })
+      } else {
+        const recips = groupRecipients(chat.id)
+        if (recips.length) sendPush(db.sk, recips, { title: db.name || 'Сообщение', body, chatId: chat.id, tag: chat.id })
       }
-    } catch {
-      if (!ephemeral) setDb((s) => ({ ...s, outbox: [...(s.outbox || []), ev] }))
     }
-    // Reliable delivery fallback for DMs: queue the signed event on our worker too.
-    if (!ephemeral && isDm(chat)) {
-      try {
-        const target = WORKER + '/msg/send'
-        fetch(target, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) },
-          body: JSON.stringify({ to: chat.peer, ev })
-        }).catch(() => {})
-      } catch {}
-    }
+
+    // Two independent delivery channels in parallel: the worker queue (reliable,
+    // works from Russia without VPN) and the public relays (fast when available).
+    const queued = queueEventForChat(ev, chat)
+    const relayed = publishFirst(ev)
+    queued.then((ok) => { if (ok) markSent() }).catch(() => {})
+    relayed.then((ok) => { if (ok > 0) markSent() }).catch(() => {})
+    Promise.all([queued, relayed]).then(([q, r]) => {
+      if (!q && !(r > 0)) markUnsent()
+    }).catch(() => markUnsent())
   }
 
   async function send(textArg, attachments) {
@@ -3303,7 +3591,7 @@ export default function App() {
   }
 
   async function ingest(chat, ev, countUnread = false) {
-    if (dbRef.current.msgs[ev.id]) return
+    if (dbRef.current.msgs[ev.id]) return null
     try {
       let payload
       if (isDm(chat)) {
@@ -3312,16 +3600,19 @@ export default function App() {
         let key = keyCache.current.get(chat.id)
         if (!key) { key = await importKey(chat.key); keyCache.current.set(chat.id, key) }
         payload = await open(key, ev.content)
-        if (!payload || (payload.g && payload.g !== chat.id)) return
+        if (!payload || (payload.g && payload.g !== chat.id)) return null
       }
-      if (!payload || payload.ty || payload.call || payload.pr || payload.inv || payload.rd) return
+      if (!payload || payload.ty || payload.call || payload.pr || payload.inv || payload.rd) return null
       setDb((s) => {
         if (s.msgs[ev.id]) return s
         const unread = { ...(s.unread || {}) }
         if (countUnread && ev.pubkey !== pub && activeRef.current !== chat.id) unread[chat.id] = (unread[chat.id] || 0) + 1
         return { ...s, unread, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId: chat.id, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, ...payload } } }
       })
-    } catch {}
+      return payload
+    } catch {
+      return null
+    }
   }
 
   async function loadOlder() {
@@ -3359,18 +3650,17 @@ export default function App() {
     attemptsRef.current[ev.id] = 0
     setDb((s) => ({ ...s, msgs: { ...s.msgs, [m.id]: { ...s.msgs[m.id], failed: false, sent: false } } }))
     try {
-      const ok = await publish(ev)
-      if (ok > 0) setDb((s) => ({ ...s, outbox: (s.outbox || []).filter((e) => e.id !== ev.id), msgs: { ...s.msgs, [m.id]: { ...s.msgs[m.id], sent: true } } }))
+      const chat = chatForEvent(ev)
+      const queued = chat ? await queueEventForChat(ev, chat).catch(() => false) : false
+      const ok = await publishFirst(ev).catch(() => 0)
+      if (queued || ok > 0) setDb((s) => ({ ...s, outbox: (s.outbox || []).filter((e) => e.id !== ev.id), msgs: { ...s.msgs, [m.id]: { ...s.msgs[m.id], sent: true, failed: false } } }))
     } catch {}
   }
 
   async function deleteMsg(m) {
     if (!m) return
-    if (m.pub === pub) {
-      await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), del: m.id })
-    } else {
-      setDb((s) => ({ ...s, hidden: [...(s.hidden || []), m.id] }))
-    }
+    if (!confirm('Удалить сообщение у всех участников?')) { setSheet(null); return }
+    await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), del: m.id })
     setSheet(null)
   }
 
@@ -4253,6 +4543,14 @@ export default function App() {
   function logout() {
     if (!confirm('Выйти и удалить данные на этом устройстве? Без ключа доступ не восстановить.')) return
     try { unsubscribePush(db.sk).catch(() => {}) } catch {}
+    try {
+      const target = WORKER + '/sessions/remove'
+      fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
+        body: JSON.stringify({ id: getDeviceId() })
+      }).catch(() => {})
+    } catch {}
     clear()
     try { localStorage.removeItem('ms.acckey') } catch {}
     accountKeyRef.current = null
@@ -5116,6 +5414,12 @@ export default function App() {
                   )}
                 </div>
                 <div className="settings-group">
+                  <div className="settings-title">Устройства</div>
+                  <button className="settings-row" onClick={() => { setSessions([]); setModal('sessions'); loadSessions() }}>
+                    <span>Активные сеансы</span><span className="settings-value">смотреть</span>
+                  </button>
+                </div>
+                <div className="settings-group">
                   <div className="settings-title">Оформление</div>
                   <div className="settings-row">
                     <span>Акцент</span>
@@ -5167,6 +5471,25 @@ export default function App() {
                     <span>Проверить обновление</span><span className="settings-arrow"><Icon name="arrow-down" size={16} /></span>
                   </button>
                 </div>
+              </>
+            )}
+
+            {modal === 'sessions' && (
+              <>
+                <h3>Активные сеансы</h3>
+                <p className="muted small">Устройства, с которых выполнен вход в этот аккаунт. Время активности обновляется автоматически.</p>
+                {sessions.map((s) => (
+                  <div key={s.id} className="settings-row session-row">
+                    <span className="session-icon"><Icon name="phone" size={18} /></span>
+                    <div className="session-meta">
+                      <b>{s.name || 'Устройство'}</b>
+                      <span className="muted small">{s.platform || 'Web'} · {sessionSeen(s.lastSeen)}</span>
+                    </div>
+                    {s.id === getDeviceId() ? <span className="tag">это устройство</span> : null}
+                  </div>
+                ))}
+                {!sessionsBusy && !sessions.length ? <p className="muted small">Пока нет данных о сеансах.</p> : null}
+                <button className="btn ghost wide" onClick={() => loadSessions(true)} disabled={sessionsBusy}>{sessionsBusy ? 'Обновляю…' : 'Обновить'}</button>
               </>
             )}
 
@@ -5366,11 +5689,7 @@ export default function App() {
         <div className="call-overlay">
           <div className="call-card">
             <div className="videonote big">
-              {vnote.blob ? (
-                <video src={vnote.url} controls autoPlay playsInline />
-              ) : (
-                <video ref={(el) => { if (el && vnoteStreamRef.current) el.srcObject = vnoteStreamRef.current }} autoPlay muted playsInline />
-              )}
+              {vnote.blob ? <VnotePreview src={vnote.url} /> : <VnotePreview stream={vnoteStreamRef.current} />}
             </div>
             <p className="muted">{vnote.blob ? `Кружок · ${mmss(vnote.dur || 0)}` : `Запись · ${mmss(vnoteSec)}`}</p>
             {vnote.blob ? (
@@ -5480,7 +5799,7 @@ export default function App() {
               <button className="btn ghost wide" onClick={() => { setEditing(sheet); setDraft(sheet.x || ''); setSheet(null) }}>Изменить</button>
             ) : null}
             <button className="btn ghost wide" onClick={() => pinMsg(sheet)}>Закрепить</button>
-            <button className="btn ghost wide" onClick={() => deleteMsg(sheet)}>{sheet.pub === pub ? 'Удалить у всех' : 'Удалить у себя'}</button>
+            <button className="btn ghost wide" onClick={() => deleteMsg(sheet)}>Удалить у всех</button>
             <button className="btn ghost wide" onClick={() => { copy(sheet.x || 'Сообщение'); setSheet(null) }}>Копировать текст</button>
             <button className="link" onClick={() => setSheet(null)}>Отмена</button>
           </div>

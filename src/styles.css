@@ -374,6 +374,22 @@ input, textarea { outline: none; }
 .videonote { width: 220px; height: 220px; border-radius: 50%; overflow: hidden; position: relative; background: #0b0d11; box-shadow: var(--sh-2); cursor: pointer; transition: transform .22s var(--spring), box-shadow .22s; }
 .videonote:active { transform: scale(.955); }
 .videonote video { width: 100%; height: 100%; object-fit: cover; display: block; }
+/* Kill the native Chromium/WebView start-playback overlay: it flashed as a
+   stretched triangle in a circle while the camera preview was starting. */
+.videonote video::-webkit-media-controls,
+.videonote video::-webkit-media-controls-enclosure,
+.videonote video::-webkit-media-controls-panel,
+.videonote video::-webkit-media-controls-start-playback-button,
+.videonote video::-webkit-media-controls-play-button,
+.videonote video::-webkit-media-controls-overlay-play-button {
+  display: none !important;
+  -webkit-appearance: none !important;
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+.vn-play { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; pointer-events: none; transition: opacity .2s; }
+.vn-play::before { content: ''; position: absolute; width: 54px; height: 54px; border-radius: 50%; background: rgba(0, 0, 0, .38); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); box-shadow: 0 4px 16px rgba(0, 0, 0, .35); }
+.vn-play svg { position: relative; color: #fff; margin-left: 3px; filter: drop-shadow(0 1px 2px rgba(0, 0, 0, .4)); }
 .videonote.big { width: min(300px, 74vw); height: min(300px, 74vw); }
 .vn-badge { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); width: 22px; height: 22px; border-radius: 50%; background: rgba(0, 0, 0, .5); color: #fff; display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px); transition: opacity .25s; }
 .videonote.playing .vn-badge { opacity: 0; }
@@ -774,6 +790,11 @@ input, textarea { outline: none; }
 .settings-row:active { background: var(--panel3); transform: scale(.99); }
 .settings-value { color: var(--muted); font-size: 13.5px; }
 .settings-arrow { color: var(--muted); display: flex; }
+.session-row { justify-content: flex-start; }
+.session-icon { width: 34px; height: 34px; border-radius: 50%; background: var(--panel3); display: flex; align-items: center; justify-content: center; color: var(--accent); flex: none; }
+.session-meta { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.session-meta b { font-size: 14px; font-weight: 650; }
+.session-meta .muted { font-size: 12px; }
 .swatches { display: flex; gap: 10px; }
 .swatch { width: 28px; height: 28px; border-radius: 50%; border: 2px solid transparent; transition: transform .18s var(--spring), border-color .2s; }
 .swatch.active { border-color: #fff; transform: scale(1.12); }
