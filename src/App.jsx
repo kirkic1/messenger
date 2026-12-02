@@ -628,8 +628,8 @@ function parseVkDocs(html) {
   return out.slice(0, 20)
 }
 
-// Extract plain text from a .docx (ZIP + word/document.xml) without libraries.
-async function docxText(buf) {
+// Read word/document.xml out of a .docx (ZIP) without libraries.
+async function docxXml(buf) {
   const u8 = new Uint8Array(buf)
   const dv = new DataView(buf)
   let eocd = -1
@@ -663,7 +663,10 @@ async function docxText(buf) {
     const stream = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))
     data = new Uint8Array(await new Response(stream).arrayBuffer())
   }
-  const xml = new TextDecoder().decode(data)
+  return new TextDecoder().decode(data)
+}
+
+function xmlToText(xml) {
   return xml
     .replace(/<w:p[ >]/g, '\n<w:p ')
     .replace(/<w:tab\s*\/>/g, '    ')
@@ -673,6 +676,58 @@ async function docxText(buf) {
     .replace(/[ \t]+\n/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+}
+
+async function docxText(buf) {
+  return xmlToText(await docxXml(buf))
+}
+
+// Parse the "ЛИСТ ЗАМЕН" tables into structured replacement rows.
+function parseVkChanges(xml) {
+  const entries = []
+  const parts = xml.split('<w:tbl')
+  for (let i = 1; i < parts.length; i++) {
+    const tableXml = parts[i]
+    const rows = tableXml.split('<w:tr').slice(1).map((r) =>
+      r.split('<w:tc').slice(1).map((c) =>
+        (c.match(/<w:t[^>]*>([^<]*)<\/w:t>/g) || []).map((x) => x.replace(/<[^>]+>/g, '')).join(' ').replace(/\s+/g, ' ').trim()
+      )
+    )
+    // The week/day header lives inside the table itself ("14 неделя вторник").
+    let week = ''
+    let weekday = ''
+    for (const row of rows) {
+      const md = row.join(' ').replace(/\s+/g, '').match(/(\d{1,2})неделя([а-яё]+)/i)
+      if (md) { week = md[1]; weekday = md[2].toLowerCase(); break }
+    }
+    let header = null
+    for (const row of rows) {
+      const j = row.join('|')
+      if (j.includes('№ пары') || j.includes('группа')) { header = row; break }
+    }
+    if (!header) continue
+    const cols = []
+    header.forEach((cell, idx) => { if (cell) cols.push({ idx, label: cell }) })
+    const fieldOf = (label) => {
+      const l = label.toLowerCase()
+      if (l.includes('пары')) return 'pair'
+      if (l.includes('группа')) return 'group'
+      if (l.includes('каб')) return 'cabinet'
+      if (l.includes('примечание')) return 'note'
+      if (l.includes('кого заменяем')) return 'replaced'
+      if (l.includes('преподавател')) return 'subject'
+      return ''
+    }
+    const hi = rows.indexOf(header)
+    for (let r = hi + 1; r < rows.length; r++) {
+      const row = rows[r]
+      if (!row || !row.some(Boolean)) continue
+      const e = { week, weekday }
+      for (const c of cols) { const f = fieldOf(c.label); if (f) e[f] = row[c.idx] || '' }
+      if (e.group || e.subject || e.pair) entries.push(e)
+    }
+  }
+  return entries
 }
 
 function Schedule({ group, onPick }) {
@@ -689,6 +744,7 @@ function Schedule({ group, onPick }) {
   const [vkBusy, setVkBusy] = useState(false)
   const [vkErr, setVkErr] = useState('')
   const [vkOpen, setVkOpen] = useState(false)
+  const [vkChanges, setVkChanges] = useState([])
 
   async function openDoc(doc) {
     if (!doc) return
@@ -718,6 +774,14 @@ function Schedule({ group, onPick }) {
       setVkDocs(docs)
       const first = docs.find((d) => d.ext === 'docx') || docs[0]
       if (first) openDoc(first)
+      // Parse the changes list (docx) into structured rows for the schedule.
+      const docxDoc = docs.find((d) => d.ext === 'docx')
+      if (docxDoc) {
+        try {
+          const r2 = await fetch(WORKER + '/vk/doc?url=' + encodeURIComponent(docxDoc.url))
+          if (r2.ok) setVkChanges(parseVkChanges(await docxXml(await r2.arrayBuffer())))
+        } catch {}
+      }
     } catch { setVkErr('Не удалось загрузить список изменений') }
     setVkBusy(false)
   }
@@ -746,6 +810,33 @@ function Schedule({ group, onPick }) {
       .catch(() => { if (!dead) { setErr('Не удалось загрузить расписание'); setLoading(false) } })
     return () => { dead = true }
   }, [group && group.id, week])
+
+  const normGroup = (s) => String(s || '').toUpperCase().replace(/[^A-ZА-Я0-9]/g, '')
+  const myGroup = group && group.name ? group.name : ''
+  const groupChanges = vkChanges.filter((e) => {
+    const a = normGroup(e.group), b = normGroup(myGroup)
+    return a && b && (a === b || a.startsWith(b) || b.startsWith(a))
+  })
+  const changesCard = groupChanges.length > 0 ? (
+    <div className="chg-card">
+      <div className="chg-head">🔔 Изменения для {myGroup}</div>
+      {groupChanges.map((e, i) => (
+        <div key={i} className="chg-row">
+          <span className="chg-pair">{e.pair || ''}</span>
+          <div className="chg-body">
+            <div className="chg-subject">{e.subject || 'Замена'}</div>
+            <div className="chg-meta">
+              {e.group ? <span>{e.group}</span> : null}
+              {e.cabinet ? <span>каб. {e.cabinet}</span> : null}
+              {e.replaced ? <span>вместо {e.replaced}</span> : null}
+            </div>
+            {e.note ? <div className="chg-note">{e.note}</div> : null}
+          </div>
+          {(e.week || e.weekday) ? <span className="chg-when">{e.week ? e.week + ' нед.' : ''}{e.weekday ? ' ' + e.weekday : ''}</span> : null}
+        </div>
+      ))}
+    </div>
+  ) : null
 
   const vkCard = (
     <div className="vk-card">
@@ -778,8 +869,8 @@ function Schedule({ group, onPick }) {
     const query = q.trim().toLowerCase()
     return (
       <div className="sched">
-        <Weather />
         {vkCard}
+        {changesCard}
         <div className="sched-head">
           <h2>Расписание</h2>
           {group && <button className="link" style={{ marginLeft: 'auto' }} onClick={() => setPicking(false)}>Назад</button>}
@@ -816,8 +907,8 @@ function Schedule({ group, onPick }) {
 
   return (
     <div className="sched">
-      <Weather />
       {vkCard}
+      {changesCard}
       <div className="sched-head">
         <div className="grow">
           <h2>Расписание</h2>
@@ -846,6 +937,20 @@ function Schedule({ group, onPick }) {
               <b>{d.toLocaleDateString('ru-RU', { weekday: 'long' })}</b>
               <span>{today ? 'сегодня' : d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}</span>
             </div>
+            {(() => {
+              const wd = d.toLocaleDateString('ru-RU', { weekday: 'long' }).toLowerCase()
+              const list = groupChanges.filter((e) => e.weekday && (wd.startsWith(e.weekday) || e.weekday.startsWith(wd.slice(0, 5))))
+              if (!list.length) return null
+              return (
+                <div className="chg-day">
+                  {list.map((e, i) => (
+                    <div key={i} className="chg-day-row">
+                      <b>{e.pair || 'замена'}</b> {e.subject}{e.cabinet ? ' · каб. ' + e.cabinet : ''}{e.note ? ' · ' + e.note : ''}
+                    </div>
+                  ))}
+                </div>
+              )
+            })()}
             {lessons.map((l, i) => (
               <div key={i} className={'sched-lesson' + (today ? ' today' : '')}>
                 <div className="sched-num">{l.order || i + 1}</div>
@@ -883,15 +988,22 @@ const WMO = (code) => {
 function Weather() {
   const [st, setSt] = useState({ status: 'loading' })
   const [tick, setTick] = useState(0)
+  const [mode, setMode] = useState('hour')
+  const [unit, setUnit] = useState('c')
   useEffect(() => {
     let dead = false
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), 15000)
     const load = async (lat, lon, city) => {
-      const r = await fetch('https://api.open-meteo.com/v1/forecast?latitude=' + lat + '&longitude=' + lon + '&current=temperature_2m,apparent_temperature,weather_code,wind_speed_10m,relative_humidity_2m&daily=weather_code,temperature_2m_max,temperature_2m_min&wind_speed_unit=ms&timezone=auto&forecast_days=3', { signal: ctrl.signal })
+      const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat + '&longitude=' + lon +
+        '&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m' +
+        '&hourly=temperature_2m,weather_code,precipitation_probability' +
+        '&daily=weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max' +
+        '&wind_speed_unit=ms&timezone=auto&forecast_days=5'
+      const r = await fetch(url, { signal: ctrl.signal })
       if (!r.ok) throw new Error('wx')
       const d = await r.json()
-      if (!dead) setSt({ status: 'ok', city, cur: d.current, daily: d.daily })
+      if (!dead) setSt({ status: 'ok', city, current: d.current, hourly: d.hourly, daily: d.daily })
     }
     if (!navigator.geolocation) { setSt({ status: 'nogeo' }); return }
     const onOk = async (p) => {
@@ -913,48 +1025,130 @@ function Weather() {
     return () => { dead = true; clearTimeout(timer); ctrl.abort() }
   }, [tick])
 
+  const conv = (t) => (unit === 'c' ? Math.round(t) : Math.round((t * 9) / 5 + 32))
+
   if (st.status !== 'ok') {
     return (
-      <div className="wx-card wx-load">
+      <main className="wx-page wx-page-load">
         {st.status === 'loading' ? <><span className="spinner" /> Определяю погоду…</> : (
           <>
-            <span>{st.status === 'nogeo' ? 'Геолокация недоступна' : st.status === 'denied' ? 'Нет доступа к геолокации' : 'Не удалось загрузить погоду'}</span>
-            <button className="link" onClick={() => setTick((t) => t + 1)}>Повторить</button>
+            <div className="wx-err-ico">🌍</div>
+            <div className="wx-err-t">{st.status === 'nogeo' ? 'Геолокация недоступна' : st.status === 'denied' ? 'Нет доступа к геолокации' : 'Не удалось загрузить погоду'}</div>
+            <button className="btn" onClick={() => setTick((t) => t + 1)}>Повторить</button>
           </>
         )}
-      </div>
+      </main>
     )
   }
-  const [desc, ico] = WMO(st.cur.weather_code)
-  const days = (st.daily?.time || []).slice(0, 3)
+  const cur = st.current
+  const [desc, ico] = WMO(cur.weather_code)
+  const hourly = st.hourly || { time: [], temperature_2m: [], weather_code: [], precipitation_probability: [] }
+  let ci = hourly.time.indexOf(cur.time)
+  if (ci < 0) ci = 0
+  const hours = hourly.time.slice(ci, ci + 12).map((t, i) => ({
+    t, temp: hourly.temperature_2m[ci + i], code: hourly.weather_code[ci + i], pop: hourly.precipitation_probability[ci + i]
+  }))
+  const temps = hours.map((h) => h.temp)
+  const tmin = Math.min(...temps), tmax = Math.max(...temps)
+  const span = Math.max(1, tmax - tmin)
+  const W = 300, H = 78
+  const pts = hours.map((h, i) => ({
+    x: hours.length > 1 ? (i / (hours.length - 1)) * (W - 16) + 8 : W / 2,
+    y: H - 16 - ((h.temp - tmin) / span) * (H - 38)
+  }))
+  const line = pts.map((p) => p.x.toFixed(1) + ',' + p.y.toFixed(1)).join(' ')
+  const days = st.daily?.time || []
+  const allMin = Math.min(...days.map((_, i) => st.daily.temperature_2m_min[i]))
+  const allMax = Math.max(...days.map((_, i) => st.daily.temperature_2m_max[i]))
+  const dspan = Math.max(1, allMax - allMin)
+  const dirs = ['С', 'СВ', 'В', 'ЮВ', 'Ю', 'ЮЗ', 'З', 'СЗ']
+  const windDir = dirs[Math.round((cur.wind_direction_10m || 0) / 45) % 8]
+  const theme = !cur.is_day ? 'night' : (cur.weather_code === 0 ? 'clear' : cur.weather_code <= 2 ? 'partly' : cur.weather_code >= 71 ? 'snow' : cur.weather_code >= 51 ? 'rain' : 'cloudy')
+
   return (
-    <div className="wx-card">
-      <div className="wx-now">
-        <div className="wx-ico">{ico}</div>
-        <div className="wx-main">
-          <div className="wx-city">{st.city}</div>
-          <div className="wx-temp">{Math.round(st.cur.temperature_2m)}°</div>
-          <div className="wx-desc">{desc} · ощущ. {Math.round(st.cur.apparent_temperature)}°</div>
+    <main className={'wx-page ' + theme}>
+      <div className="wx-hero">
+        <div className="wx-hero-top">
+          <div className="wx-city">📍 {st.city}</div>
+          <div className="wx-hero-actions">
+            <button className="wx-btn" onClick={() => setUnit((u) => (u === 'c' ? 'f' : 'c'))} title="Единицы">{unit === 'c' ? '°C' : '°F'}</button>
+            <button className="wx-btn" onClick={() => setTick((t) => t + 1)} title="Обновить"><Icon name="refresh" size={18} /></button>
+          </div>
         </div>
-        <div className="wx-meta">
-          <span>💨 {Math.round(st.cur.wind_speed_10m)} м/с</span>
-          <span>💧 {st.cur.relative_humidity_2m}%</span>
+        <div className="wx-hero-main">
+          <div className="wx-ico big float">{ico}</div>
+          <div className="wx-hero-temp">{conv(cur.temperature_2m)}°</div>
         </div>
+        <div className="wx-hero-desc">{desc}</div>
+        <div className="wx-hero-sub">Ощущается {conv(cur.apparent_temperature)}° · ↑ {conv(st.daily.temperature_2m_max[0])}° ↓ {conv(st.daily.temperature_2m_min[0])}°</div>
       </div>
-      <div className="wx-days">
-        {days.map((t, i) => {
-          const [, i2] = WMO(st.daily.weather_code[i])
-          const dt = new Date(t + 'T12:00:00')
-          return (
-            <div key={t} className="wx-day">
-              <span>{i === 0 ? 'Сегодня' : dt.toLocaleDateString('ru-RU', { weekday: 'short' })}</span>
-              <span className="wx-day-ico">{i2}</span>
-              <span><b>{Math.round(st.daily.temperature_2m_max[i])}°</b> {Math.round(st.daily.temperature_2m_min[i])}°</span>
-            </div>
-          )
-        })}
+
+      <div className="wx-stats">
+        <div className="wx-stat"><span>💨</span><b>{Math.round(cur.wind_speed_10m)}</b><i>м/с {windDir}</i></div>
+        <div className="wx-stat"><span>💧</span><b>{cur.relative_humidity_2m}%</b><i>влажность</i></div>
+        <div className="wx-stat"><span>🌡️</span><b>{Math.round(cur.surface_pressure)}</b><i>гПа</i></div>
+        <div className="wx-stat"><span>☀️</span><b>{st.daily.uv_index_max?.[0] != null ? Math.round(st.daily.uv_index_max[0]) : '—'}</b><i>УФ-индекс</i></div>
+        <div className="wx-stat"><span>🌧️</span><b>{cur.precipitation != null ? cur.precipitation : 0}</b><i>мм осадки</i></div>
       </div>
-    </div>
+
+      <div className="wx-seg">
+        <button className={mode === 'hour' ? 'on' : ''} onClick={() => setMode('hour')}>По часам</button>
+        <button className={mode === 'day' ? 'on' : ''} onClick={() => setMode('day')}>По дням</button>
+      </div>
+
+      {mode === 'hour' ? (
+        <div className="wx-hourly wx-fade">
+          <svg viewBox={'0 0 ' + W + ' ' + H} preserveAspectRatio="none" className="wx-graph">
+            <defs>
+              <linearGradient id="wxg" x1="0" y1="0" x2="1" y2="0">
+                <stop offset="0" stopColor="#7cc4ff" />
+                <stop offset="1" stopColor="#b18cff" />
+              </linearGradient>
+            </defs>
+            <polyline className="wx-line" points={line} fill="none" stroke="url(#wxg)" strokeWidth="2.8" strokeLinecap="round" strokeLinejoin="round" />
+            {pts.map((p, i) => <circle key={i} cx={p.x} cy={p.y} r="2.6" fill="#eaf2ff" />)}
+          </svg>
+          <div className="wx-hours">
+            {hours.map((h, i) => {
+              const [, ic] = WMO(h.code)
+              return (
+                <div key={i} className="wx-hour">
+                  <span className="wx-hour-h">{i === 0 ? 'сейчас' : h.t.slice(11, 16)}</span>
+                  <span className="wx-hour-ico">{ic}</span>
+                  <span className="wx-hour-t">{conv(h.temp)}°</span>
+                  {h.pop ? <span className="wx-hour-pop">{h.pop}%</span> : null}
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      ) : (
+        <div className="wx-forecast wx-fade">
+          {days.map((t, i) => {
+            const [, ic] = WMO(st.daily.weather_code[i])
+            const dt = new Date(t + 'T12:00:00')
+            const lo = st.daily.temperature_2m_min[i], hi = st.daily.temperature_2m_max[i]
+            const left = ((lo - allMin) / dspan) * 100
+            const width = Math.max(8, ((hi - lo) / dspan) * 100)
+            return (
+              <div key={t} className="wx-frow">
+                <span className="wx-fday">{i === 0 ? 'Сегодня' : dt.toLocaleDateString('ru-RU', { weekday: 'short' })}</span>
+                <span className="wx-fico">{ic}</span>
+                <span className="wx-fpop">{st.daily.precipitation_probability_max?.[i] ? st.daily.precipitation_probability_max[i] + '%' : ''}</span>
+                <span className="wx-flo">{conv(lo)}°</span>
+                <span className="wx-bar"><i style={{ left: left + '%', width: width + '%' }} /></span>
+                <span className="wx-fhi">{conv(hi)}°</span>
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      <div className="wx-sun">
+        <span>🌅 Восход {st.daily.sunrise?.[0]?.slice(11, 16)}</span>
+        <span>🌇 Закат {st.daily.sunset?.[0]?.slice(11, 16)}</span>
+      </div>
+    </main>
   )
 }
 
@@ -5485,7 +5679,7 @@ export default function App() {
           </>
           ) : tab === 'schedule' ? (
             <Schedule group={db.scheduleGroup || SCHED_DEFAULT_GROUP} onPick={(g) => setDb((s) => ({ ...s, scheduleGroup: g }))} />
-          ) : (
+          ) : tab === 'games' ? (
             <main className="list">
               <div className="section-title">Игры</div>
               <div className="games-hero">
@@ -5580,12 +5774,15 @@ export default function App() {
                 </div>
               )}
             </main>
+          ) : (
+            <Weather />
           )}
 
           <nav className="tabbar">
             <button className={tab === 'chats' ? 'on' : ''} onClick={() => setTab('chats')}><Icon name="chat" size={22} /> Чаты</button>
             <button className={tab === 'schedule' ? 'on' : ''} onClick={() => setTab('schedule')}><Icon name="clock" size={22} /> Расписание</button>
             <button className={tab === 'games' ? 'on' : ''} onClick={() => setTab('games')}><Icon name="games" size={22} /> Игры{gamesUnseen > 0 ? <span className="nav-badge">{gamesUnseen}</span> : null}</button>
+            <button className={tab === 'weather' ? 'on' : ''} onClick={() => setTab('weather')}><Icon name="cloud" size={22} /> Погода</button>
           </nav>
         </>
       )}
