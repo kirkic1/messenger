@@ -805,17 +805,30 @@ export default {
       if (!body || !body.ev || !body.ev.id) return json({ error: 'bad data' }, 400)
       const key = 'msgq:' + to
       const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
-      const list = Array.isArray(prev) ? prev : []
-      if (!list.some((x) => x && x.id === body.ev.id)) list.push(body.ev)
-      await env.PUSH_KV.put(key, JSON.stringify(list.slice(-60)), { expirationTtl: 600 })
+      const now = Date.now()
+      const cutoff = now - 24 * 3600 * 1000
+      const list = (Array.isArray(prev) ? prev : []).filter((x) => x && x.id && ((Number(x.qts) || 0) >= cutoff || (Number(x.created_at) || 0) * 1000 >= cutoff))
+      if (!list.some((x) => x && x.id === body.ev.id)) list.push({ ...body.ev, qts: now })
+      await env.PUSH_KV.put(key, JSON.stringify(list.slice(-200)), { expirationTtl: 24 * 3600 })
       return json({ ok: true })
     }
     if (request.method === 'POST' && url.pathname === '/msg/poll') {
       if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let body = null
+      try { body = await request.json() } catch {}
+      const since = Math.max(0, Number(body && body.since) || 0)
       const key = 'msgq:' + pub
       const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
-      if (Array.isArray(prev) && prev.length) await env.PUSH_KV.delete(key)
-      return json({ items: Array.isArray(prev) ? prev : [] })
+      const list = Array.isArray(prev) ? prev : []
+      const cutoff = Date.now() - 24 * 3600 * 1000
+      // Non-destructive: every device of this account receives the same items.
+      // The client keeps its own cursor and deduplicates by event id.
+      const items = list.filter((x) => {
+        if (!x || !x.id) return false
+        const q = Number(x.qts) || (Number(x.created_at) || 0) * 1000
+        return q >= cutoff && q > since
+      })
+      return json({ items, serverNow: Date.now() })
     }
     // Voice transcription via Groq Whisper (key stored as a worker secret).
     if (request.method === 'POST' && url.pathname === '/transcribe') {

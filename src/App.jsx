@@ -1762,18 +1762,22 @@ export default function App() {
     if (!pub || !db.sk) return
     let dead = false
     let busy = false
+    const cursorKey = 'ms.msgCursor.' + pub
     const poll = async () => {
       if (dead || busy) return
       busy = true
       try {
         const target = WORKER + '/msg/poll'
-        const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) }, body: '{}' })
+        let since = Number(localStorage.getItem(cursorKey) || 0) || 0
+        const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) }, body: JSON.stringify({ since }) })
         if (res.ok) {
           const d = await res.json()
           for (const ev of (d.items || [])) {
             if (dead) break
             if (!ev || !ev.id || !ev.pubkey) continue
             await handleDmEvent(ev)
+            const q = Number(ev.qts) || (Number(ev.created_at) || 0) * 1000
+            if (q > since) { since = q; try { localStorage.setItem(cursorKey, String(q)) } catch {} }
           }
         }
       } catch {}
@@ -1782,8 +1786,10 @@ export default function App() {
     const iv = setInterval(poll, 5000)
     poll()
     const onVis = () => { if (document.visibilityState === 'visible') poll() }
+    const onOnline = () => poll()
     document.addEventListener('visibilitychange', onVis)
-    return () => { dead = true; clearInterval(iv); document.removeEventListener('visibilitychange', onVis) }
+    window.addEventListener('online', onOnline)
+    return () => { dead = true; clearInterval(iv); document.removeEventListener('visibilitychange', onVis); window.removeEventListener('online', onOnline) }
   }, [pub, db.sk])
 
   // Ringtone melody: loops while there is an incoming call (and a soft dial tone while calling out).
