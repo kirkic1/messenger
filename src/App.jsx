@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools'
 import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/nip04'
 import Icon from './Icons'
@@ -55,6 +55,8 @@ const fmtTime = (ts) => new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digi
 const dmId = (p) => 'dm:' + p
 const isDm = (c) => !!c && c.type === 'dm'
 const short = (p) => (p ? p.slice(0, 6) + '…' + p.slice(-4) : '')
+// Service/control messages that never render as chat bubbles.
+const isControl = (m) => !!(m.re || m.del || m.ed || (m.pin !== undefined) || m.ty || m.rd || m.gav || (m.av && !m.x && !m.a))
 const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
 
 const fmtListTime = (ts) => {
@@ -1395,7 +1397,24 @@ export default function App() {
   callRef.current = call
   incomingRef.current = incoming
 
-  useEffect(() => { save(db) }, [db])
+  // Persist with a short debounce: JSON.stringify of a large store on every
+  // keystroke/presence tick caused visible jank. Flush on hide/exit.
+  useEffect(() => {
+    const t = setTimeout(() => save(db), 350)
+    return () => clearTimeout(t)
+  }, [db])
+  useEffect(() => {
+    const flush = () => { try { save(dbRef.current) } catch {} }
+    const onHide = () => { if (document.visibilityState === 'hidden') flush() }
+    window.addEventListener('pagehide', flush)
+    window.addEventListener('beforeunload', flush)
+    document.addEventListener('visibilitychange', onHide)
+    return () => {
+      window.removeEventListener('pagehide', flush)
+      window.removeEventListener('beforeunload', flush)
+      document.removeEventListener('visibilitychange', onHide)
+    }
+  }, [])
   useEffect(() => {
     if (!pub || !db.avatar) return
     if ((db.avatars || {})[pub]) return
@@ -4608,29 +4627,30 @@ export default function App() {
     setView('list'); setActiveId(null); setModal(null)
   }
 
-  const chatMsgs = Object.values(db.msgs).filter((m) => m.chatId === activeId)
-  const hidden = new Set(db.hidden || [])
-  const deleted = new Set()
-  const edits = {}
-  const pinEvents = []
-  for (const m of chatMsgs) {
-    if (m.del) deleted.add(m.del)
-    if (m.ed) {
-      if (!edits[m.ed] || (m.at || 0) >= edits[m.ed].at) edits[m.ed] = { x: m.x, at: m.at || 0 }
+  // All derived chat data is memoized: typing in the composer (draft state) no
+  // longer rescans the whole message store on every keystroke.
+  const msgsList = useMemo(() => Object.values(db.msgs), [db.msgs])
+  const hidden = useMemo(() => new Set(db.hidden || []), [db.hidden])
+  const chatMsgs = useMemo(() => msgsList.filter((m) => m.chatId === activeId), [msgsList, activeId])
+
+  const activeDerived = useMemo(() => {
+    const deleted = new Set()
+    const edits = {}
+    const pinEvents = []
+    for (const m of chatMsgs) {
+      if (m.del) deleted.add(m.del)
+      if (m.ed) {
+        if (!edits[m.ed] || (m.at || 0) >= edits[m.ed].at) edits[m.ed] = { x: m.x, at: m.at || 0 }
+      }
+      if (m.pin !== undefined) pinEvents.push(m)
     }
-    if (m.pin !== undefined) pinEvents.push(m)
-  }
-  const pinnedId = pinEvents.sort((a, b) => (b.at || 0) - (a.at || 0))[0]?.pin || ''
-  const isControl = (m) => m.re || m.del || m.ed || (m.pin !== undefined) || m.ty || m.rd || m.gav || (m.av && !m.x && !m.a)
-  const messages = chatMsgs
-    .filter((m) => !isControl(m) && !deleted.has(m.id) && !hidden.has(m.id))
-    .map((m) => (edits[m.id] ? { ...m, x: edits[m.id].x, edited: true } : m))
-    .sort((a, b) => (a.at || 0) - (b.at || 0))
-  // Animate only messages that arrive while the chat is open, not the whole history on open.
-  if (lastActiveRef.current !== activeId) { lastActiveRef.current = activeId; openedAtRef.current = Date.now() }
-  const pinnedMsg = messages.find((m) => m.id === pinnedId) || null
-  const reactions = {}
-  {
+    const pinnedId = pinEvents.sort((a, b) => (b.at || 0) - (a.at || 0))[0]?.pin || ''
+    const messages = chatMsgs
+      .filter((m) => !isControl(m) && !deleted.has(m.id) && !hidden.has(m.id))
+      .map((m) => (edits[m.id] ? { ...m, x: edits[m.id].x, edited: true } : m))
+      .sort((a, b) => (a.at || 0) - (b.at || 0))
+    const pinnedMsg = messages.find((m) => m.id === pinnedId) || null
+    const reactions = {}
     const latest = {}
     for (const m of chatMsgs) {
       if (!m.re || typeof m.e !== 'string') continue
@@ -4646,44 +4666,66 @@ export default function App() {
       if (p === pub) cur.mine = true
       reactions[target][v.e] = cur
     }
-  }
-  const memberMap = new Map()
-  for (const m of messages) if (m.pub) memberMap.set(m.pub, m.n || (m.pub === pub ? db.name : short(m.pub)))
-  if (pub) memberMap.set(pub, db.name || 'Я')
-  const members = [...memberMap.entries()]
-  let maxReadIdx = -1
-  for (const m of chatMsgs) {
-    if (!m.rd || m.pub === pub || !m.rdm) continue
-    const idx = messages.findIndex((x) => x.id === m.rdm)
-    if (idx > maxReadIdx) maxReadIdx = idx
-  }
+    const memberMap = new Map()
+    for (const m of messages) if (m.pub) memberMap.set(m.pub, m.n || (m.pub === pub ? db.name : short(m.pub)))
+    if (pub) memberMap.set(pub, db.name || 'Я')
+    let maxReadIdx = -1
+    for (const m of chatMsgs) {
+      if (!m.rd || m.pub === pub || !m.rdm) continue
+      const idx = messages.findIndex((x) => x.id === m.rdm)
+      if (idx > maxReadIdx) maxReadIdx = idx
+    }
+    return { messages, pinnedMsg, reactions, memberMap, members: [...memberMap.entries()], maxReadIdx }
+  }, [chatMsgs, hidden, pub, db.name])
+  const { messages, pinnedMsg, reactions, memberMap, members, maxReadIdx } = activeDerived
+
+  // Animate only messages that arrive while the chat is open, not the whole history on open.
+  if (lastActiveRef.current !== activeId) { lastActiveRef.current = activeId; openedAtRef.current = Date.now() }
+
   const typers = Object.entries(typing).filter(([p, v]) => p !== pub && v.until > Date.now())
   const peerOnline = !!(isDm(active) && presence[active.peer] && Date.now() - presence[active.peer] < 45000)
   const lastSeenTs = isDm(active) ? Math.max(presence[active.peer] || 0, (db.lastSeen || {})[active.peer] || 0) : 0
-  const contactMap = new Map()
-  for (const c of db.chats) if (c.type === 'dm' && c.peer) contactMap.set(c.peer, c.name)
-  for (const m of Object.values(db.msgs)) if (m.pub && m.pub !== pub && !m.re && m.n) contactMap.set(m.pub, m.n)
-  const contacts = [...contactMap.entries()]
 
-  const lastOf = (chat) => {
+  const contacts = useMemo(() => {
+    const m = new Map()
+    for (const c of db.chats) if (c.type === 'dm' && c.peer) m.set(c.peer, c.name)
+    for (const x of Object.values(db.msgs)) if (x.pub && x.pub !== pub && !x.re && x.n) m.set(x.pub, x.n)
+    return [...m.entries()]
+  }, [db.chats, db.msgs, pub])
+
+  // Chat list ordering + last message per chat, computed in a single pass.
+  const chatList = useMemo(() => {
     const hiddenIds = new Set(db.hidden || [])
-    const deleted = new Set(Object.values(db.msgs).filter((m) => m.chatId === chat.id && m.del).map((m) => m.del))
-    const list = Object.values(db.msgs).filter((m) => m.chatId === chat.id && !isControl(m) && !deleted.has(m.id) && !hiddenIds.has(m.id))
-    return list.sort((a, b) => (a.at || 0) - (b.at || 0))[list.length - 1]
-  }
-  const baseSort = (a, b) => (lastOf(b)?.at || b.ts || 0) - (lastOf(a)?.at || a.ts || 0)
-  const sortedChats = db.chats.filter((c) => !c.archived).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || baseSort(a, b))
-  const archivedChats = db.chats.filter((c) => c.archived).sort(baseSort)
+    const del = new Set()
+    for (const m of Object.values(db.msgs)) if (m.del) del.add(m.del)
+    const lastByChat = new Map()
+    const avPubByChat = new Map()
+    for (const m of Object.values(db.msgs)) {
+      if (!m.chatId) continue
+      if (isControl(m) || del.has(m.id) || hiddenIds.has(m.id)) continue
+      const cur = lastByChat.get(m.chatId)
+      if (!cur || (m.at || 0) >= (cur.at || 0)) lastByChat.set(m.chatId, m)
+      if (m.pub && m.pub !== pub) avPubByChat.set(m.chatId, m.pub)
+    }
+    const base = (a, b) => ((lastByChat.get(b.id)?.at || b.ts || 0) - (lastByChat.get(a.id)?.at || a.ts || 0))
+    const activeChats = db.chats.filter((c) => !c.archived).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || base(a, b))
+    const archivedChats = db.chats.filter((c) => c.archived).sort(base)
+    return { lastByChat, avPubByChat, sortedChats: activeChats, archivedChats }
+  }, [db.msgs, db.chats, db.hidden, pub])
+  const { lastByChat, avPubByChat, sortedChats, archivedChats } = chatList
 
-  const peerInfo = new Map()
-  for (const m of Object.values(db.msgs)) {
-    if (!m.pub || m.pub === pub) continue
-    const prev = peerInfo.get(m.pub) || {}
-    peerInfo.set(m.pub, { name: m.n || prev.name || short(m.pub), username: m.u || prev.username || '' })
-  }
+  const peerInfo = useMemo(() => {
+    const m = new Map()
+    for (const x of Object.values(db.msgs)) {
+      if (!x.pub || x.pub === pub) continue
+      const prev = m.get(x.pub) || {}
+      m.set(x.pub, { name: x.n || prev.name || short(x.pub), username: x.u || prev.username || '' })
+    }
+    return m
+  }, [db.msgs, pub])
 
   const renderChat = (c) => {
-    const last = lastOf(c)
+    const last = lastByChat.get(c.id)
     const u = (db.unread || {})[c.id] || 0
     const draftText = ((db.drafts || {})[c.id] || {}).t
     return (
@@ -4696,7 +4738,7 @@ export default function App() {
         onTouchMove={() => clearTimeout(lpRef.current)}
         onClick={() => { if (suppressClickRef.current) { suppressClickRef.current = false; return } openChat(c.id) }}
       >
-        <Avatar av={isDm(c) ? db.avatars[c.peer] : (c.avatar || db.avatars[[...Object.values(db.msgs)].find((m) => m.chatId === c.id && m.pub && m.pub !== pub)?.pub])} name={c.name} sk={db.sk} />
+        <Avatar av={isDm(c) ? db.avatars[c.peer] : (c.avatar || db.avatars[avPubByChat.get(c.id)])} name={c.name} sk={db.sk} />
         <div className="chat-meta">
           <div className="chat-name">
             {c.pinned ? <Icon name="pin" size={13} className="pin-mini" /> : null}{c.name}

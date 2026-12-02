@@ -193,6 +193,9 @@ input, textarea { outline: none; }
   position: relative; overflow: hidden;
   transition: background .18s var(--ease), transform .16s var(--spring);
   animation: slideUp .3s var(--ease-out) both;
+  /* Skip rendering rows scrolled far off-screen (long chat lists). */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 72px;
 }
 .chat-row:active { background: var(--panel2); transform: scale(.985); }
 .chat-row.pinned { background: linear-gradient(90deg, rgba(79, 141, 214, .09), transparent 60%); }
@@ -262,6 +265,8 @@ input, textarea { outline: none; }
   padding: 10px 10px 6px; display: flex; flex-direction: column; gap: 3px;
   position: relative;
   overflow-anchor: none;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   touch-action: pan-y;
   -webkit-user-select: none; user-select: none;
   -webkit-touch-callout: none;
@@ -996,3 +1001,13 @@ input, textarea { outline: none; }
 .archived-bar { display: flex; align-items: center; justify-content: space-between; padding: 10px 14px; color: var(--muted); font-size: 13px; }
 .msg .attachments .media.video { position: relative; }
 .fab .ic { transition: transform .22s var(--spring); }
+
+/* Accessibility / performance: respect the system "reduce motion" setting. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: .001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .001ms !important;
+    scroll-behavior: auto !important;
+  }
+}
