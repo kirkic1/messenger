@@ -4689,18 +4689,18 @@ export default function App() {
   const contacts = useMemo(() => {
     const m = new Map()
     for (const c of db.chats) if (c.type === 'dm' && c.peer) m.set(c.peer, c.name)
-    for (const x of Object.values(db.msgs)) if (x.pub && x.pub !== pub && !x.re && x.n) m.set(x.pub, x.n)
+    for (const x of msgsList) if (x.pub && x.pub !== pub && !x.re && x.n) m.set(x.pub, x.n)
     return [...m.entries()]
-  }, [db.chats, db.msgs, pub])
+  }, [db.chats, msgsList, pub])
 
   // Chat list ordering + last message per chat, computed in a single pass.
   const chatList = useMemo(() => {
     const hiddenIds = new Set(db.hidden || [])
     const del = new Set()
-    for (const m of Object.values(db.msgs)) if (m.del) del.add(m.del)
+    for (const m of msgsList) if (m.del) del.add(m.del)
     const lastByChat = new Map()
     const avPubByChat = new Map()
-    for (const m of Object.values(db.msgs)) {
+    for (const m of msgsList) {
       if (!m.chatId) continue
       if (isControl(m) || del.has(m.id) || hiddenIds.has(m.id)) continue
       const cur = lastByChat.get(m.chatId)
@@ -4711,18 +4711,18 @@ export default function App() {
     const activeChats = db.chats.filter((c) => !c.archived).sort((a, b) => (b.pinned ? 1 : 0) - (a.pinned ? 1 : 0) || base(a, b))
     const archivedChats = db.chats.filter((c) => c.archived).sort(base)
     return { lastByChat, avPubByChat, sortedChats: activeChats, archivedChats }
-  }, [db.msgs, db.chats, db.hidden, pub])
+  }, [msgsList, db.chats, db.hidden, pub])
   const { lastByChat, avPubByChat, sortedChats, archivedChats } = chatList
 
   const peerInfo = useMemo(() => {
     const m = new Map()
-    for (const x of Object.values(db.msgs)) {
+    for (const x of msgsList) {
       if (!x.pub || x.pub === pub) continue
       const prev = m.get(x.pub) || {}
       m.set(x.pub, { name: x.n || prev.name || short(x.pub), username: x.u || prev.username || '' })
     }
     return m
-  }, [db.msgs, pub])
+  }, [msgsList, pub])
 
   const renderChat = (c) => {
     const last = lastByChat.get(c.id)
