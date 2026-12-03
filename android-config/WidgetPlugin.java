@@ -32,8 +32,8 @@ public class WidgetPlugin extends Plugin {
                     e.putString("row" + i + "_n", r.getString("n", ""));
                     e.putString("row" + i + "_t", r.getString("t", ""));
                     e.putString("row" + i + "_s", r.getString("s", ""));
-                    e.putInt("row" + i + "_start", r.getInt("start", -1));
-                    e.putInt("row" + i + "_end", r.getInt("end", -1));
+                    e.putInt("row" + i + "_start", r.optInt("start", -1));
+                    e.putInt("row" + i + "_end", r.optInt("end", -1));
                     n++;
                 }
             }
