@@ -11,6 +11,7 @@ import { clear, load, save } from './store'
 import { compressImage, humanSize, mediaUrl, prime, renderAnnotated, renderEdited, storeBlob, uploadEncrypted } from './media'
 import { registerPush, registerFcmToken, sendPush, pushStatus, unsubscribePush, nip98Header, WORKER } from './push'
 import { Capacitor, registerPlugin } from '@capacitor/core'
+import { App as CapApp } from '@capacitor/app'
 
 const Perms = registerPlugin('Perms')
 const NativeGallery = registerPlugin('Gallery')
@@ -1841,6 +1842,7 @@ export default function App() {
   const remoteStreamRef = useRef(null)
   const callRef = useRef(null)
   const incomingRef = useRef(null)
+  const backRef = useRef(null)
   const callIdRef = useRef('')
   const endedCallsRef = useRef(new Map())
   const ringTimerRef = useRef(null)
@@ -1883,6 +1885,18 @@ export default function App() {
   const chatsKey = db.chats.map((c) => c.id).join('|')
   callRef.current = call
   incomingRef.current = incoming
+
+  // Android hardware back: navigate inside the app (like Telegram) instead of exiting.
+  backRef.current = () => {
+    if (modal) { setModal(null); return }
+    if (sheet) { setSheet(null); return }
+    if (sheetChat) { setSheetChat(null); return }
+    if (vnZoom) { setVnZoom(null); return }
+    if (chessId) { setChessId(null); return }
+    if (view === 'chat') { setView('list'); setActiveId(null); return }
+    if (tab !== 'chats') { setTab('chats'); return }
+    try { CapApp.minimizeApp() } catch {}
+  }
 
   // Persist with a short debounce: JSON.stringify of a large store on every
   // keystroke/presence tick caused visible jank. Flush on hide/exit.
@@ -2328,6 +2342,16 @@ export default function App() {
     window.addEventListener('online', on)
     window.addEventListener('offline', off)
     return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off) }
+  }, [])
+
+  // Android hardware back button -> in-app navigation (like Telegram).
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    let handle = null
+    CapApp.addListener('backButton', () => { try { if (backRef.current) backRef.current() } catch {} })
+      .then((h) => { handle = h })
+      .catch(() => {})
+    return () => { try { if (handle) handle.remove() } catch {} }
   }, [])
 
   useEffect(() => {
