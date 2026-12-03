@@ -21,6 +21,7 @@ public class WidgetPlugin extends Plugin {
         SharedPreferences.Editor e = ctx.getSharedPreferences("ms_widget", Context.MODE_PRIVATE).edit();
         e.putString("group", call.getString("group", "Расписание"));
         e.putString("date", call.getString("date", ""));
+        e.putString("dateKey", call.getString("dateKey", ""));
         e.putString("changes", call.getString("changes", ""));
         int n = 0;
         try {
@@ -31,6 +32,8 @@ public class WidgetPlugin extends Plugin {
                     e.putString("row" + i + "_n", r.getString("n", ""));
                     e.putString("row" + i + "_t", r.getString("t", ""));
                     e.putString("row" + i + "_s", r.getString("s", ""));
+                    e.putInt("row" + i + "_start", r.getInt("start", -1));
+                    e.putInt("row" + i + "_end", r.getInt("end", -1));
                     n++;
                 }
             }

@@ -747,6 +747,8 @@ function Schedule({ group, onPick }) {
   const [vkErr, setVkErr] = useState('')
   const [vkOpen, setVkOpen] = useState(false)
   const [vkChanges, setVkChanges] = useState([])
+  const [now, setNow] = useState(Date.now())
+  useEffect(() => { const iv = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(iv) }, [])
 
   async function openDoc(doc) {
     if (!doc) return
@@ -832,7 +834,7 @@ function Schedule({ group, onPick }) {
       const rows = lessons.slice(0, 7).map((l) => {
         const time = l.startTime ? l.startTime.slice(0, 5) + '–' + (l.endTime || '').slice(0, 5) : ''
         const sub = [time, l.teacher, l.cabinet ? 'каб. ' + l.cabinet : ''].filter(Boolean).join(' · ')
-        return { n: String(l.order || ''), t: l.title || '—', s: sub }
+        return { n: String(l.order || ''), t: l.title || '—', s: sub, start: toMin(l.startTime) ?? -1, end: toMin(l.endTime) ?? -1 }
       })
       const chg = groupChanges.filter((e) => e.weekday && wd.startsWith(e.weekday))
       const changes = chg.length
@@ -841,6 +843,7 @@ function Schedule({ group, onPick }) {
       HomeWidget.setSchedule({
         group: myGroup || 'Расписание',
         date: d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', weekday: 'short' }),
+        dateKey: d.toLocaleDateString('en-CA'),
         rows,
         changes
       }).catch(() => {})
@@ -894,6 +897,36 @@ function Schedule({ group, onPick }) {
       )}
     </div>
   )
+
+  const toMin = (s) => { const [h, m] = String(s || '').split(':').map(Number); return Number.isFinite(h) ? h * 60 + (m || 0) : null }
+  const nowMin = new Date(now).getHours() * 60 + new Date(now).getMinutes()
+  const fmtLeft = (min) => { const m = Math.max(0, Math.round(min)); return m < 60 ? m + ' мин' : Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин' }
+  const lessonState = (l, nextStart) => {
+    const s = toMin(l.startTime)
+    if (s == null) return ''
+    const e = toMin(l.endTime) ?? s + 90
+    if (nowMin >= s && nowMin < e) return 'now'
+    if (s > nowMin) return (nextStart != null && s === nextStart) ? 'next' : ''
+    return 'past'
+  }
+  const dayStatus = (day) => {
+    const lessons = [...(day.lessons || [])].sort((a, b) => (a.order || 0) - (b.order || 0))
+    let cur = null, next = null
+    for (const l of lessons) {
+      const s = toMin(l.startTime)
+      if (s == null) continue
+      const e = toMin(l.endTime) ?? s + 90
+      if (nowMin >= s && nowMin < e) cur = { l, e }
+      else if (nowMin < s && !next) next = { l, s }
+    }
+    if (cur) return { kind: 'now', text: `Сейчас идёт: ${cur.l.title || 'пара'}${cur.l.cabinet ? ' · каб. ' + cur.l.cabinet : ''} · до конца ${fmtLeft(cur.e - nowMin)}` }
+    if (next) {
+      const hadEarlier = lessons.some((l) => { const e = toMin(l.endTime); return e != null && nowMin >= e })
+      return { kind: 'break', text: `${hadEarlier ? 'Перемена' : 'До первой пары'} · ${fmtLeft(next.s - nowMin)} до пары` }
+    }
+    if (lessons.length) return { kind: 'done', text: 'Пары на сегодня закончились' }
+    return null
+  }
 
   if (!group || picking) {
     const query = q.trim().toLowerCase()
@@ -967,6 +1000,7 @@ function Schedule({ group, onPick }) {
               <b>{d.toLocaleDateString('ru-RU', { weekday: 'long' })}</b>
               <span>{today ? 'сегодня' : d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}</span>
             </div>
+            {today && (() => { const st = dayStatus(day); return st ? <div className={'sched-now ' + st.kind}>{st.text}</div> : null })()}
             {(() => {
               const wd = d.toLocaleDateString('ru-RU', { weekday: 'long' }).toLowerCase()
               const list = groupChanges.filter((e) => e.weekday && (wd.startsWith(e.weekday) || e.weekday.startsWith(wd.slice(0, 5))))
@@ -981,20 +1015,30 @@ function Schedule({ group, onPick }) {
                 </div>
               )
             })()}
-            {lessons.map((l, i) => (
-              <div key={i} className={'sched-lesson' + (today ? ' today' : '')}>
-                <div className="sched-num">{l.order || i + 1}</div>
-                <div className="sched-body">
-                  <div className="sched-title">{l.title || '—'}</div>
-                  <div className="sched-meta">
-                    {l.startTime && <span><Icon name="clock" size={12} /> {l.startTime.slice(0, 5)}–{(l.endTime || '').slice(0, 5)}</span>}
-                    {l.cabinet && <span><Icon name="location" size={12} /> {l.cabinet}</span>}
-                    {l.teacher && <span><Icon name="user" size={12} /> {l.teacher}</span>}
+            {(() => {
+              const fs = lessons.map((l) => toMin(l.startTime)).filter((s) => s != null && s > nowMin)
+              const nextStart = fs.length ? Math.min(...fs) : null
+              return lessons.map((l, i) => {
+              const state = today ? lessonState(l, nextStart) : ''
+              return (
+                <div key={i} className={'sched-lesson' + (today ? ' today' : '') + (state ? ' ' + state : '')}>
+                  <div className="sched-num">{l.order || i + 1}</div>
+                  <div className="sched-body">
+                    <div className="sched-title">
+                      {l.title || '—'}
+                      {state === 'now' ? <span className="sched-badge now">идёт</span> : state === 'next' ? <span className="sched-badge next">далее</span> : null}
+                    </div>
+                    <div className="sched-meta">
+                      {l.startTime && <span><Icon name="clock" size={12} /> {l.startTime.slice(0, 5)}–{(l.endTime || '').slice(0, 5)}</span>}
+                      {l.cabinet && <span><Icon name="location" size={12} /> {l.cabinet}</span>}
+                      {l.teacher && <span><Icon name="user" size={12} /> {l.teacher}</span>}
+                    </div>
+                    {l.replace && <div className="sched-repl">Замена: {[l.replace.title, l.replace.teacher, l.replace.cabinet].filter(Boolean).join(' · ')}</div>}
                   </div>
-                  {l.replace && <div className="sched-repl">Замена: {[l.replace.title, l.replace.teacher, l.replace.cabinet].filter(Boolean).join(' · ')}</div>}
                 </div>
-              </div>
-            ))}
+              )
+              })
+            })()}
           </div>
         )
       })}

@@ -13,7 +13,7 @@ copyFileSync('android-config/widget_schedule.xml', 'android/app/src/main/res/lay
 mkdirSync('android/app/src/main/res/xml', { recursive: true })
 copyFileSync('android-config/widget_info.xml', 'android/app/src/main/res/xml/widget_info.xml')
 mkdirSync('android/app/src/main/res/drawable', { recursive: true })
-for (const d of ['widget_bg.xml', 'widget_badge.xml', 'widget_dot.xml', 'widget_changes_bg.xml']) {
+for (const d of ['widget_bg.xml', 'widget_badge.xml', 'widget_dot.xml', 'widget_changes_bg.xml', 'widget_status_bg.xml']) {
   copyFileSync('android-config/' + d, 'android/app/src/main/res/drawable/' + d)
 }
 
