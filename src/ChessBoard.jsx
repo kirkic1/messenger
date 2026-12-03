@@ -40,13 +40,25 @@ const CH_SHAPES = {
   </g>
 }
 
-const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' }
-
 function Piece({ type, color }) {
-  // U+FE0E forces the monochrome (text) form of the glyph so the CSS colour is
-  // always applied. Old Android WebViews could otherwise pick a fixed-colour
-  // emoji font for these symbols, which made both sides look the same colour.
-  return <span className={'ch-glyph ' + color}>{GLYPH[type] + '\uFE0E'}</span>
+  // Vector pieces: the colour is painted explicitly, so it is correct on every
+  // device (MIUI and other ROMs render the Unicode chess glyphs with a fixed
+  // colour font, which made both sides look the same).
+  const light = color === 'w'
+  return (
+    <svg className="chess-pc" viewBox="0 0 45 45" aria-hidden="true">
+      <g
+        fill={light ? '#ffffff' : '#262421'}
+        stroke={light ? '#000000' : '#e9e9e9'}
+        strokeWidth="1.5"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        {CH_SHAPES[type]}
+        {type === 'n' ? <circle cx="9.5" cy="25.5" r=".5" fill={light ? '#000' : '#e9e9e9'} stroke={light ? '#000' : '#e9e9e9'} /> : null}
+      </g>
+    </svg>
+  )
 }
 const INIT = { p: 8, n: 2, b: 2, r: 2, q: 1 }
 const PVAL = { p: 1, n: 3, b: 3, r: 5, q: 9 }
