@@ -406,6 +406,50 @@ export default {
       return res
     }
 
+    // Music search (legal 30s previews via the public Deezer catalogue).
+    if (request.method === 'GET' && url.pathname === '/itunes') {
+      const term = String(url.searchParams.get('term') || '').slice(0, 100)
+      if (!term.trim()) return jsonNS({ results: [] })
+      const cacheKey = 'music:' + term.toLowerCase()
+      if (env.PUSH_KV) {
+        try { const c = await env.PUSH_KV.get(cacheKey, 'json'); if (c && Array.isArray(c.results)) return jsonNS(c) } catch {}
+      }
+      try {
+        const r = await fetch('https://api.deezer.com/search?limit=25&q=' + encodeURIComponent(term), { headers: { 'User-Agent': 'CornGram/1.0' } })
+        if (!r.ok) return json({ error: 'music', status: r.status }, 502)
+        const d = await r.json()
+        const results = (d.data || []).map((t) => ({
+          id: String(t.id || ''),
+          title: t.title_short || t.title || '',
+          artist: (t.artist && t.artist.name) || '',
+          album: (t.album && t.album.title) || '',
+          cover: (t.album && (t.album.cover_medium || t.album.cover)) || '',
+          url: t.preview || '',
+          dur: (t.duration || 0) * 1000
+        })).filter((t) => t.url)
+        const out = { results }
+        if (env.PUSH_KV) { try { await env.PUSH_KV.put(cacheKey, JSON.stringify(out), { expirationTtl: 600 }) } catch {} }
+        return jsonNS(out)
+      } catch {
+        return jsonNS({ results: [] })
+      }
+    }
+
+    // Song lyrics (public lyrics.ovh, no key).
+    if (request.method === 'GET' && url.pathname === '/lyrics') {
+      const artist = String(url.searchParams.get('artist') || '').slice(0, 80)
+      const title = String(url.searchParams.get('title') || '').slice(0, 80)
+      if (!artist || !title) return json({ error: 'bad' }, 400)
+      try {
+        const r = await fetch('https://api.lyrics.ovh/v1/' + encodeURIComponent(artist) + '/' + encodeURIComponent(title), { headers: { 'User-Agent': 'CornGram/1.0' } })
+        if (!r.ok) return json({ error: 'none' }, 404)
+        const d = await r.json()
+        return jsonNS({ lyrics: String(d.lyrics || '').trim() })
+      } catch {
+        return json({ error: 'lyrics failed' }, 502)
+      }
+    }
+
     // Proxy a public VK document (schedule changes). Server-side fetch avoids CORS.
     if (request.method === 'GET' && url.pathname === '/vk/doc') {
       const target = url.searchParams.get('url') || ''

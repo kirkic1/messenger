@@ -6,6 +6,7 @@ import { pool, publish, publishFirst, activeRelays } from './nostr'
 import { Chess } from 'chess.js'
 import ChessBoard from './ChessBoard'
 import { TicTacToe, Words, Sudoku, tttWinner } from './MiniGames'
+import Music from './Music'
 import { analyze, whiteShare } from './chessEval'
 import { b64u, b64uDec, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
@@ -123,6 +124,7 @@ const normalize = (d) => {
     hidden: d.hidden || [],
     blocked: d.blocked || [],
     games: d.games || {},
+    music: d.music || [],
     ratings: d.ratings || {},
     hideNy: d.hideNy === true,
     avatars: d.avatars || {},
@@ -6075,8 +6077,10 @@ export default function App() {
               )}
             </main>
             )
-          ) : (
+          ) : tab === 'weather' ? (
             <Weather />
+          ) : (
+            <Music playlists={db.music} onPlaylists={(v) => setDb((s) => ({ ...s, music: typeof v === 'function' ? v(s.music || []) : v }))} />
           )}
 
           <nav className="tabbar">
@@ -6084,6 +6088,7 @@ export default function App() {
             <button className={tab === 'schedule' ? 'on' : ''} onClick={() => setTab('schedule')}><Icon name="clock" size={22} /> Расписание</button>
             <button className={tab === 'games' ? 'on' : ''} onClick={() => setTab('games')}><Icon name="games" size={22} /> Игры{gamesUnseen > 0 ? <span className="nav-badge">{gamesUnseen}</span> : null}</button>
             <button className={tab === 'weather' ? 'on' : ''} onClick={() => setTab('weather')}><Icon name="cloud" size={22} /> Погода</button>
+            <button className={tab === 'music' ? 'on' : ''} onClick={() => setTab('music')}><Icon name="volume" size={22} /> Музыка</button>
           </nav>
         </>
       )}
