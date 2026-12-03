@@ -3,28 +3,40 @@ package com.kirkic1.messenger;
 import android.content.Context;
 import android.content.SharedPreferences;
 
+import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
-// Receives the "today" schedule text from the web app and pushes it into the
-// home-screen widget (which cannot read the WebView data by itself).
+// Receives today's schedule from the web app and stores it for the widget,
+// which cannot read the WebView data by itself.
 @CapacitorPlugin(name = "Widget")
 public class WidgetPlugin extends Plugin {
 
     @PluginMethod
     public void setSchedule(PluginCall call) {
-        String title = call.getString("title", "Расписание");
-        String text = call.getString("text", "");
         Context ctx = getContext();
-        SharedPreferences sp = ctx.getSharedPreferences("ms_widget", Context.MODE_PRIVATE);
-        sp.edit()
-          .putString("title", title)
-          .putString("text", text)
-          .putLong("at", System.currentTimeMillis())
-          .apply();
+        SharedPreferences.Editor e = ctx.getSharedPreferences("ms_widget", Context.MODE_PRIVATE).edit();
+        e.putString("group", call.getString("group", "Расписание"));
+        e.putString("date", call.getString("date", ""));
+        e.putString("changes", call.getString("changes", ""));
+        int n = 0;
+        try {
+            JSArray rows = call.getArray("rows");
+            if (rows != null) {
+                for (int i = 0; i < rows.length() && i < 7; i++) {
+                    JSObject r = JSObject.fromJSONObject(rows.getJSONObject(i));
+                    e.putString("row" + i + "_n", r.getString("n", ""));
+                    e.putString("row" + i + "_t", r.getString("t", ""));
+                    e.putString("row" + i + "_s", r.getString("s", ""));
+                    n++;
+                }
+            }
+        } catch (Exception ignored) {}
+        e.putInt("rowCount", n);
+        e.apply();
         try { ScheduleWidget.updateAll(ctx); } catch (Exception ignored) {}
         JSObject ret = new JSObject();
         ret.put("ok", true);

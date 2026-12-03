@@ -827,20 +827,22 @@ function Schedule({ group, onPick }) {
       const day = data.find((d) => new Date(d.date).toDateString() === today) || data[0]
       const d = new Date(day.date)
       const wd = d.toLocaleDateString('ru-RU', { weekday: 'long' }).toLowerCase()
-      const lines = [d.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })]
       const lessons = [...(day.lessons || [])].sort((a, b) => (a.order || 0) - (b.order || 0))
-      if (!lessons.length) lines.push('Занятий нет')
-      for (const l of lessons) {
+      const rows = lessons.slice(0, 7).map((l) => {
         const time = l.startTime ? l.startTime.slice(0, 5) + '–' + (l.endTime || '').slice(0, 5) : ''
-        lines.push(`${l.order || ''}. ${time} ${l.title || ''}${l.cabinet ? ' · ' + l.cabinet : ''}`.replace(/\s+/g, ' ').trim())
-      }
+        const sub = [time, l.teacher, l.cabinet ? 'каб. ' + l.cabinet : ''].filter(Boolean).join(' · ')
+        return { n: String(l.order || ''), t: l.title || '—', s: sub }
+      })
       const chg = groupChanges.filter((e) => e.weekday && wd.startsWith(e.weekday))
-      if (chg.length) {
-        lines.push('')
-        lines.push('🔔 Изменения:')
-        for (const e of chg) lines.push(`${e.pair || ''} ${e.subject || ''}${e.cabinet ? ' · каб. ' + e.cabinet : ''}`.replace(/\s+/g, ' ').trim())
-      }
-      HomeWidget.setSchedule({ title: 'Расписание · ' + (myGroup || ''), text: lines.join('\n') }).catch(() => {})
+      const changes = chg.length
+        ? '🔔 Изменения:\n' + chg.map((e) => `${e.pair || ''} ${e.subject || ''}${e.cabinet ? ' · каб. ' + e.cabinet : ''}${e.note ? ' · ' + e.note : ''}`.replace(/\s+/g, ' ').trim()).join('\n')
+        : ''
+      HomeWidget.setSchedule({
+        group: myGroup || 'Расписание',
+        date: d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', weekday: 'short' }),
+        rows,
+        changes
+      }).catch(() => {})
     } catch {}
   }, [data, vkChanges, myGroup])
 
