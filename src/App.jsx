@@ -1065,6 +1065,23 @@ function Schedule({ group, onPick }) {
                       {l.cabinet && <span><Icon name="location" size={12} /> {l.cabinet}</span>}
                       {l.teacher && <span><Icon name="user" size={12} /> {l.teacher}</span>}
                     </div>
+                    {state === 'now' && (() => {
+                      const s = toMin(l.startTime), e = toMin(l.endTime)
+                      if (s == null || e == null || e <= s) return null
+                      const frac = Math.max(0, Math.min(1, (nowMin - s) / (e - s)))
+                      const passed = Math.max(0, Math.round(nowMin - s))
+                      const left = Math.max(0, Math.round(e - nowMin))
+                      return (
+                        <div className="sched-progress">
+                          <div className="sched-bar"><i style={{ width: (frac * 100).toFixed(1) + '%' }} /></div>
+                          <div className="sched-bar-labels">
+                            <span>прошло {passed} мин</span>
+                            <span className="sched-pct">{Math.round(frac * 100)}%</span>
+                            <span>осталось {left} мин</span>
+                          </div>
+                        </div>
+                      )
+                    })()}
                     {l.replace && <div className="sched-repl">Замена: {[l.replace.title, l.replace.teacher, l.replace.cabinet].filter(Boolean).join(' · ')}</div>}
                   </div>
                 </div>

@@ -701,7 +701,7 @@ input, textarea { outline: none; }
 .sched-day-title { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 6px; }
 .sched-day-title b { font-size: 15px; text-transform: capitalize; }
 .sched-day-title span { font-size: 12px; color: var(--muted); }
-.sched-lesson { display: flex; gap: 11px; padding: 9px 0; border-top: 1px dashed var(--line); }
+.sched-lesson { display: flex; gap: 11px; padding: 9px 0 9px 12px; border-top: 1px dashed var(--line); border-radius: 10px; }
 .sched-lesson:first-of-type { border-top: none; }
 .sched-num { width: 26px; height: 26px; flex: 0 0 auto; border-radius: 8px; background: var(--panel2); color: var(--muted); display: flex; align-items: center; justify-content: center; font-size: 13px; font-weight: 700; }
 .sched-lesson.today .sched-num { background: linear-gradient(135deg, var(--accent), var(--accent2)); color: #fff; }
@@ -1268,6 +1268,13 @@ input, textarea { outline: none; }
 .sched-badge { margin-left: 8px; font-size: 10px; font-weight: 700; padding: 1px 7px; border-radius: 999px; vertical-align: 1px; }
 .sched-badge.now { background: #22c55e; color: #06210f; }
 .sched-badge.next { background: rgba(79,141,214,.35); color: #cfe0ff; }
+.sched-progress { margin-top: 8px; }
+.sched-bar { position: relative; height: 8px; border-radius: 999px; background: rgba(255,255,255,.1); overflow: hidden; box-shadow: inset 0 1px 2px rgba(0,0,0,.35); }
+.sched-bar i { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 999px; background: linear-gradient(90deg, #16a34a, #22c55e, #7ee787); box-shadow: 0 0 12px rgba(74,222,128,.55); transition: width .6s var(--ease-out); overflow: hidden; }
+.sched-bar i::after { content: ''; position: absolute; inset: 0; background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent); transform: translateX(-100%); animation: barShine 2.2s linear infinite; }
+@keyframes barShine { to { transform: translateX(100%); } }
+.sched-bar-labels { display: flex; align-items: center; justify-content: space-between; margin-top: 5px; font-size: 10.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sched-bar-labels .sched-pct { font-weight: 700; color: #7ee787; }
 
 /* game switcher */
 .game-switch { display: flex; gap: 6px; overflow-x: auto; padding: 2px 0 10px; }
