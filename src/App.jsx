@@ -62,7 +62,7 @@ const dmId = (p) => 'dm:' + p
 const isDm = (c) => !!c && c.type === 'dm'
 const short = (p) => (p ? p.slice(0, 6) + '…' + p.slice(-4) : '')
 // Service/control messages that never render as chat bubbles.
-const isControl = (m) => !!(m.re || m.del || m.ed || (m.pin !== undefined) || m.ty || m.rd || m.gav || m.chess || (m.av && !m.x && !m.a))
+const isControl = (m) => !!(m.re || m.del || m.ed || (m.pin !== undefined) || m.ty || m.rd || m.gav || m.chess || (m.av && !m.x && !m.a) || (!m.x && !(m.a && m.a.length) && !m.st && !m.av && !m.gav))
 const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
 
 const fmtListTime = (ts) => {
@@ -2157,7 +2157,7 @@ export default function App() {
         if (!peer) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, peer, ev.content))
-          if (p.inv || p.ty || p.call || p.pr) return
+          if (p.inv || p.ty || p.call || p.pr || p.chess) return
           const chatId = dmId(peer)
           setDb((s) => {
             if (s.msgs[ev.id]) return s
