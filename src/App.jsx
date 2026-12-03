@@ -5867,7 +5867,7 @@ export default function App() {
                     }}
                   >
                     {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
-                    <div className={`bubble ${m.a?.length ? 'has-media' : ''} ${isSticker ? 'sticker-bubble' : ''}`} onClick={() => {
+                    <div className={`bubble ${m.a?.length ? 'has-media' : ''} ${isSticker ? 'sticker-bubble' : ''} ${m.a?.some((x) => x.kind === 'videonote') ? 'has-vnote' : ''}`} onClick={() => {
                       if (own && m.failed) { retryMsg(m); return }
                       const now = Date.now()
                       if (lastTapRef.current.id === m.id && now - lastTapRef.current.t < 700) {

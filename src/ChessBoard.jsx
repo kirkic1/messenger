@@ -2,8 +2,31 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { Chess } from 'chess.js'
 import Icon from './Icons'
 
-const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' }
 const FILES = 'abcdefgh'
+
+// Pieces are drawn as SVG so the colour is always correct, even on old Android
+// WebViews where the Unicode chess glyphs render as a fixed-colour font.
+const CH_BASE = <path d="M13.5 34h18v3.4c0 1.2-1 2-2.2 2H15.7c-1.2 0-2.2-.8-2.2-2z" />
+const CH_SHAPES = {
+  p: <><circle cx="22.5" cy="12.5" r="5.6" /><path d="M17.6 33.8c0-5.6 2.3-8.6 2.3-13.3h5.2c0 4.7 2.3 7.7 2.3 13.3z" />{CH_BASE}</>,
+  r: <><path d="M12.6 11.6h4.6v3.1h3.5v-3.1h3.6v3.1h3.5v-3.1h4.6v7.6l-2.6 2.9v10.1H15.2V21.3l-2.6-2.9z" />{CH_BASE}</>,
+  n: <><path d="M20 10.4c-4.2 0-7.4 2.7-9.3 7-1.5 3.3-1.7 6.9-.6 9.9 1.1-2.3 3.2-3.9 5.8-4.3l1.4 5.4h13c0-9.5-4.6-18-10.3-18z" />{CH_BASE}</>,
+  b: <><path d="M22.5 7.6a3.1 3.1 0 00-1.6 5.8C16.8 15.8 15 19.7 15 24h15c0-4.3-1.8-8.2-5.9-10.6a3.1 3.1 0 00-1.6-5.8z" /><path d="M22.5 5v3.4M20.9 6.7h3.2" fill="none" /><rect x="15" y="23.8" width="15" height="3" rx="1.3" />{CH_BASE}</>,
+  q: <><path d="M11 13.8l3.5 12.6h16L34 13.8l-5.3 5.3L25.3 10.4 22.5 19.9 19.7 10.4l-3.4 8.7z" /><circle cx="11" cy="12.3" r="1.7" /><circle cx="19.7" cy="8.4" r="1.7" /><circle cx="25.3" cy="8.4" r="1.7" /><circle cx="34" cy="12.3" r="1.7" /><rect x="14.4" y="26.4" width="16.2" height="2.9" rx="1.3" />{CH_BASE}</>,
+  k: <><path d="M22.5 5.4v6M19.5 8.4h6" fill="none" /><path d="M22.5 13.6c-4.6 0-8.2 3.4-8.2 7.9 0 4.6 3 8.4 8.2 13.5 5.2-5.1 8.2-8.9 8.2-13.5 0-4.5-3.6-7.9-8.2-7.9z" /><rect x="14.4" y="30" width="16.2" height="2.9" rx="1.3" />{CH_BASE}</>
+}
+
+function Piece({ type, color }) {
+  const light = color === 'w'
+  return (
+    <svg className="chess-pc" viewBox="0 0 45 45" aria-hidden="true">
+      <g fill={light ? '#fdfdfd' : '#262421'} stroke={light ? '#2b2b2b' : '#d9d9d9'} strokeWidth="1.7" strokeLinejoin="round" strokeLinecap="round">
+        {CH_SHAPES[type]}
+        {type === 'n' ? <circle cx="18.6" cy="15.2" r="1.1" fill={light ? '#2b2b2b' : '#e8e8e8'} stroke="none" /> : null}
+      </g>
+    </svg>
+  )
+}
 const INIT = { p: 8, n: 2, b: 2, r: 2, q: 1 }
 const PVAL = { p: 1, n: 3, b: 3, r: 5, q: 9 }
 
@@ -162,7 +185,7 @@ export default function ChessBoard({ game, onMove, onResign, onDraw, onClose }) 
       <div className="chess-player">
         <span className="chess-player-name">{game.peerName || 'Соперник'} <span className="chess-rating">{game.oppRating || 1200}</span></span>
         <span className="chess-captured">
-          {oppCaptured.map((t, i) => <span key={i} className={'chess-piece mini ' + myColor}>{GLYPH[t]}</span>)}
+          {oppCaptured.map((t, i) => <span key={i} className="chess-piece mini"><Piece type={t} color={myColor} /></span>)}
         </span>
         {oppAdv > 0 ? <span className="chess-adv">+{oppAdv}</span> : null}
       </div>
@@ -191,7 +214,7 @@ export default function ChessBoard({ game, onMove, onResign, onDraw, onClose }) 
               <div key={sq} className={cls.join(' ')} onClick={() => tap(sq, piece)}>
                 {8 - r === bottomRank ? <span className="chess-coord file">{FILES[f]}</span> : null}
                 {FILES[f] === leftFile ? <span className="chess-coord rank">{8 - r}</span> : null}
-                {piece && !hideForAnim ? <span className={'chess-piece ' + piece.color}>{GLYPH[piece.type]}</span> : null}
+                {piece && !hideForAnim ? <span className={'chess-piece ' + piece.color}><Piece type={piece.type} color={piece.color} /></span> : null}
                 {isTarget ? <span className={'chess-dot' + (piece ? ' cap' : '')} /> : null}
               </div>
             )
@@ -207,7 +230,7 @@ export default function ChessBoard({ game, onMove, onResign, onDraw, onClose }) 
                 '--dy': (to.rp - from.rp) * 100 + '%'
               }}
             >
-              <span className={'chess-piece ' + s.color}>{GLYPH[s.type]}</span>
+              <span className={'chess-piece ' + s.color}><Piece type={s.type} color={s.color} /></span>
             </span>
           ))}
           {chess.isCheckmate() && <div className="chess-mate-badge">Мат</div>}
@@ -217,7 +240,7 @@ export default function ChessBoard({ game, onMove, onResign, onDraw, onClose }) 
       <div className="chess-player">
         <span className="chess-player-name">{game.myName || 'Вы'} <span className="chess-rating">{game.myRating || 1200}</span></span>
         <span className="chess-captured">
-          {myCaptured.map((t, i) => <span key={i} className={'chess-piece mini ' + oppColor}>{GLYPH[t]}</span>)}
+          {myCaptured.map((t, i) => <span key={i} className="chess-piece mini"><Piece type={t} color={oppColor} /></span>)}
         </span>
         {myAdv > 0 ? <span className="chess-adv">+{myAdv}</span> : null}
       </div>
@@ -233,7 +256,7 @@ export default function ChessBoard({ game, onMove, onResign, onDraw, onClose }) 
       {promo && (
         <div className="chess-promo">
           {['q', 'r', 'b', 'n'].map((p) => (
-            <button key={p} onClick={() => pickPromo(p)}><span className={'chess-piece ' + myColor}>{GLYPH[p]}</span></button>
+            <button key={p} onClick={() => pickPromo(p)}><span className="chess-piece"><Piece type={p} color={myColor} /></span></button>
           ))}
         </div>
       )}
