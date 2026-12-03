@@ -7,6 +7,15 @@ const fmt = (s) => {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
 }
 
+// Route YouTube tracks through our worker: the phone only talks to workers.dev,
+// which stays reachable in Russia (YouTube itself is throttled there).
+const withUrl = (t) => {
+  if (!t) return t
+  if (t.url) return t
+  if (t.yt) return { ...t, url: WORKER + '/yt/audio?id=' + encodeURIComponent(t.yt) }
+  return t
+}
+
 export default function Music({ playlists, onPlaylists }) {
   const [q, setQ] = useState('')
   const [results, setResults] = useState(null)
@@ -25,16 +34,13 @@ export default function Music({ playlists, onPlaylists }) {
   const [openPl, setOpenPl] = useState(null)
   const [newName, setNewName] = useState('')
   const [pickFor, setPickFor] = useState(null)
-  const [ytReady, setYtReady] = useState(false)
   const audioRef = useRef(null)
-  const ytRef = useRef(null)
   const idxRef = useRef(idx)
   const queueRef = useRef(queue)
   idxRef.current = idx
   queueRef.current = queue
 
   const cur = idx >= 0 ? queue[idx] : null
-  const isYt = !!(cur && cur.yt)
 
   function goNext() {
     const i = idxRef.current, q2 = queueRef.current
@@ -43,53 +49,6 @@ export default function Music({ playlists, onPlaylists }) {
   }
   function goPrev() { if (idxRef.current > 0) setIdx(idxRef.current - 1) }
 
-  // Load the official YouTube IFrame API once.
-  useEffect(() => {
-    if (window.YT && window.YT.Player) { setYtReady(true); return }
-    const prev = window.onYouTubeIframeAPIReady
-    window.onYouTubeIframeAPIReady = () => { try { if (typeof prev === 'function') prev() } catch {} setYtReady(true) }
-    if (!document.getElementById('yt-api')) {
-      const s = document.createElement('script')
-      s.id = 'yt-api'
-      s.src = 'https://www.youtube.com/iframe_api'
-      s.async = true
-      document.head.appendChild(s)
-    }
-  }, [])
-
-  // Create the hidden player.
-  useEffect(() => {
-    if (!ytReady || ytRef.current) return
-    const el = document.getElementById('yt-holder')
-    if (!el) return
-    ytRef.current = new window.YT.Player('yt-holder', {
-      width: '200', height: '200',
-      playerVars: { autoplay: 0, controls: 0, disablekb: 1, playsinline: 1, modestbranding: 1, rel: 0, fs: 0 },
-      events: {
-        onStateChange: (e) => {
-          const S = window.YT.PlayerState
-          if (e.data === S.PLAYING) setPlaying(true)
-          else if (e.data === S.PAUSED) setPlaying(false)
-          else if (e.data === S.ENDED) goNext()
-        },
-        onError: () => goNext()
-      }
-    })
-  }, [ytReady])
-
-  // Load the current YouTube track (audio only, video stays hidden).
-  useEffect(() => {
-    const p = ytRef.current
-    if (!p || !p.loadVideoById) return
-    if (cur && cur.yt) {
-      try { p.loadVideoById(cur.yt) } catch {}
-      setPos(0)
-    } else {
-      try { p.stopVideo() } catch {}
-    }
-  }, [idx, queue, ytReady])
-
-  // Plain audio element (custom files / links).
   useEffect(() => {
     const a = audioRef.current
     if (!a) return
@@ -110,55 +69,30 @@ export default function Music({ playlists, onPlaylists }) {
       a.removeEventListener('play', onPlay)
       a.removeEventListener('pause', onPause)
     }
-  }, [idx, queue])
+  }, [])
 
   useEffect(() => {
     const a = audioRef.current
     if (!a) return
-    if (cur && cur.url && !cur.yt) { a.src = cur.url; a.currentTime = 0; a.play().catch(() => {}) }
+    const t = withUrl(cur)
+    if (t && t.url) { a.src = t.url; a.currentTime = 0; setPos(0); setDur(0); a.play().catch(() => {}) }
     else { try { a.pause() } catch {}; a.removeAttribute('src') }
   }, [idx, queue])
 
-  // Tick the progress for YouTube tracks.
-  useEffect(() => {
-    if (!playing || !isYt) return
-    const t = setInterval(() => {
-      const p = ytRef.current
-      if (p && p.getCurrentTime) {
-        setPos(p.getCurrentTime() || 0)
-        setDur(p.getDuration() || 0)
-      }
-    }, 500)
-    return () => clearInterval(t)
-  }, [playing, isYt])
-
   function playList(list, start = 0) {
-    const q2 = (list || []).filter((t) => t && (t.yt || t.url))
+    const q2 = (list || []).map(withUrl).filter((t) => t && t.url)
     if (!q2.length) return
     setQueue(q2)
     setIdx(start)
   }
   function toggle() {
-    if (isYt) {
-      const p = ytRef.current
-      if (!p || !p.playVideo) return
-      const st = p.getPlayerState && p.getPlayerState()
-      if (st === window.YT.PlayerState.PLAYING) p.pauseVideo(); else p.playVideo()
-      return
-    }
     const a = audioRef.current
     if (!a || !cur) return
     if (a.paused) a.play().catch(() => {}); else a.pause()
   }
   function seek(e) {
-    const frac = Number(e.target.value) / 1000
-    if (isYt) {
-      const p = ytRef.current
-      if (p && p.seekTo && dur) p.seekTo(frac * dur, true)
-      return
-    }
     const a = audioRef.current
-    if (a && dur) a.currentTime = frac * dur
+    if (a && dur) a.currentTime = (Number(e.target.value) / 1000) * dur
   }
 
   async function search() {
@@ -168,7 +102,7 @@ export default function Music({ playlists, onPlaylists }) {
     try {
       const r = await fetch(WORKER + '/yt?term=' + encodeURIComponent(term))
       const d = await r.json()
-      setResults((d.results || []).map((t) => ({ ...t, yt: t.yt || t.id })))
+      setResults((d.results || []).map((t) => withUrl({ ...t, yt: t.yt || t.id })))
     } catch { setResults([]) }
     setBusy(false)
   }
@@ -182,7 +116,8 @@ export default function Music({ playlists, onPlaylists }) {
     setOpenPl(id)
   }
   function addToPlaylist(plId, track) {
-    onPlaylists((playlists || []).map((p) => (p.id === plId ? (p.tracks.some((t) => t.id === track.id) ? p : { ...p, tracks: [...p.tracks, track] }) : p)))
+    const t = withUrl(track)
+    onPlaylists((playlists || []).map((p) => (p.id === plId ? (p.tracks.some((x) => x.id === t.id) ? p : { ...p, tracks: [...p.tracks, t] }) : p)))
     setPickFor(null)
   }
   function removeFromPlaylist(plId, id) {
@@ -348,16 +283,16 @@ export default function Music({ playlists, onPlaylists }) {
         </div>
       )}
       <audio ref={audioRef} preload="none" />
-      <div id="yt-holder" className="yt-hidden" aria-hidden="true" />
     </main>
   )
 }
 
 function TrackCover({ t, small }) {
-  const orig = t.thumb || t.cover || ''
-  const [src, setSrc] = useState(orig)
+  const raw = t.thumb || t.cover || ''
+  const [cur, setCur] = useState(raw)
   const [failed, setFailed] = useState(false)
-  useEffect(() => { setSrc(orig); setFailed(false) }, [orig])
+  useEffect(() => { setCur(raw); setFailed(false) }, [raw])
+  const src = /ytimg\.com/.test(cur) ? WORKER + '/img?u=' + encodeURIComponent(cur) : cur
   const cls = 'music-cover' + (small ? ' small' : '')
   if (src && !failed) {
     return (
@@ -366,7 +301,7 @@ function TrackCover({ t, small }) {
         src={src}
         alt=""
         onError={() => {
-          if (src.indexOf('mqdefault') >= 0) setSrc(src.replace('mqdefault', 'hqdefault'))
+          if (cur.indexOf('mqdefault') >= 0) setCur(cur.replace('mqdefault', 'hqdefault'))
           else setFailed(true)
         }}
       />

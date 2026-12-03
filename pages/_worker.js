@@ -18,6 +18,9 @@ const json = (obj, status = 200) =>
 const jsonNS = (obj, status = 200) =>
   new Response(JSON.stringify(obj), { status, headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store, max-age=0' } })
 
+// Small in-isolate cache of resolved audio streams (full mp4 bytes).
+const AUDIO_CACHE = new Map()
+
 // The public address the client used (workers.dev proxy), not the internal pages.dev URL.
 const publicOrigin = (request, url) => {
   try {
@@ -484,6 +487,83 @@ export default {
         } catch {}
       }
       return jsonNS({ results: [] })
+    }
+
+    // Thumbnail proxy (i.ytimg.com is throttled in RU; phone loads from workers.dev).
+    if (request.method === 'GET' && url.pathname === '/img') {
+      const u = String(url.searchParams.get('u') || '')
+      if (!/^https:\/\/i\.ytimg\.com\//.test(u)) return new Response('bad', { status: 400 })
+      try {
+        const r = await fetch(u, { headers: { 'User-Agent': 'CornGram/1.0' }, cf: { cacheEverything: true, cacheTtl: 86400 } })
+        if (!r.ok) return new Response('err', { status: 502 })
+        const h = new Headers()
+        h.set('Content-Type', r.headers.get('Content-Type') || 'image/jpeg')
+        h.set('Cache-Control', 'public, max-age=86400')
+        h.set('Access-Control-Allow-Origin', '*')
+        return new Response(r.body, { status: 200, headers: h })
+      } catch { return new Response('err', { status: 502 }) }
+    }
+
+    // Full audio stream proxied through our worker (phone only talks to workers.dev).
+    if (request.method === 'GET' && url.pathname === '/yt/audio') {
+      const id = String(url.searchParams.get('id') || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 20)
+      if (!id) return json({ error: 'bad id' }, 400)
+      const now = Date.now()
+      let entry = AUDIO_CACHE.get(id)
+      const dbg = []
+      if (!entry || now - entry.at > 600000) {
+        const insts = [
+          'https://api.piped.private.coffee',
+          'https://pipedapi.kavin.rocks',
+          'https://pipedapi.adminforge.de'
+        ]
+        for (const inst of insts) {
+          try {
+            const r = await fetch(inst + '/streams/' + id, { headers: { 'User-Agent': 'CornGram/1.0' } })
+            if (!r.ok) { dbg.push(inst + ' streams ' + r.status); continue }
+            const d = await r.json()
+            let cand = (d.audioStreams || []).find((a) => a && a.url)
+            if (!cand) {
+              const vs = (d.videoStreams || []).filter((v) => v && v.url && !v.videoOnly)
+              cand = vs.find((v) => /piped|private\.coffee/.test(v.url)) || vs[0]
+            }
+            if (!cand) { dbg.push(inst + ' no cand'); continue }
+            const mr = await fetch(cand.url, { headers: { 'User-Agent': 'CornGram/1.0', 'Referer': inst + '/' } })
+            if (!mr.ok && mr.status !== 206) { dbg.push(inst + ' media ' + mr.status); continue }
+            const buf = new Uint8Array(await mr.arrayBuffer())
+            if (!buf.length) { dbg.push(inst + ' empty'); continue }
+            const mt = String(cand.mimeType || '')
+            entry = { at: now, type: mt.indexOf('audio') === 0 ? mt : 'audio/mp4', buf }
+            AUDIO_CACHE.set(id, entry)
+            while (AUDIO_CACHE.size > 3) { const k = AUDIO_CACHE.keys().next().value; AUDIO_CACHE.delete(k) }
+            break
+          } catch (e) { dbg.push(inst + ' err ' + (e && e.message ? e.message.slice(0, 60) : 'x')) }
+        }
+      }
+      if (!entry) return json({ error: 'no stream', dbg }, 502)
+      const total = entry.buf.length
+      const base = {
+        'Content-Type': entry.type,
+        'Accept-Ranges': 'bytes',
+        'Content-Disposition': 'inline',
+        'Cache-Control': 'no-store',
+        'Access-Control-Allow-Origin': '*'
+      }
+      const range = request.headers.get('Range')
+      if (range) {
+        const m = /bytes=(\d*)-(\d*)/.exec(range) || []
+        let start = m[1] ? parseInt(m[1], 10) : 0
+        let end = m[2] ? parseInt(m[2], 10) : total - 1
+        if (isNaN(start) || start < 0) start = 0
+        if (isNaN(end) || end >= total) end = total - 1
+        if (start > end || start >= total) return new Response(null, { status: 416, headers: { 'Content-Range': 'bytes */' + total, 'Access-Control-Allow-Origin': '*' } })
+        const slice = entry.buf.slice(start, end + 1)
+        return new Response(slice, {
+          status: 206,
+          headers: { ...base, 'Content-Range': 'bytes ' + start + '-' + end + '/' + total, 'Content-Length': String(slice.length) }
+        })
+      }
+      return new Response(entry.buf, { status: 200, headers: { ...base, 'Content-Length': String(total) } })
     }
 
     // Song lyrics (public lyrics.ovh, no key).
