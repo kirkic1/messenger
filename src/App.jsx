@@ -6080,7 +6080,12 @@ export default function App() {
           ) : tab === 'weather' ? (
             <Weather />
           ) : (
-            <Music playlists={db.music} onPlaylists={(v) => setDb((s) => ({ ...s, music: typeof v === 'function' ? v(s.music || []) : v }))} />
+            <Music
+              playlists={db.music}
+              onPlaylists={(v) => setDb((s) => ({ ...s, music: typeof v === 'function' ? v(s.music || []) : v }))}
+              likes={db.musicLikes}
+              onLikes={(v) => setDb((s) => ({ ...s, musicLikes: typeof v === 'function' ? v(s.musicLikes || []) : v }))}
+            />
           )}
 
           <nav className="tabbar">

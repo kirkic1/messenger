@@ -8,8 +8,7 @@ const fmt = (s) => {
   return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
 }
 
-// Route YouTube tracks through our worker: the phone only talks to workers.dev,
-// which stays reachable in Russia (YouTube itself is throttled there).
+// Route plain YouTube tracks through our worker (kept for old playlists).
 const withUrl = (t) => {
   if (!t) return t
   if (t.url) return t
@@ -17,7 +16,7 @@ const withUrl = (t) => {
   return t
 }
 
-export default function Music({ playlists, onPlaylists }) {
+export default function Music({ playlists, onPlaylists, likes, onLikes }) {
   const [q, setQ] = useState('')
   const [results, setResults] = useState(null)
   const [busy, setBusy] = useState(false)
@@ -33,6 +32,7 @@ export default function Music({ playlists, onPlaylists }) {
   const [addTitle, setAddTitle] = useState('')
   const [addArtist, setAddArtist] = useState('')
   const [openPl, setOpenPl] = useState(null)
+  const [showLikes, setShowLikes] = useState(false)
   const [newName, setNewName] = useState('')
   const [pickFor, setPickFor] = useState(null)
   const audioRef = useRef(null)
@@ -42,6 +42,9 @@ export default function Music({ playlists, onPlaylists }) {
   queueRef.current = queue
 
   const cur = idx >= 0 ? queue[idx] : null
+  const liked = likes || []
+  const isLiked = (t) => !!(t && liked.some((x) => x.id === t.id))
+  const inList = (t) => !!(t && (t.url || t.sc || t.yt))
 
   function goNext() {
     const i = idxRef.current, q2 = queueRef.current
@@ -58,7 +61,7 @@ export default function Music({ playlists, onPlaylists }) {
     const onEnd = () => goNext()
     const onPlay = () => setPlaying(true)
     const onPause = () => setPlaying(false)
-    // If a plain track cannot be fetched, skip to the next one (HLS errors are handled separately).
+    // Skip a track that cannot be fetched (HLS errors are handled separately).
     const onErr = () => {
       const t = queueRef.current[idxRef.current]
       if (t && t.sc) return
@@ -86,7 +89,6 @@ export default function Music({ playlists, onPlaylists }) {
     const t = withUrl(cur)
     let hls = null
     if (t && t.sc) {
-      // SoundCloud: full track via HLS, proxied through our worker.
       try { a.pause() } catch {}
       try { a.removeAttribute('src'); a.load() } catch {}
       setPos(0); setDur(0)
@@ -111,7 +113,7 @@ export default function Music({ playlists, onPlaylists }) {
   }, [idx, queue])
 
   function playList(list, start = 0) {
-    const q2 = (list || []).map(withUrl).filter((t) => t && (t.url || t.sc || t.yt))
+    const q2 = (list || []).map(withUrl).filter(inList)
     if (!q2.length) return
     setQueue(q2)
     setIdx(start)
@@ -125,11 +127,17 @@ export default function Music({ playlists, onPlaylists }) {
     const a = audioRef.current
     if (a && dur) a.currentTime = (Number(e.target.value) / 1000) * dur
   }
+  function toggleLike(track) {
+    if (!track || !onLikes) return
+    const t = withUrl(track)
+    if (isLiked(t)) onLikes(liked.filter((x) => x.id !== t.id))
+    else onLikes([t, ...liked])
+  }
 
   async function search() {
     const term = q.trim()
     if (!term) return
-    setBusy(true); setResults(null)
+    setBusy(true); setResults(null); setShowLikes(false); setOpenPl(null)
     try {
       const r = await fetch(WORKER + '/sc/search?term=' + encodeURIComponent(term))
       const d = await r.json()
@@ -137,6 +145,7 @@ export default function Music({ playlists, onPlaylists }) {
     } catch { setResults([]) }
     setBusy(false)
   }
+  function goHome() { setOpenPl(null); setShowLikes(false); setResults(null); setBusy(false) }
 
   function createPlaylist() {
     const name = newName.trim()
@@ -177,69 +186,120 @@ export default function Music({ playlists, onPlaylists }) {
   }
 
   const pl = (playlists || []).find((p) => p.id === openPl) || null
+  const back = !!(openPl || showLikes || results)
+
+  const TrackRow = (t, i, list, onRight) => (
+    <div key={t.id || i} className={'music-row' + (cur && cur.id === t.id ? ' on' : '')} onClick={() => playList(list, i)}>
+      <TrackCover t={t} />
+      <div className="music-meta">
+        <b>{t.title}</b>
+        <span className="muted small">{t.author || t.artist}{t.dur ? ' · ' + fmt(t.dur / 1000) : ''}</span>
+      </div>
+      <button className={'icon like' + (isLiked(t) ? ' on' : '')} onClick={(e) => { e.stopPropagation(); toggleLike(t) }} title="В любимые">
+        <Icon name={isLiked(t) ? 'heart-fill' : 'heart'} size={18} />
+      </button>
+      {onRight ? onRight(t) : (
+        <button className="icon" onClick={(e) => { e.stopPropagation(); setPickFor(t) }} title="В плейлист"><Icon name="plus" size={18} /></button>
+      )}
+    </div>
+  )
 
   return (
     <main className="music">
-      <div className="music-head">
-        <h2>Музыка</h2>
-        <button className="icon" onClick={() => setAddOpen(true)} title="Добавить свой трек"><Icon name="plus" size={20} /></button>
-      </div>
-
-      <div className="music-search">
-        <Icon name="search" size={18} />
-        <input
-          className="field"
-          placeholder="Найти песню или исполнителя"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          onKeyDown={(e) => { if (e.key === 'Enter') search() }}
-        />
-        <button className="music-go" onClick={search}>Найти</button>
-      </div>
-
-      {openPl && pl ? (
-        <div className="music-section">
-          <button className="link" onClick={() => setOpenPl(null)}>← Все плейлисты</button>
-          <div className="music-pl-head">
-            <b>{pl.name}</b>
-            <button className="btn small" onClick={() => playList(pl.tracks)}>Слушать</button>
-            <button className="icon" onClick={() => deletePlaylist(pl.id)} title="Удалить"><Icon name="trash" size={18} /></button>
-          </div>
-          {pl.tracks.length === 0 ? <p className="muted small">Плейлист пуст. Добавляй треки кнопкой «+».</p> : pl.tracks.map((t, i) => (
-            <div key={t.id || i} className="music-row" onClick={() => playList(pl.tracks, i)}>
-              <TrackCover t={t} />
-              <div className="music-meta"><b>{t.title}</b><span className="muted small">{t.author || t.artist}</span></div>
-              <button className="icon" onClick={(e) => { e.stopPropagation(); removeFromPlaylist(pl.id, t.id) }}><Icon name="close" size={16} /></button>
-            </div>
-          ))}
-        </div>
-      ) : results ? (
-        <div className="music-section">
-          {busy ? <p className="muted small">Ищу…</p> : results.length === 0 ? <p className="muted small">Ничего не найдено.</p> : results.map((t, i) => (
-            <div key={t.id || i} className={'music-row' + (cur && cur.id === t.id ? ' on' : '')} onClick={() => playList(results, i)}>
-              <TrackCover t={t} />
-              <div className="music-meta"><b>{t.title}</b><span className="muted small">{t.author}{t.dur ? ' · ' + fmt(t.dur / 1000) : ''}</span></div>
-              <button className="icon" onClick={(e) => { e.stopPropagation(); setPickFor(t) }} title="В плейлист"><Icon name="plus" size={18} /></button>
-            </div>
-          ))}
-        </div>
-      ) : (
-        <div className="music-section">
-          <div className="section-title">Плейлисты</div>
-          <div className="music-pls">
-            {(playlists || []).map((p) => (
-              <button key={p.id} className="music-pl" onClick={() => setOpenPl(p.id)}>
-                <div className="music-pl-cover"><Icon name="play" size={22} /></div>
-                <span>{p.name}</span>
-                <small className="muted">{p.tracks.length} трек.</small>
+      <div className="music-body">
+        <div className="music-head">
+          <div className="music-head-l">
+            {back ? (
+              <button className="icon music-back" onClick={goHome} title="Назад">
+                <Icon name="chevron-down" size={22} style={{ transform: 'rotate(90deg)' }} />
               </button>
-            ))}
+            ) : null}
+            <h2>{openPl && pl ? pl.name : showLikes ? 'Любимые' : 'Музыка'}</h2>
           </div>
-          <div className="music-newpl">
-            <input className="field" placeholder="Новый плейлист" value={newName} onChange={(e) => setNewName(e.target.value)} />
-            <button className="btn small" onClick={createPlaylist}>Создать</button>
+          <button className="icon" onClick={() => setAddOpen(true)} title="Добавить свой трек"><Icon name="plus" size={20} /></button>
+        </div>
+
+        <div className="music-search">
+          <Icon name="search" size={18} />
+          <input
+            className="field"
+            placeholder="Найти песню или исполнителя"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter') search() }}
+          />
+          <button className="music-go" onClick={search}>Найти</button>
+        </div>
+
+        {openPl && pl ? (
+          <div className="music-section">
+            <div className="music-pl-head">
+              <button className="btn small" onClick={() => playList(pl.tracks)}><Icon name="play" size={16} /> Слушать</button>
+              <span className="grow" />
+              <button className="icon" onClick={() => deletePlaylist(pl.id)} title="Удалить"><Icon name="trash" size={18} /></button>
+            </div>
+            {pl.tracks.length === 0 ? <p className="muted small">Плейлист пуст. Добавляй треки кнопкой «+».</p> : pl.tracks.map((t, i) => TrackRow(t, i, pl.tracks, (tt) => (
+              <button className="icon" onClick={(e) => { e.stopPropagation(); removeFromPlaylist(pl.id, tt.id) }} title="Убрать"><Icon name="close" size={16} /></button>
+            )))}
           </div>
-          {(!playlists || playlists.length === 0) && <p className="muted small">Найди треки через поиск и добавь их в плейлисты.</p>}
+        ) : showLikes ? (
+          <div className="music-section">
+            {liked.length === 0 ? <p className="muted small">Пока пусто. Жми ♥ у трека, чтобы добавить в любимые.</p> : liked.map((t, i) => TrackRow(t, i, liked))}
+          </div>
+        ) : results ? (
+          <div className="music-section">
+            {busy ? <p className="muted small">Ищу…</p> : results.length === 0 ? <p className="muted small">Ничего не найдено.</p> : results.map((t, i) => TrackRow(t, i, results))}
+          </div>
+        ) : (
+          <div className="music-section">
+            <div className="music-pls">
+              <button className="music-pl" onClick={() => setShowLikes(true)}>
+                <div className="music-pl-cover like"><Icon name="heart-fill" size={22} /></div>
+                <span>Любимые</span>
+                <small className="muted">{liked.length} трек.</small>
+              </button>
+              {(playlists || []).map((p) => (
+                <button key={p.id} className="music-pl" onClick={() => setOpenPl(p.id)}>
+                  <div className="music-pl-cover"><Icon name="play" size={22} /></div>
+                  <span>{p.name}</span>
+                  <small className="muted">{p.tracks.length} трек.</small>
+                </button>
+              ))}
+            </div>
+            <div className="section-title">Новый плейлист</div>
+            <div className="music-newpl">
+              <input className="field" placeholder="Название" value={newName} onChange={(e) => setNewName(e.target.value)} />
+              <button className="btn small" onClick={createPlaylist}>Создать</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {cur && (
+        <div className="music-player">
+          <div className="music-p-row">
+            <TrackCover t={cur} small />
+            <div className="music-p-meta">
+              <b>{cur.title}</b>
+              <span className="muted small">{cur.author || cur.artist}</span>
+              <div className="music-prog">
+                <span className="music-times">{fmt(pos)}</span>
+                <input className="music-seek" type="range" min="0" max="1000" value={dur ? Math.round((pos / dur) * 1000) : 0} onChange={seek} />
+                <span className="music-times">{fmt(dur)}</span>
+              </div>
+            </div>
+            <div className="music-p-actions">
+              <button className="icon" onClick={goPrev} disabled={idx <= 0} title="Предыдущий"><Icon name="chevron-down" size={20} style={{ transform: 'rotate(90deg)' }} /></button>
+              <button className="music-play" onClick={toggle} title={playing ? 'Пауза' : 'Играть'}>{playing ? <Icon name="pause" size={22} /> : <Icon name="play" size={22} />}</button>
+              <button className="icon" onClick={goNext} disabled={idx >= queue.length - 1} title="Следующий"><Icon name="chevron-down" size={20} style={{ transform: 'rotate(-90deg)' }} /></button>
+            </div>
+          </div>
+          <div className="music-p-sub">
+            <button className={'music-pill' + (isLiked(cur) ? ' on' : '')} onClick={() => toggleLike(cur)}>
+              <Icon name={isLiked(cur) ? 'heart-fill' : 'heart'} size={16} /> {isLiked(cur) ? 'В любимых' : 'В любимые'}
+            </button>
+            <button className="music-pill" onClick={() => showLyrics(cur)}><Icon name="transcribe" size={16} /> Текст песни</button>
+          </div>
         </div>
       )}
 
@@ -288,31 +348,6 @@ export default function Music({ playlists, onPlaylists }) {
         </div>
       )}
 
-      {cur && (
-        <div className="music-player">
-          <div className="music-p-row">
-            <TrackCover t={cur} small />
-            <div className="music-p-meta">
-              <b>{cur.title}</b>
-              <span className="muted small">{cur.author || cur.artist}</span>
-              <div className="music-prog">
-                <span className="music-times">{fmt(pos)}</span>
-                <input className="music-seek" type="range" min="0" max="1000" value={dur ? Math.round((pos / dur) * 1000) : 0} onChange={seek} />
-                <span className="music-times">{fmt(dur)}</span>
-              </div>
-            </div>
-            <div className="music-p-actions">
-              <button className="icon" onClick={goPrev} disabled={idx <= 0} title="Предыдущий"><Icon name="chevron-down" size={20} style={{ transform: 'rotate(90deg)' }} /></button>
-              <button className="music-play" onClick={toggle} title={playing ? 'Пауза' : 'Играть'}>{playing ? <Icon name="pause" size={22} /> : <Icon name="play" size={22} />}</button>
-              <button className="icon" onClick={goNext} disabled={idx >= queue.length - 1} title="Следующий"><Icon name="chevron-down" size={20} style={{ transform: 'rotate(-90deg)' }} /></button>
-            </div>
-          </div>
-          <div className="music-p-sub">
-            <button className="link" onClick={() => showLyrics(cur)}>Текст песни</button>
-            {cur.yt ? <button className="link" onClick={() => { try { window.open('https://www.youtube.com/watch?v=' + cur.yt, '_blank') } catch {} }}>Открыть на YouTube</button> : null}
-          </div>
-        </div>
-      )}
       <audio ref={audioRef} preload="none" />
     </main>
   )
@@ -338,5 +373,5 @@ function TrackCover({ t, small }) {
       />
     )
   }
-  return <div className={cls + ' ph'}><Icon name="play" size={small ? 16 : 20} /></div>
+  return <div className={cls + ' ph'}><Icon name="note" size={small ? 18 : 20} /></div>
 }
