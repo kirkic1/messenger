@@ -5,6 +5,7 @@ import Icon from './Icons'
 import { pool, publish, publishFirst, activeRelays } from './nostr'
 import { Chess } from 'chess.js'
 import ChessBoard from './ChessBoard'
+import { TicTacToe, Words, Sudoku, tttWinner } from './MiniGames'
 import { analyze, whiteShare } from './chessEval'
 import { b64u, b64uDec, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
@@ -37,6 +38,17 @@ const LANG_NAMES = {
   pl: 'польского', pt: 'португальского', nl: 'нидерландского', sv: 'шведского'
 }
 
+const WALLPAPERS = [
+  { id: 'default', name: 'Узор' },
+  { id: 'plain', name: 'Тёмный' },
+  { id: 'blue', name: 'Синий' },
+  { id: 'purple', name: 'Фиолет' },
+  { id: 'green', name: 'Зелёный' },
+  { id: 'sunset', name: 'Закат' },
+  { id: 'dots', name: 'Точки' },
+  { id: 'grid', name: 'Сетка' }
+]
+
 const ACCENTS = [
   { id: 'blue', a: '#3b82f6', b: '#8b5cf6' },
   { id: 'green', a: '#10b981', b: '#22c55e' },
@@ -63,7 +75,7 @@ const dmId = (p) => 'dm:' + p
 const isDm = (c) => !!c && c.type === 'dm'
 const short = (p) => (p ? p.slice(0, 6) + '…' + p.slice(-4) : '')
 // Service/control messages that never render as chat bubbles.
-const isControl = (m) => !!(m.re || m.del || m.ed || (m.pin !== undefined) || m.ty || m.rd || m.gav || m.chess || (m.av && !m.x && !m.a) || (!m.x && !(m.a && m.a.length) && !m.st && !m.av && !m.gav))
+const isControl = (m) => !!(m.re || m.del || m.ed || (m.pin !== undefined) || m.ty || m.rd || m.gav || m.chess || m.ttt || m.words || (m.av && !m.x && !m.a) || (!m.x && !(m.a && m.a.length) && !m.st && !m.av && !m.gav))
 const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
 
 const fmtListTime = (ts) => {
@@ -125,6 +137,7 @@ const normalize = (d) => {
     accent: d.accent || 'blue',
     animations: d.animations !== false,
     wallpaper: d.wallpaper !== false,
+    wallpaperId: d.wallpaperId || 'default',
     transcribe: d.transcribe !== false,
     scheduleGroup: d.scheduleGroup || null,
     translateTo: d.translateTo || 'ru',
@@ -1842,6 +1855,7 @@ export default function App() {
   const [sessions, setSessions] = useState([])
   const [sessionsBusy, setSessionsBusy] = useState(false)
   const [chessId, setChessId] = useState(null)
+  const [gameKind, setGameKind] = useState('chess')
   const [chessColor, setChessColor] = useState('w')
   const [evalById, setEvalById] = useState({})
   const [ratingEdits, setRatingEdits] = useState({})
@@ -4075,7 +4089,7 @@ export default function App() {
       ev = finalizeEvent({ kind: 1, created_at: Math.floor(Date.now() / 1000), tags, content }, sk)
     }
     const ephemeral = !!(payload.ty || payload.rd || payload.gav || (payload.av && !payload.x && !payload.a))
-    const skipStore = !!payload.chess
+    const skipStore = !!(payload.chess || payload.ttt || payload.words)
     const isMessage = !!(payload.x || payload.a?.length || payload.st)
     if (replaceId) noAnimRef.current.add(ev.id)
     if (!ephemeral && !skipStore) setDb((s) => {
@@ -4209,6 +4223,8 @@ export default function App() {
       const p = JSON.parse(await nip04Decrypt(sk, ev.pubkey, ev.content))
       if (ev.pubkey === pub && !p.call) return
       if (p.chess) { ingestChess(ev.pubkey, p.chess, p.n, ev.id); return }
+      if (p.ttt) { ingestTtt(ev.pubkey, p.ttt, p.n, ev.id); return }
+      if (p.words) { ingestWords(ev.pubkey, p.words, p.n, ev.id); return }
       if (p.inv && p.inv.id && p.inv.key) {
         setDb((s) => (s.chats.some((c) => c.id === p.inv.id) ? s : { ...s, chats: [{ id: p.inv.id, key: p.inv.key, name: p.inv.name || 'Чат', type: p.inv.type === 'channel' ? 'channel' : 'group', ts: Date.now() }, ...s.chats] }))
         flash('Приглашение: «' + (p.inv.name || 'чат') + '»')
@@ -4293,6 +4309,8 @@ export default function App() {
       }
       if (!payload) return null
       if (payload.chess && isDm(chat)) { ingestChess(chat.peer, payload.chess, payload.n, ev.id); return null }
+      if (payload.ttt && isDm(chat)) { ingestTtt(chat.peer, payload.ttt, payload.n, ev.id); return null }
+      if (payload.words && isDm(chat)) { ingestWords(chat.peer, payload.words, payload.n, ev.id); return null }
       if (payload.ty || payload.call || payload.pr || payload.inv || payload.rd) return null
       setDb((s) => {
         if (s.msgs[ev.id]) return s
@@ -4506,6 +4524,147 @@ export default function App() {
     if (msg.t === 'draw') { upsertGame(msg.id, { drawOffer: true, seen: false }); flash(name + ' предлагает ничью'); return }
     if (msg.t === 'drawYes') { upsertGame(msg.id, { status: 'finished', result: '1/2-1/2', reason: 'agreement', drawOffer: false, oppRating, seen: false }); flash('Ничья'); playChessResultSound('1/2-1/2', cur.color); return }
     if (msg.t === 'drawNo') { upsertGame(msg.id, { drawOffer: false }); flash(name + ' отклонил ничью'); return }
+  }
+
+  async function sendGame(peer, key, msg, peerName) {
+    try {
+      await sendRaw({ n: dbRef.current.name || '', u: dbRef.current.username || '', ts: Date.now(), i: randomId(6), [key]: msg }, chessChat(peer, peerName))
+    } catch {}
+  }
+  function seenGame(evId) {
+    if (!evId) return false
+    if (chessSeenRef.current.has(evId)) return true
+    chessSeenRef.current.add(evId)
+    if (chessSeenRef.current.size > 400) chessSeenRef.current = new Set([...chessSeenRef.current].slice(-200))
+    return false
+  }
+
+  // ===== крестики-нолики =====
+  function startTtt(peer, peerName) {
+    if (!peer || !dbRef.current.sk) return
+    const id = 't' + randomId(8)
+    const g = { id, type: 'ttt', peer, peerName: peerName || short(peer), chatId: dmId(peer), color: 'x', board: Array(9).fill(''), turn: 'x', status: 'pending', result: null, at: Date.now(), updatedAt: Date.now(), seen: true }
+    setDb((s) => ({ ...s, games: { ...(s.games || {}), [id]: g } }))
+    sendGame(peer, 'ttt', { t: 'invite', id, color: 'x' }, peerName)
+    setModal(null); setTab('games'); setChessId(id)
+    flash('Приглашение отправлено')
+  }
+  function makeTttMove(g, cell) {
+    if (!g || g.status !== 'active' || g.turn !== g.color) return
+    const board = (g.board || Array(9).fill('')).slice()
+    if (board[cell]) return
+    board[cell] = g.color
+    const w = tttWinner(board)
+    const turn = g.color === 'x' ? 'o' : 'x'
+    let status = 'active'
+    let result = null
+    if (w) { status = 'finished'; result = w.mark }
+    upsertGame(g.id, { board, turn, status, result, seen: true })
+    sendGame(g.peer, 'ttt', { t: 'move', id: g.id, board, turn, status, result }, g.peerName)
+    sfx(w ? (result === g.color ? 'chess-win' : 'chess-draw') : 'chess-move')
+  }
+  function ingestTtt(peer, msg, peerName, evId) {
+    if (!msg || !msg.id) return
+    if (seenGame(evId)) return
+    const cur = (dbRef.current.games || {})[msg.id]
+    const name = peerName || msg.name || (cur && cur.peerName) || short(peer)
+    if (msg.t === 'invite') {
+      if (cur && cur.status && cur.status !== 'invited') return
+      const base = cur || { id: msg.id, type: 'ttt', peer, peerName: name, chatId: dmId(peer), color: msg.color === 'x' ? 'o' : 'x', board: Array(9).fill(''), turn: 'x', at: Date.now() }
+      upsertGame(msg.id, { ...base, peer, peerName: name, chatId: dmId(peer), type: 'ttt', status: 'invited', seen: false })
+      flash('Приглашение в крестики-нолики: ' + name)
+      try { beep() } catch {}
+      return
+    }
+    if (!cur) return
+    if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); flash(name + ' принял игру'); return }
+    if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); flash(name + ' отклонил игру'); return }
+    if (msg.t === 'move') {
+      if (cur.status === 'finished') return
+      upsertGame(msg.id, { board: msg.board, turn: msg.turn, status: msg.status, result: msg.result, seen: false })
+      return
+    }
+  }
+
+  // ===== игра «Слова» =====
+  function startWords(peer, peerName) {
+    if (!peer || !dbRef.current.sk) return
+    const id = 'w' + randomId(8)
+    const g = { id, type: 'words', peer, peerName: peerName || short(peer), chatId: dmId(peer), chain: [], turn: pub, status: 'pending', at: Date.now(), updatedAt: Date.now(), seen: true }
+    setDb((s) => ({ ...s, games: { ...(s.games || {}), [id]: g } }))
+    sendGame(peer, 'words', { t: 'invite', id, turn: pub }, peerName)
+    setModal(null); setTab('games'); setChessId(id)
+    flash('Приглашение отправлено')
+  }
+  function sendWord(g, w) {
+    if (!g || g.status !== 'active' || g.turn !== pub) return
+    const word = String(w || '').trim().toLowerCase()
+    if (!word) return
+    const chain = g.chain || []
+    if (chain.length) {
+      const need = String(chain[chain.length - 1].w).slice(-1).toLowerCase()
+      if (word[0] !== need) { flash('Нужно слово на «' + need.toUpperCase() + '»'); return }
+    }
+    if (chain.some((c) => c.w === word)) { flash('Это слово уже было'); return }
+    const next = [...chain, { w: word, by: pub }]
+    upsertGame(g.id, { chain: next, turn: g.peer, status: 'active', seen: true })
+    sendGame(g.peer, 'words', { t: 'word', id: g.id, w: word, chain: next, turn: g.peer }, g.peerName)
+    sfx('chess-move')
+  }
+  function endWords(g) {
+    if (!g) return
+    upsertGame(g.id, { status: 'finished', seen: true })
+    sendGame(g.peer, 'words', { t: 'end', id: g.id }, g.peerName)
+    setChessId(null)
+  }
+  function ingestWords(peer, msg, peerName, evId) {
+    if (!msg || !msg.id) return
+    if (seenGame(evId)) return
+    const cur = (dbRef.current.games || {})[msg.id]
+    const name = peerName || msg.name || (cur && cur.peerName) || short(peer)
+    if (msg.t === 'invite') {
+      if (cur && cur.status && cur.status !== 'invited') return
+      const base = cur || { id: msg.id, type: 'words', peer, peerName: name, chatId: dmId(peer), chain: [], turn: peer, at: Date.now() }
+      upsertGame(msg.id, { ...base, peer, peerName: name, chatId: dmId(peer), type: 'words', status: 'invited', turn: peer, seen: false })
+      flash('Приглашение в «Слова»: ' + name)
+      try { beep() } catch {}
+      return
+    }
+    if (!cur) return
+    if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); flash(name + ' принял игру'); return }
+    if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); flash(name + ' отклонил игру'); return }
+    if (msg.t === 'word') {
+      if (cur.status === 'finished') return
+      const chain = cur.chain || []
+      const prev = chain.length ? String(chain[chain.length - 1].w) : ''
+      const w = String(msg.w || '').toLowerCase()
+      if (!w) return
+      if (prev && w[0] !== prev.slice(-1)) return
+      if (chain.some((c) => c.w === w)) return
+      upsertGame(msg.id, { chain: [...chain, { w, by: peer }], turn: msg.turn || peer, status: 'active', seen: false })
+      return
+    }
+    if (msg.t === 'end') { upsertGame(msg.id, { status: 'finished', seen: false }); flash(name + ' завершил игру'); return }
+  }
+
+  function startByKind(peer, name) {
+    if (gameKind === 'ttt') startTtt(peer, name)
+    else if (gameKind === 'words') startWords(peer, name)
+    else startChess(peer, name)
+  }
+  function acceptGame(g) {
+    if (!g) return
+    upsertGame(g.id, { status: 'active', seen: true })
+    if (g.type === 'ttt') sendGame(g.peer, 'ttt', { t: 'accept', id: g.id }, g.peerName)
+    else if (g.type === 'words') sendGame(g.peer, 'words', { t: 'accept', id: g.id }, g.peerName)
+    else sendChess(g.peer, { t: 'accept', id: g.id }, g.peerName)
+  }
+  function declineGame(g) {
+    if (!g) return
+    upsertGame(g.id, { status: 'finished', result: 'declined', seen: true })
+    if (g.type === 'ttt') sendGame(g.peer, 'ttt', { t: 'decline', id: g.id }, g.peerName)
+    else if (g.type === 'words') sendGame(g.peer, 'words', { t: 'decline', id: g.id }, g.peerName)
+    else sendChess(g.peer, { t: 'decline', id: g.id }, g.peerName)
   }
 
   async function deleteMsg(m) {
@@ -5515,13 +5674,27 @@ export default function App() {
   }, [msgsList, pub])
 
   const games = useMemo(() => Object.values(db.games || {}), [db.games])
-  const gameInvites = games.filter((g) => g.status === 'invited')
-  const gameActive = games.filter((g) => g.status === 'active').sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-  const gamePending = games.filter((g) => g.status === 'pending')
-  const gameFinished = games.filter((g) => g.status === 'finished').sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 10)
+  const listGames = games.filter((g) => (g.type || 'chess') === gameKind)
+  const gameInvites = listGames.filter((g) => g.status === 'invited')
+  const gameActive = listGames.filter((g) => g.status === 'active').sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+  const gamePending = listGames.filter((g) => g.status === 'pending')
+  const gameFinished = listGames.filter((g) => g.status === 'finished').sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0)).slice(0, 10)
   const gamesUnseen = games.filter((g) => g.seen === false && (g.status === 'invited' || g.status === 'active')).length
   const openGame = chessId ? (db.games || {})[chessId] : null
   const gameTurn = (g) => ((g.moves || []).length % 2 === 0 ? 'w' : 'b')
+  const kindTitle = (g) => (g.type === 'ttt' ? 'крестики-нолики' : g.type === 'words' ? 'Слова' : 'шахматы')
+  const myTurnOf = (g) => {
+    if (g.status !== 'active') return false
+    if (g.type === 'ttt') return g.turn === g.color
+    if (g.type === 'words') return g.turn === pub
+    return gameTurn(g) === g.color
+  }
+  const resultForGame = (g) => {
+    if (g.result === 'declined') return { t: 'отклонено', cls: 'muted' }
+    if (g.type === 'ttt') return g.result === 'draw' ? { t: 'ничья', cls: 'draw' } : (g.result === g.color ? { t: 'победа', cls: 'win' } : { t: 'поражение', cls: 'loss' })
+    if (g.type === 'words') return { t: 'завершена', cls: 'draw' }
+    return resultFor(g)
+  }
   const gameStats = (() => {
     let w = 0, l = 0, d = 0
     for (const g of games) {
@@ -5777,15 +5950,29 @@ export default function App() {
           ) : tab === 'schedule' ? (
             <Schedule group={db.scheduleGroup || SCHED_DEFAULT_GROUP} onPick={(g) => setDb((s) => ({ ...s, scheduleGroup: g }))} />
           ) : tab === 'games' ? (
+            gameKind === 'sudoku' ? (
+              <Sudoku onClose={() => setGameKind('chess')} />
+            ) : (
             <main className="list">
               <div className="section-title">Игры</div>
+              <div className="game-switch">
+                {[['chess', 'Шахматы'], ['ttt', 'Крестики-нолики'], ['words', 'Слова'], ['sudoku', 'Судоку']].map(([k, l]) => (
+                  <button key={k} className={'chip' + (gameKind === k ? ' active' : '')} onClick={() => setGameKind(k)}>{l}</button>
+                ))}
+              </div>
+
               <div className="games-hero">
                 <div className="games-hero-icon"><Icon name="games" size={30} /></div>
-                <div className="games-hero-text"><b>Шахматы</b><span className="muted small">Ваш рейтинг · <b className="chess-rating">{myRating}</b></span></div>
+                <div className="games-hero-text">
+                  <b>{gameKind === 'chess' ? 'Шахматы' : gameKind === 'ttt' ? 'Крестики-нолики' : 'Слова'}</b>
+                  <span className="muted small">
+                    {gameKind === 'chess' ? <>Ваш рейтинг · <b className="chess-rating">{myRating}</b></> : gameKind === 'ttt' ? 'Три в ряд с другом' : 'Слово на последнюю букву'}
+                  </span>
+                </div>
                 <button className="btn small" onClick={() => setModal('chessInvite')}>Играть</button>
               </div>
 
-              {(gameStats.w + gameStats.l + gameStats.d) > 0 && (
+              {gameKind === 'chess' && (gameStats.w + gameStats.l + gameStats.d) > 0 && (
                 <div className="game-stats">
                   <div><b>{gameStats.w}</b><span className="muted small">побед</span></div>
                   <div><b>{gameStats.l}</b><span className="muted small">поражений</span></div>
@@ -5799,10 +5986,10 @@ export default function App() {
                   {gameInvites.map((g) => (
                     <div key={g.id} className="game-row invite">
                       <Avatar av={db.avatars[g.peer]} name={g.peerName} size={44} sk={db.sk} />
-                      <div className="game-meta"><b>{g.peerName}</b><span className="muted small">приглашает в шахматы</span></div>
+                      <div className="game-meta"><b>{g.peerName}</b><span className="muted small">приглашает в {kindTitle(g)}</span></div>
                       <div className="game-actions">
-                        <button className="btn small" onClick={() => { acceptChess(g); setChessId(g.id) }}>Принять</button>
-                        <button className="btn ghost small" onClick={() => declineChess(g)}>Отклонить</button>
+                        <button className="btn small" onClick={() => { acceptGame(g); setChessId(g.id) }}>Принять</button>
+                        <button className="btn ghost small" onClick={() => declineGame(g)}>Отклонить</button>
                       </div>
                     </div>
                   ))}
@@ -5811,14 +5998,14 @@ export default function App() {
 
               {gameActive.length > 0 && (
                 <>
-                  <div className="section-title">Активные партии</div>
+                  <div className="section-title">Активные</div>
                   {gameActive.map((g) => {
-                    const my = gameTurn(g) === g.color
+                    const my = myTurnOf(g)
                     return (
                       <button key={g.id} className="game-row" onClick={() => setChessId(g.id)}>
                         <Avatar av={db.avatars[g.peer]} name={g.peerName} size={44} sk={db.sk} />
-                        <div className="game-meta"><b>{g.peerName} <span className="chess-rating">{ratingOf(g)}</span></b><span className={'muted small' + (my ? ' game-my-turn' : '')}>{my ? 'Ваш ход' : 'Ход соперника'} · {g.color === 'w' ? 'вы белые' : 'вы чёрные'}</span></div>
-                        <span className="game-side">{g.color === 'w' ? '♔' : '♚'}</span>
+                        <div className="game-meta"><b>{g.peerName}</b><span className={'muted small' + (my ? ' game-my-turn' : '')}>{my ? 'Ваш ход' : 'Ход соперника'}</span></div>
+                        <span className="game-side">{g.type === 'ttt' ? (g.color === 'x' ? '✕' : '○') : g.type === 'words' ? '🔤' : (g.color === 'w' ? '♔' : '♚')}</span>
                       </button>
                     )
                   })}
@@ -5840,20 +6027,15 @@ export default function App() {
 
               {gameFinished.length > 0 && (
                 <>
-                  <div className="section-title">История матчей</div>
+                  <div className="section-title">История</div>
                   {gameFinished.map((g) => {
-                    const r = resultFor(g)
+                    const r = resultForGame(g)
                     return (
                       <button key={g.id} className="game-row" onClick={() => setChessId(g.id)}>
                         <Avatar av={db.avatars[g.peer]} name={g.peerName} size={44} sk={db.sk} />
                         <div className="game-meta">
-                          <b>{g.peerName} <span className="chess-rating">{ratingOf(g)}</span></b>
-                          <span className="muted small">
-                            {g.finishedAt ? new Date(g.finishedAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) + ' · ' : ''}
-                            {g.color === 'w' ? 'белые' : 'чёрные'} · {g.result === '1-0' ? '1–0' : g.result === '0-1' ? '0–1' : g.result === 'declined' ? '—' : '½–½'}
-                            {g.reason && g.result === '1/2-1/2' && reasonText(g.reason) ? ' · ' + reasonText(g.reason) : ''}
-                            {g.ratingDelta ? ' · ' + (g.ratingDelta > 0 ? '+' : '') + g.ratingDelta : ''}
-                          </span>
+                          <b>{g.peerName}</b>
+                          <span className="muted small">{g.finishedAt ? new Date(g.finishedAt).toLocaleDateString('ru-RU', { day: 'numeric', month: 'short' }) + ' · ' : ''}{kindTitle(g)}</span>
                         </div>
                         <span className={'game-result ' + r.cls}>{r.t}</span>
                       </button>
@@ -5862,15 +6044,16 @@ export default function App() {
                 </>
               )}
 
-              {games.length === 0 && (
+              {listGames.length === 0 && (
                 <div className="empty">
                   <div className="empty-icon"><Icon name="games" size={38} /></div>
                   <h2>Пока нет партий</h2>
-                  <p className="muted">Пригласи друга из своих чатов сыграть в шахматы.</p>
-                  <button className="btn" onClick={() => setModal('chessInvite')}>Новая партия</button>
+                  <p className="muted">Пригласи друга из своих чатов.</p>
+                  <button className="btn" onClick={() => setModal('chessInvite')}>Новая игра</button>
                 </div>
               )}
             </main>
+            )
           ) : (
             <Weather />
           )}
@@ -5912,7 +6095,7 @@ export default function App() {
             </div>
           )}
 
-          <main className="messages" ref={messagesRef} onScroll={() => { const el = messagesRef.current; if (!el) return; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 220); if (el.scrollTop < 80) loadOlder() }}>
+          <main className={'messages wp-' + (db.wallpaperId || 'default')} ref={messagesRef} onScroll={() => { const el = messagesRef.current; if (!el) return; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 220); if (el.scrollTop < 80) loadOlder() }}>
             {loadingOlder && <div className="older">загрузка истории…</div>}
             {messages.length === 0 && (
               <div className="hint">
@@ -6462,8 +6645,8 @@ export default function App() {
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, animations: s.animations === false }))}>
                     <span>Анимации</span><span className="settings-value">{db.animations === false ? 'выкл' : 'вкл'}</span>
                   </button>
-                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, wallpaper: s.wallpaper === false }))}>
-                    <span>Фон чата</span><span className="settings-value">{db.wallpaper === false ? 'выкл' : 'вкл'}</span>
+                  <button className="settings-row" onClick={() => setModal('wallpaper')}>
+                    <span>Обои чата</span><span className="settings-value">выбрать</span>
                   </button>
                 </div>
                 <div className="settings-group">
@@ -6533,19 +6716,21 @@ export default function App() {
 
             {modal === 'chessInvite' && (
               <>
-                <h3>Пригласить в шахматы</h3>
-                <p className="muted small">Выбери цвет и человека из своих чатов.</p>
-                <div className="color-chips">
-                  <button className={'chip' + (chessColor === 'w' ? ' active' : '')} onClick={() => setChessColor('w')}>Белые</button>
-                  <button className={'chip' + (chessColor === 'b' ? ' active' : '')} onClick={() => setChessColor('b')}>Чёрные</button>
-                  <button className={'chip' + (chessColor === 'r' ? ' active' : '')} onClick={() => setChessColor('r')}>Случайно</button>
-                </div>
+                <h3>{gameKind === 'chess' ? 'Пригласить в шахматы' : gameKind === 'ttt' ? 'Крестики-нолики' : 'Игра «Слова»'}</h3>
+                <p className="muted small">{gameKind === 'chess' ? 'Выбери цвет и человека из своих чатов.' : 'Выбери человека из своих чатов.'}</p>
+                {gameKind === 'chess' && (
+                  <div className="color-chips">
+                    <button className={'chip' + (chessColor === 'w' ? ' active' : '')} onClick={() => setChessColor('w')}>Белые</button>
+                    <button className={'chip' + (chessColor === 'b' ? ' active' : '')} onClick={() => setChessColor('b')}>Чёрные</button>
+                    <button className={'chip' + (chessColor === 'r' ? ' active' : '')} onClick={() => setChessColor('r')}>Случайно</button>
+                  </div>
+                )}
                 {contacts.length === 0 ? (
                   <p className="muted small">Пока нет контактов — начни с кем-нибудь переписку.</p>
                 ) : (
                   <div className="contact-pick">
                     {contacts.map(([p, n]) => (
-                      <button key={p} className="contact-row" onClick={() => startChess(p, n)}>
+                      <button key={p} className="contact-row" onClick={() => startByKind(p, n)}>
                         <Avatar av={db.avatars[p]} name={n} size={38} sk={db.sk} />
                         <span>{n}</span>
                         <Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} />
@@ -6553,6 +6738,23 @@ export default function App() {
                     ))}
                   </div>
                 )}
+              </>
+            )}
+
+            {modal === 'wallpaper' && (
+              <>
+                <h3>Обои чата</h3>
+                <div className="wp-grid">
+                  {WALLPAPERS.map((w) => (
+                    <button
+                      key={w.id}
+                      className={'wp-item wp-' + w.id + ((db.wallpaperId || 'default') === w.id ? ' active' : '')}
+                      onClick={() => { setDb((s) => ({ ...s, wallpaperId: w.id, wallpaper: true })); setModal(null) }}
+                    >
+                      <span className="wp-check">{w.name}</span>
+                    </button>
+                  ))}
+                </div>
               </>
             )}
 
@@ -6792,16 +6994,20 @@ export default function App() {
         </div>
       )}
 
-      {openGame && (
-        <ChessBoard
-          key={openGame.id}
-          game={{ ...openGame, myName: db.name || 'Вы', myRating, oppRating: ratingOf(openGame), evalShare: evalById[openGame.id]?.share, evalCp: evalById[openGame.id]?.cp, evalBusy: evalById[openGame.id]?.busy }}
-          onMove={(mv) => makeChessMove(openGame, mv)}
-          onResign={() => resignChess(openGame)}
-          onDraw={(a) => drawChess(openGame, a)}
-          onClose={() => setChessId(null)}
-        />
-      )}
+      {openGame && (openGame.type === 'ttt'
+        ? <TicTacToe key={openGame.id} game={openGame} onMove={(cell) => makeTttMove(openGame, cell)} onClose={() => setChessId(null)} />
+        : openGame.type === 'words'
+          ? <Words key={openGame.id} game={openGame} me={pub} onSend={(w) => sendWord(openGame, w)} onEnd={() => endWords(openGame)} onClose={() => setChessId(null)} />
+          : (
+            <ChessBoard
+              key={openGame.id}
+              game={{ ...openGame, myName: db.name || 'Вы', myRating, oppRating: ratingOf(openGame), evalShare: evalById[openGame.id]?.share, evalCp: evalById[openGame.id]?.cp, evalBusy: evalById[openGame.id]?.busy }}
+              onMove={(mv) => makeChessMove(openGame, mv)}
+              onResign={() => resignChess(openGame)}
+              onDraw={(a) => drawChess(openGame, a)}
+              onClose={() => setChessId(null)}
+            />
+          ))}
 
       {stickerOpen && (
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setStickerOpen(false) }}>
