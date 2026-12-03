@@ -1,5 +1,6 @@
 /* ============ Messenger — modern Telegram-like dark UI ============ */
 :root {
+  color-scheme: dark;
   --bg: #0e1621;
   --bg2: #121d29;
   --panel: #17212b;
