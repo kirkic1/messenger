@@ -34,11 +34,14 @@ export default function Music({ playlists, onPlaylists }) {
   const [openPl, setOpenPl] = useState(null)
   const [newName, setNewName] = useState('')
   const [pickFor, setPickFor] = useState(null)
+  const [preview, setPreview] = useState(false)
   const audioRef = useRef(null)
   const idxRef = useRef(idx)
   const queueRef = useRef(queue)
+  const previewRef = useRef(false)
   idxRef.current = idx
   queueRef.current = queue
+  previewRef.current = preview
 
   const cur = idx >= 0 ? queue[idx] : null
 
@@ -57,23 +60,49 @@ export default function Music({ playlists, onPlaylists }) {
     const onEnd = () => goNext()
     const onPlay = () => setPlaying(true)
     const onPause = () => setPlaying(false)
+    // If the full track cannot be fetched, fall back to a 30s Deezer preview,
+    // otherwise skip to the next track.
+    const onErr = async () => {
+      const t = queueRef.current[idxRef.current]
+      if (t && t.yt && !previewRef.current) {
+        try {
+          const term = ((t.title || '') + ' ' + (t.artist || t.author || '')).trim()
+          const r = await fetch(WORKER + '/itunes?term=' + encodeURIComponent(term))
+          const d = await r.json()
+          const hit = (d.results || [])[0]
+          if (hit && hit.url) {
+            previewRef.current = true
+            setPreview(true)
+            a.src = hit.url
+            a.currentTime = 0
+            a.play().catch(() => {})
+            return
+          }
+        } catch {}
+      }
+      goNext()
+    }
     a.addEventListener('timeupdate', onTime)
     a.addEventListener('loadedmetadata', onMeta)
     a.addEventListener('ended', onEnd)
     a.addEventListener('play', onPlay)
     a.addEventListener('pause', onPause)
+    a.addEventListener('error', onErr)
     return () => {
       a.removeEventListener('timeupdate', onTime)
       a.removeEventListener('loadedmetadata', onMeta)
       a.removeEventListener('ended', onEnd)
       a.removeEventListener('play', onPlay)
       a.removeEventListener('pause', onPause)
+      a.removeEventListener('error', onErr)
     }
   }, [])
 
   useEffect(() => {
     const a = audioRef.current
     if (!a) return
+    previewRef.current = false
+    setPreview(false)
     const t = withUrl(cur)
     if (t && t.url) { a.src = t.url; a.currentTime = 0; setPos(0); setDur(0); a.play().catch(() => {}) }
     else { try { a.pause() } catch {}; a.removeAttribute('src') }
@@ -264,6 +293,7 @@ export default function Music({ playlists, onPlaylists }) {
             <div className="music-p-meta">
               <b>{cur.title}</b>
               <span className="muted small">{cur.author || cur.artist}</span>
+              {preview ? <span className="muted small">Фрагмент 30 сек — полная версия недоступна</span> : null}
               <div className="music-prog">
                 <span className="music-times">{fmt(pos)}</span>
                 <input className="music-seek" type="range" min="0" max="1000" value={dur ? Math.round((pos / dur) * 1000) : 0} onChange={seek} />
