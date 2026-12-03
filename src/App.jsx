@@ -121,6 +121,7 @@ const normalize = (d) => {
     outbox: d.outbox || [],
     unread: d.unread || {},
     hidden: d.hidden || [],
+    blocked: d.blocked || [],
     games: d.games || {},
     ratings: d.ratings || {},
     hideNy: d.hideNy === true,
@@ -1771,7 +1772,7 @@ function MediaItem({ at, sk, onPhoto, onVnote }) {
 }
 
 export default function App() {
-  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], games: {}, ratings: {}, avatars: {}, avatar: null, sound: true, notify: true, drafts: {} })
+  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], blocked: [], games: {}, ratings: {}, avatars: {}, avatar: null, sound: true, notify: true, drafts: {} })
   const [view, setView] = useState('list')
   const [tab, setTab] = useState('chats')
   const [updateInfo, setUpdateInfo] = useState(null)
@@ -4222,9 +4223,11 @@ export default function App() {
     try {
       const p = JSON.parse(await nip04Decrypt(sk, ev.pubkey, ev.content))
       if (ev.pubkey === pub && !p.call) return
-      if (p.chess) { ingestChess(ev.pubkey, p.chess, p.n, ev.id); return }
-      if (p.ttt) { ingestTtt(ev.pubkey, p.ttt, p.n, ev.id); return }
-      if (p.words) { ingestWords(ev.pubkey, p.words, p.n, ev.id); return }
+      if (ev.pubkey !== pub && (dbRef.current.blocked || []).includes(ev.pubkey)) return
+      const q = (Date.now() / 1000 - (ev.created_at || 0)) > 180
+      if (p.chess) { ingestChess(ev.pubkey, p.chess, p.n, ev.id, q); return }
+      if (p.ttt) { ingestTtt(ev.pubkey, p.ttt, p.n, ev.id, q); return }
+      if (p.words) { ingestWords(ev.pubkey, p.words, p.n, ev.id, q); return }
       if (p.inv && p.inv.id && p.inv.key) {
         setDb((s) => (s.chats.some((c) => c.id === p.inv.id) ? s : { ...s, chats: [{ id: p.inv.id, key: p.inv.key, name: p.inv.name || 'Чат', type: p.inv.type === 'channel' ? 'channel' : 'group', ts: Date.now() }, ...s.chats] }))
         flash('Приглашение: «' + (p.inv.name || 'чат') + '»')
@@ -4308,9 +4311,11 @@ export default function App() {
         if (!payload || (payload.g && payload.g !== chat.id)) return null
       }
       if (!payload) return null
-      if (payload.chess && isDm(chat)) { ingestChess(chat.peer, payload.chess, payload.n, ev.id); return null }
-      if (payload.ttt && isDm(chat)) { ingestTtt(chat.peer, payload.ttt, payload.n, ev.id); return null }
-      if (payload.words && isDm(chat)) { ingestWords(chat.peer, payload.words, payload.n, ev.id); return null }
+      if (ev.pubkey !== pub && (dbRef.current.blocked || []).includes(ev.pubkey)) return null
+      const qg = (Date.now() / 1000 - (ev.created_at || 0)) > 180
+      if (payload.chess && isDm(chat)) { ingestChess(chat.peer, payload.chess, payload.n, ev.id, qg); return null }
+      if (payload.ttt && isDm(chat)) { ingestTtt(chat.peer, payload.ttt, payload.n, ev.id, qg); return null }
+      if (payload.words && isDm(chat)) { ingestWords(chat.peer, payload.words, payload.n, ev.id, qg); return null }
       if (payload.ty || payload.call || payload.pr || payload.inv || payload.rd) return null
       setDb((s) => {
         if (s.msgs[ev.id]) return s
@@ -4475,13 +4480,9 @@ export default function App() {
   }
 
   // Handle a chess payload received in a DM (live subscription, relay or worker queue).
-  function ingestChess(peer, msg, peerName, evId) {
+  function ingestChess(peer, msg, peerName, evId, quiet) {
     if (!msg || !msg.id) return
-    if (evId) {
-      if (chessSeenRef.current.has(evId)) return
-      chessSeenRef.current.add(evId)
-      if (chessSeenRef.current.size > 400) chessSeenRef.current = new Set([...chessSeenRef.current].slice(-200))
-    }
+    if (seenGame(evId)) return
     if (msg.r && peer && dbRef.current.ratings?.[peer] !== msg.r) {
       setDb((s) => ({ ...s, ratings: { ...(s.ratings || {}), [peer]: msg.r } }))
     }
@@ -4492,13 +4493,12 @@ export default function App() {
       if (cur && cur.status && cur.status !== 'invited') return
       const base = cur || { id: msg.id, peer, peerName: name, chatId: dmId(peer), color: msg.color === 'w' ? 'b' : 'w', moves: [], fen: msg.fen || new Chess().fen(), at: Date.now() }
       upsertGame(msg.id, { ...base, peer, peerName: name, chatId: dmId(peer), oppRating, status: 'invited', seen: false })
-      flash('Приглашение в шахматы: ' + name)
-      try { beep() } catch {}
+      if (!quiet) { flash('Приглашение в шахматы: ' + name); try { beep() } catch {} }
       return
     }
     if (!cur) return
-    if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); flash(name + ' принял игру'); return }
-    if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); flash(name + ' отклонил игру'); return }
+    if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); if (!quiet) flash(name + ' принял игру'); return }
+    if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); if (!quiet) flash(name + ' отклонил игру'); return }
     if (msg.t === 'move') {
       if (cur.status === 'finished') return
       // Never let a stale or duplicate move message roll the position back.
@@ -4507,23 +4507,24 @@ export default function App() {
       try { for (const m of (msg.moves || [])) chess.move({ from: m.from, to: m.to, ...(m.promotion ? { promotion: m.promotion } : {}) }) } catch { return }
       const info = endInfo(chess)
       upsertGame(msg.id, { moves: msg.moves || [], fen: chess.fen(), status: info.status, result: info.result, reason: info.reason, oppRating, drawOffer: false, seen: false })
-      const hist = chess.history({ verbose: true })
-      const lastMv = hist[hist.length - 1]
-      sfx(lastMv && lastMv.captured ? 'chess-capture' : 'chess-move')
-      if (info.status === 'finished') playChessResultSound(info.result, cur.color)
-      else if (chess.isCheck()) setTimeout(() => sfx('chess-check'), 130)
+      if (!quiet) {
+        const hist = chess.history({ verbose: true })
+        const lastMv = hist[hist.length - 1]
+        sfx(lastMv && lastMv.captured ? 'chess-capture' : 'chess-move')
+        if (info.status === 'finished') playChessResultSound(info.result, cur.color)
+        else if (chess.isCheck()) setTimeout(() => sfx('chess-check'), 130)
+      }
       return
     }
     if (msg.t === 'resign') {
       const result = msg.result || (cur.color === 'w' ? '0-1' : '1-0')
       upsertGame(msg.id, { status: 'finished', result, reason: 'resign', oppRating, seen: false })
-      flash(name + ' сдался')
-      playChessResultSound(result, cur.color)
+      if (!quiet) { flash(name + ' сдался'); playChessResultSound(result, cur.color) }
       return
     }
-    if (msg.t === 'draw') { upsertGame(msg.id, { drawOffer: true, seen: false }); flash(name + ' предлагает ничью'); return }
-    if (msg.t === 'drawYes') { upsertGame(msg.id, { status: 'finished', result: '1/2-1/2', reason: 'agreement', drawOffer: false, oppRating, seen: false }); flash('Ничья'); playChessResultSound('1/2-1/2', cur.color); return }
-    if (msg.t === 'drawNo') { upsertGame(msg.id, { drawOffer: false }); flash(name + ' отклонил ничью'); return }
+    if (msg.t === 'draw') { upsertGame(msg.id, { drawOffer: true, seen: false }); if (!quiet) flash(name + ' предлагает ничью'); return }
+    if (msg.t === 'drawYes') { upsertGame(msg.id, { status: 'finished', result: '1/2-1/2', reason: 'agreement', drawOffer: false, oppRating, seen: false }); if (!quiet) { flash('Ничья'); playChessResultSound('1/2-1/2', cur.color) } return }
+    if (msg.t === 'drawNo') { upsertGame(msg.id, { drawOffer: false }); if (!quiet) flash(name + ' отклонил ничью'); return }
   }
 
   async function sendGame(peer, key, msg, peerName) {
@@ -4536,6 +4537,16 @@ export default function App() {
     if (chessSeenRef.current.has(evId)) return true
     chessSeenRef.current.add(evId)
     if (chessSeenRef.current.size > 400) chessSeenRef.current = new Set([...chessSeenRef.current].slice(-200))
+    // Persist across launches so replayed relay events are not handled (and flashed) again.
+    try {
+      const key = 'ms.gameSeen.' + pub
+      let arr = JSON.parse(localStorage.getItem(key) || '[]')
+      if (!Array.isArray(arr)) arr = []
+      if (arr.includes(evId)) return true
+      arr.push(evId)
+      if (arr.length > 300) arr = arr.slice(-200)
+      localStorage.setItem(key, JSON.stringify(arr))
+    } catch {}
     return false
   }
 
@@ -4563,7 +4574,7 @@ export default function App() {
     sendGame(g.peer, 'ttt', { t: 'move', id: g.id, board, turn, status, result }, g.peerName)
     sfx(w ? (result === g.color ? 'chess-win' : 'chess-draw') : 'chess-move')
   }
-  function ingestTtt(peer, msg, peerName, evId) {
+  function ingestTtt(peer, msg, peerName, evId, quiet) {
     if (!msg || !msg.id) return
     if (seenGame(evId)) return
     const cur = (dbRef.current.games || {})[msg.id]
@@ -4572,13 +4583,12 @@ export default function App() {
       if (cur && cur.status && cur.status !== 'invited') return
       const base = cur || { id: msg.id, type: 'ttt', peer, peerName: name, chatId: dmId(peer), color: msg.color === 'x' ? 'o' : 'x', board: Array(9).fill(''), turn: 'x', at: Date.now() }
       upsertGame(msg.id, { ...base, peer, peerName: name, chatId: dmId(peer), type: 'ttt', status: 'invited', seen: false })
-      flash('Приглашение в крестики-нолики: ' + name)
-      try { beep() } catch {}
+      if (!quiet) { flash('Приглашение в крестики-нолики: ' + name); try { beep() } catch {} }
       return
     }
     if (!cur) return
-    if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); flash(name + ' принял игру'); return }
-    if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); flash(name + ' отклонил игру'); return }
+    if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); if (!quiet) flash(name + ' принял игру'); return }
+    if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); if (!quiet) flash(name + ' отклонил игру'); return }
     if (msg.t === 'move') {
       if (cur.status === 'finished') return
       upsertGame(msg.id, { board: msg.board, turn: msg.turn, status: msg.status, result: msg.result, seen: false })
@@ -4617,7 +4627,7 @@ export default function App() {
     sendGame(g.peer, 'words', { t: 'end', id: g.id }, g.peerName)
     setChessId(null)
   }
-  function ingestWords(peer, msg, peerName, evId) {
+  function ingestWords(peer, msg, peerName, evId, quiet) {
     if (!msg || !msg.id) return
     if (seenGame(evId)) return
     const cur = (dbRef.current.games || {})[msg.id]
@@ -4626,13 +4636,12 @@ export default function App() {
       if (cur && cur.status && cur.status !== 'invited') return
       const base = cur || { id: msg.id, type: 'words', peer, peerName: name, chatId: dmId(peer), chain: [], turn: peer, at: Date.now() }
       upsertGame(msg.id, { ...base, peer, peerName: name, chatId: dmId(peer), type: 'words', status: 'invited', turn: peer, seen: false })
-      flash('Приглашение в «Слова»: ' + name)
-      try { beep() } catch {}
+      if (!quiet) { flash('Приглашение в «Слова»: ' + name); try { beep() } catch {} }
       return
     }
     if (!cur) return
-    if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); flash(name + ' принял игру'); return }
-    if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); flash(name + ' отклонил игру'); return }
+    if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); if (!quiet) flash(name + ' принял игру'); return }
+    if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); if (!quiet) flash(name + ' отклонил игру'); return }
     if (msg.t === 'word') {
       if (cur.status === 'finished') return
       const chain = cur.chain || []
@@ -4644,7 +4653,7 @@ export default function App() {
       upsertGame(msg.id, { chain: [...chain, { w, by: peer }], turn: msg.turn || peer, status: 'active', seen: false })
       return
     }
-    if (msg.t === 'end') { upsertGame(msg.id, { status: 'finished', seen: false }); flash(name + ' завершил игру'); return }
+    if (msg.t === 'end') { upsertGame(msg.id, { status: 'finished', seen: false }); if (!quiet) flash(name + ' завершил игру'); return }
   }
 
   function startByKind(peer, name) {
@@ -4665,6 +4674,17 @@ export default function App() {
     if (g.type === 'ttt') sendGame(g.peer, 'ttt', { t: 'decline', id: g.id }, g.peerName)
     else if (g.type === 'words') sendGame(g.peer, 'words', { t: 'decline', id: g.id }, g.peerName)
     else sendChess(g.peer, { t: 'decline', id: g.id }, g.peerName)
+  }
+
+  function toggleBlock(pubkey) {
+    if (!pubkey) return
+    const was = (dbRef.current.blocked || []).includes(pubkey)
+    setDb((s) => {
+      const b = new Set(s.blocked || [])
+      if (was) b.delete(pubkey); else b.add(pubkey)
+      return { ...s, blocked: [...b] }
+    })
+    flash(was ? 'Пользователь разблокирован' : 'Пользователь заблокирован')
   }
 
   async function deleteMsg(m) {
@@ -5580,6 +5600,7 @@ export default function App() {
   // longer rescans the whole message store on every keystroke.
   const msgsList = useMemo(() => Object.values(db.msgs), [db.msgs])
   const hidden = useMemo(() => new Set(db.hidden || []), [db.hidden])
+  const blockedSet = useMemo(() => new Set(db.blocked || []), [db.blocked])
   const chatMsgs = useMemo(() => msgsList.filter((m) => m.chatId === activeId), [msgsList, activeId])
 
   const activeDerived = useMemo(() => {
@@ -5595,7 +5616,7 @@ export default function App() {
     }
     const pinnedId = pinEvents.sort((a, b) => (b.at || 0) - (a.at || 0))[0]?.pin || ''
     const messages = chatMsgs
-      .filter((m) => !isControl(m) && !deleted.has(m.id) && !hidden.has(m.id))
+      .filter((m) => !isControl(m) && !deleted.has(m.id) && !hidden.has(m.id) && !blockedSet.has(m.pub))
       .map((m) => (edits[m.id] ? { ...m, x: edits[m.id].x, edited: true } : m))
       .sort((a, b) => (a.at || 0) - (b.at || 0))
     const pinnedMsg = messages.find((m) => m.id === pinnedId) || null
@@ -5625,7 +5646,7 @@ export default function App() {
       if (idx > maxReadIdx) maxReadIdx = idx
     }
     return { messages, pinnedMsg, reactions, memberMap, members: [...memberMap.entries()], maxReadIdx }
-  }, [chatMsgs, hidden, pub, db.name])
+  }, [chatMsgs, hidden, blockedSet, pub, db.name])
   const { messages, pinnedMsg, reactions, memberMap, members, maxReadIdx } = activeDerived
 
   // Animate only messages that arrive while the chat is open, not the whole history on open.
@@ -6095,6 +6116,12 @@ export default function App() {
             </div>
           )}
 
+          {isDm(active) && blockedSet.has(active.peer) && (
+            <div className="blocked-banner">
+              <span>Вы заблокировали этого пользователя — его сообщения скрыты.</span>
+              <button className="link" onClick={() => toggleBlock(active.peer)}>Разблокировать</button>
+            </div>
+          )}
           <main className={'messages wp-' + (db.wallpaperId || 'default')} ref={messagesRef} onScroll={() => { const el = messagesRef.current; if (!el) return; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 220); if (el.scrollTop < 80) loadOlder() }}>
             {loadingOlder && <div className="older">загрузка истории…</div>}
             {messages.length === 0 && (
@@ -6467,6 +6494,7 @@ export default function App() {
                 <button className="btn wide" onClick={() => { startDm(profileUser.pub, profileUser.name); setModal(null) }}>Написать</button>
                 <button className="btn ghost wide" onClick={() => { startDm(profileUser.pub, profileUser.name); startCall(false, profileUser.pub, profileUser.name); setModal(null) }}>Позвонить</button>
                 <button className="btn ghost wide" onClick={() => { startDm(profileUser.pub, profileUser.name); startCall(true, profileUser.pub, profileUser.name); setModal(null) }}>Видеозвонок</button>
+                <button className="btn ghost wide" onClick={() => { toggleBlock(profileUser.pub) }}>{(db.blocked || []).includes(profileUser.pub) ? '🔓 Разблокировать' : '🚫 Заблокировать'}</button>
               </>
             )}
 
