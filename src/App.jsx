@@ -14,6 +14,7 @@ import { Capacitor, registerPlugin } from '@capacitor/core'
 
 const Perms = registerPlugin('Perms')
 const NativeGallery = registerPlugin('Gallery')
+const HomeWidget = registerPlugin('Widget')
 
 const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭', '😡', '🥳', '🔥', '❤️', '👍', '👎', '🎉', '🐱', '🐶', '🦊', '🐻', '🍕', '☕', '⚽', '🎮', '💯', '🤝', '🙏', '💪', '✨', '💩', '🤡']
 
@@ -817,6 +818,32 @@ function Schedule({ group, onPick }) {
     const a = normGroup(e.group), b = normGroup(myGroup)
     return a && b && (a === b || a.startsWith(b) || b.startsWith(a))
   })
+
+  // Push today's schedule + changes to the home-screen widget (native only).
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform() || !data || !data.length) return
+    try {
+      const today = new Date().toDateString()
+      const day = data.find((d) => new Date(d.date).toDateString() === today) || data[0]
+      const d = new Date(day.date)
+      const wd = d.toLocaleDateString('ru-RU', { weekday: 'long' }).toLowerCase()
+      const lines = [d.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })]
+      const lessons = [...(day.lessons || [])].sort((a, b) => (a.order || 0) - (b.order || 0))
+      if (!lessons.length) lines.push('Занятий нет')
+      for (const l of lessons) {
+        const time = l.startTime ? l.startTime.slice(0, 5) + '–' + (l.endTime || '').slice(0, 5) : ''
+        lines.push(`${l.order || ''}. ${time} ${l.title || ''}${l.cabinet ? ' · ' + l.cabinet : ''}`.replace(/\s+/g, ' ').trim())
+      }
+      const chg = groupChanges.filter((e) => e.weekday && wd.startsWith(e.weekday))
+      if (chg.length) {
+        lines.push('')
+        lines.push('🔔 Изменения:')
+        for (const e of chg) lines.push(`${e.pair || ''} ${e.subject || ''}${e.cabinet ? ' · каб. ' + e.cabinet : ''}`.replace(/\s+/g, ' ').trim())
+      }
+      HomeWidget.setSchedule({ title: 'Расписание · ' + (myGroup || ''), text: lines.join('\n') }).catch(() => {})
+    } catch {}
+  }, [data, vkChanges, myGroup])
+
   const changesCard = groupChanges.length > 0 ? (
     <div className="chg-card">
       <div className="chg-head">🔔 Изменения для {myGroup}</div>

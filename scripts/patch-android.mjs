@@ -4,6 +4,14 @@ const dir = 'android/app/src/main/java/com/kirkic1/messenger'
 mkdirSync(dir, { recursive: true })
 copyFileSync('android-config/PermsPlugin.java', dir + '/PermsPlugin.java')
 copyFileSync('android-config/GalleryPlugin.java', dir + '/GalleryPlugin.java')
+copyFileSync('android-config/WidgetPlugin.java', dir + '/WidgetPlugin.java')
+copyFileSync('android-config/ScheduleWidget.java', dir + '/ScheduleWidget.java')
+
+// Home-screen widget resources.
+mkdirSync('android/app/src/main/res/layout', { recursive: true })
+copyFileSync('android-config/widget_schedule.xml', 'android/app/src/main/res/layout/widget_schedule.xml')
+mkdirSync('android/app/src/main/res/xml', { recursive: true })
+copyFileSync('android-config/widget_info.xml', 'android/app/src/main/res/xml/widget_info.xml')
 
 const mainActivity = `package com.kirkic1.messenger;
 
@@ -20,6 +28,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(PermsPlugin.class);
         registerPlugin(GalleryPlugin.class);
+        registerPlugin(WidgetPlugin.class);
         super.onCreate(savedInstanceState);
         handleIntent(getIntent());
     }
@@ -92,6 +101,26 @@ try {
   }
 } catch (e) {
   console.log('manifest patch failed:', e.message)
+}
+
+// Register the home-screen schedule widget.
+try {
+  const manifestPath = 'android/app/src/main/AndroidManifest.xml'
+  let m = readFileSync(manifestPath, 'utf8')
+  if (!m.includes('ScheduleWidget')) {
+    const receiver = `    <receiver android:name=".ScheduleWidget" android:exported="false">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info" />
+    </receiver>
+`
+    m = m.replace('</application>', receiver + '  </application>')
+    writeFileSync(manifestPath, m)
+    console.log('ScheduleWidget added to manifest')
+  }
+} catch (e) {
+  console.log('widget manifest patch failed:', e.message)
 }
 
 const mipmaps = { mdpi: 48, hdpi: 72, xhdpi: 96, xxhdpi: 144, xxxhdpi: 192 }
