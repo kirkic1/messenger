@@ -1361,6 +1361,8 @@ input, textarea { outline: none; }
 .music-pl:active { transform: scale(.97); }
 .music-pl-cover { width: 100%; aspect-ratio: 1; border-radius: 12px; background: linear-gradient(135deg, var(--accent), var(--accent2)); display: flex; align-items: center; justify-content: center; color: #fff; margin-bottom: 6px; }
 .music-pl-cover.like { background: linear-gradient(135deg, #ff5c8a, #ff8fb0); }
+.music-pl-cover.dl { background: linear-gradient(135deg, #22c55e, #4ade80); }
+.music-row .dl.on { color: #4ade80; }
 .music-newpl { display: flex; gap: 8px; margin: 8px 0; }
 .music-newpl .field { flex: 1; }
 .music-pl-head { display: flex; align-items: center; gap: 10px; padding: 8px 0; }

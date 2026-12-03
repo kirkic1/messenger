@@ -24,6 +24,9 @@ const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭'
 // Open schedule API for ТКПСТ (Tyumen). Public, CORS-enabled.
 const SCHED_API = 'https://api.thisishyum.ru/schedule_api/tyumen'
 const SCHED_DEFAULT_GROUP = { id: 189, name: 'ЭМС-26-3', campus: 'Луначарского 1 курс' }
+// Local cache so the schedule shows instantly and only refreshes when it changes.
+const lsGetJSON = (k) => { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } }
+const lsSetJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }
 // Creator account (gets the extra "Создатель" tools).
 const CREATOR = 'e8c83e19b47d9b2babb81cbfb5e1bedd89777f624b1de6f6e915ce22c5fb6521'
 
@@ -795,39 +798,52 @@ function Schedule({ group, onPick }) {
       const first = docs.find((d) => d.ext === 'docx') || docs[0]
       if (first) openDoc(first)
       // Parse the changes list (docx) into structured rows for the schedule.
+      let changes = []
       const docxDoc = docs.find((d) => d.ext === 'docx')
       if (docxDoc) {
         try {
           const r2 = await fetch(WORKER + '/vk/doc?url=' + encodeURIComponent(docxDoc.url))
-          if (r2.ok) setVkChanges(parseVkChanges(await docxXml(await r2.arrayBuffer())))
+          if (r2.ok) { changes = parseVkChanges(await docxXml(await r2.arrayBuffer())); setVkChanges(changes) }
         } catch {}
       }
+      lsSetJSON('sched.vk.v1', { at: Date.now(), docs, changes })
     } catch { setVkErr('Не удалось загрузить список изменений') }
     setVkBusy(false)
   }
-  useEffect(() => { loadTopic() }, [])
+  useEffect(() => {
+    const cached = lsGetJSON('sched.vk.v1')
+    if (cached) {
+      if (Array.isArray(cached.docs) && cached.docs.length) setVkDocs(cached.docs)
+      if (Array.isArray(cached.changes) && cached.changes.length) setVkChanges(cached.changes)
+    }
+    loadTopic()
+  }, [])
 
   useEffect(() => {
-    if (campuses) return
+    const cached = lsGetJSON('sched.campuses.v1')
+    if (cached && Array.isArray(cached.data)) setCampuses(cached.data)
     let dead = false
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), 12000)
     fetch(`${SCHED_API}/colleges/1/campuses`, { signal: ctrl.signal })
       .then((r) => r.json())
-      .then((c) => { if (!dead) setCampuses(Array.isArray(c) ? c : []) })
-      .catch(() => { if (!dead) setCampuses([]) })
+      .then((c) => { if (!dead) { const arr = Array.isArray(c) ? c : []; setCampuses(arr); lsSetJSON('sched.campuses.v1', { at: Date.now(), data: arr }) } })
+      .catch(() => { if (!dead && !(cached && cached.data)) setCampuses([]) })
       .finally(() => clearTimeout(timer))
     return () => { dead = true; clearTimeout(timer); ctrl.abort() }
-  }, [campuses])
+  }, [])
 
   useEffect(() => {
     if (!group) return
+    const key = 'sched.v1.' + group.id + '.' + week
+    const cached = lsGetJSON(key)
     let dead = false
-    setLoading(true); setErr(''); setData(null)
+    if (cached && Array.isArray(cached.data)) { setData(cached.data); setLoading(false); setErr('') }
+    else { setLoading(true); setErr(''); setData(null) }
     fetch(`${SCHED_API}/groups/${group.id}/schedules?week=${week}`)
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('http ' + r.status))))
-      .then((d) => { if (!dead) { setData(Array.isArray(d) ? d : []); setLoading(false) } })
-      .catch(() => { if (!dead) { setErr('Не удалось загрузить расписание'); setLoading(false) } })
+      .then((d) => { if (!dead) { const arr = Array.isArray(d) ? d : []; setData(arr); setLoading(false); lsSetJSON(key, { at: Date.now(), data: arr }) } })
+      .catch(() => { if (!dead && !(cached && cached.data)) { setErr('Не удалось загрузить расписание'); setLoading(false) } })
     return () => { dead = true }
   }, [group && group.id, week])
 

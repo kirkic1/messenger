@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import Hls from 'hls.js'
 import Icon from './Icons'
 import { WORKER } from './push'
+import { saveDownload, listDownloads, getDownloadBlob, removeDownload } from './musicStore'
 
 const fmt = (s) => {
   s = Math.max(0, Math.floor(s || 0))
@@ -14,6 +15,35 @@ const withUrl = (t) => {
   if (t.url) return t
   if (t.yt) return { ...t, url: WORKER + '/yt/audio?id=' + encodeURIComponent(t.yt) }
   return t
+}
+const canDownload = (t) => !!(t && (t.sc || t.yt))
+
+async function thumbDataUrl(thumb) {
+  try {
+    if (!thumb) return ''
+    const url = /ytimg\.com|sndcdn\.com/.test(thumb) ? WORKER + '/img?u=' + encodeURIComponent(thumb) : thumb
+    const r = await fetch(url)
+    if (!r.ok) return ''
+    const b = await r.blob()
+    if (b.size > 250000) return ''
+    return await new Promise((res) => { const fr = new FileReader(); fr.onload = () => res(fr.result || ''); fr.onerror = () => res(''); fr.readAsDataURL(b) })
+  } catch { return '' }
+}
+
+// Build a single playable file from a SoundCloud HLS stream (all via our worker).
+async function fetchScBlob(sc) {
+  const m = await (await fetch(WORKER + '/sc/stream?id=' + sc)).text()
+  const lines = m.split('\n').map((l) => l.trim()).filter(Boolean)
+  const mapLine = lines.find((l) => l.startsWith('#EXT-X-MAP'))
+  const init = mapLine ? (mapLine.match(/URI="([^"]+)"/) || [])[1] : null
+  const segs = lines.filter((l) => l.startsWith('http'))
+  const parts = []
+  if (init) { const r = await fetch(init); if (r.ok) parts.push(await r.blob()) }
+  for (let i = 0; i < segs.length; i += 4) {
+    const batch = await Promise.all(segs.slice(i, i + 4).map((u) => fetch(u).then((r) => (r.ok ? r.blob() : null)).catch(() => null)))
+    for (const b of batch) if (b) parts.push(b)
+  }
+  return new Blob(parts, { type: 'audio/mp4' })
 }
 
 export default function Music({ playlists, onPlaylists, likes, onLikes }) {
@@ -33,18 +63,28 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
   const [addArtist, setAddArtist] = useState('')
   const [openPl, setOpenPl] = useState(null)
   const [showLikes, setShowLikes] = useState(false)
+  const [showDl, setShowDl] = useState(false)
+  const [downloads, setDownloads] = useState([])
+  const [dlBusy, setDlBusy] = useState(null)
   const [newName, setNewName] = useState('')
   const [pickFor, setPickFor] = useState(null)
   const audioRef = useRef(null)
   const idxRef = useRef(idx)
   const queueRef = useRef(queue)
+  const dlIdsRef = useRef(new Set())
+  const urlsRef = useRef(new Map())
   idxRef.current = idx
   queueRef.current = queue
 
   const cur = idx >= 0 ? queue[idx] : null
   const liked = likes || []
   const isLiked = (t) => !!(t && liked.some((x) => x.id === t.id))
+  const isDownloaded = (t) => !!(t && dlIdsRef.current.has(t.id))
   const inList = (t) => !!(t && (t.url || t.sc || t.yt))
+
+  useEffect(() => {
+    listDownloads().then((list) => { dlIdsRef.current = new Set(list.map((d) => d.id)); setDownloads(list) }).catch(() => {})
+  }, [])
 
   function goNext() {
     const i = idxRef.current, q2 = queueRef.current
@@ -61,10 +101,9 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
     const onEnd = () => goNext()
     const onPlay = () => setPlaying(true)
     const onPause = () => setPlaying(false)
-    // Skip a track that cannot be fetched (HLS errors are handled separately).
     const onErr = () => {
       const t = queueRef.current[idxRef.current]
-      if (t && t.sc) return
+      if (t && t.sc && !dlIdsRef.current.has(t.id)) return
       goNext()
     }
     a.addEventListener('timeupdate', onTime)
@@ -83,33 +122,53 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
     }
   }, [])
 
+  async function getLocalUrl(id) {
+    if (urlsRef.current.has(id)) return urlsRef.current.get(id)
+    const blob = await getDownloadBlob(id)
+    if (!blob) return null
+    const url = URL.createObjectURL(blob)
+    urlsRef.current.set(id, url)
+    return url
+  }
+
+  function attachStream(a, t) {
+    if (t.sc) {
+      if (Hls.isSupported()) {
+        const hls = new Hls({ enableWorker: true })
+        hls.loadSource(WORKER + '/sc/stream?id=' + t.sc)
+        hls.attachMedia(a)
+        hls.on(Hls.Events.MANIFEST_PARSED, () => { a.play().catch(() => {}) })
+        hls.on(Hls.Events.ERROR, (e, data) => { if (data && data.fatal) goNext() })
+        return { hls }
+      }
+      a.src = WORKER + '/sc/stream?id=' + t.sc
+      a.play().catch(() => {})
+      return {}
+    }
+    if (t.url) { a.src = t.url; a.currentTime = 0; a.play().catch(() => {}); return {} }
+    return {}
+  }
+
   useEffect(() => {
     const a = audioRef.current
     if (!a) return
     const t = withUrl(cur)
     let hls = null
-    if (t && t.sc) {
-      try { a.pause() } catch {}
-      try { a.removeAttribute('src'); a.load() } catch {}
-      setPos(0); setDur(0)
-      const src = WORKER + '/sc/stream?id=' + t.sc
-      if (Hls.isSupported()) {
-        hls = new Hls({ enableWorker: true })
-        hls.loadSource(src)
-        hls.attachMedia(a)
-        hls.on(Hls.Events.MANIFEST_PARSED, () => { a.play().catch(() => {}) })
-        hls.on(Hls.Events.ERROR, (e, data) => { if (data && data.fatal) goNext() })
-      } else {
-        a.src = src
-        a.play().catch(() => {})
-      }
-    } else if (t && t.url) {
-      a.src = t.url; a.currentTime = 0; setPos(0); setDur(0); a.play().catch(() => {})
+    let cancelled = false
+    try { a.pause() } catch {}
+    try { a.removeAttribute('src'); a.load() } catch {}
+    setPos(0); setDur(0)
+    if (!t) return
+    if (isDownloaded(t)) {
+      getLocalUrl(t.id).then((url) => {
+        if (cancelled) return
+        if (url) { a.src = url; a.play().catch(() => {}) }
+        else { hls = attachStream(a, t).hls || null }
+      })
     } else {
-      try { a.pause() } catch {}
-      a.removeAttribute('src')
+      hls = attachStream(a, t).hls || null
     }
-    return () => { if (hls) { try { hls.destroy() } catch {} } }
+    return () => { cancelled = true; if (hls) { try { hls.destroy() } catch {} } }
   }, [idx, queue])
 
   function playList(list, start = 0) {
@@ -134,10 +193,33 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
     else onLikes([t, ...liked])
   }
 
+  async function downloadTrack(track) {
+    const t = withUrl(track)
+    if (!canDownload(t) || isDownloaded(t)) return
+    setDlBusy(t.id)
+    try {
+      const blob = t.sc ? await fetchScBlob(t.sc) : await (async () => { const r = await fetch(t.url); if (!r.ok) throw new Error('x'); return await r.blob() })()
+      if (!blob || !blob.size) throw new Error('empty')
+      const art = await thumbDataUrl(t.thumb || t.cover)
+      const meta = { id: t.id, sc: t.sc, yt: t.yt, title: t.title, artist: t.artist || t.author || '', dur: t.dur || 0, thumb: art || t.thumb || '', size: blob.size }
+      await saveDownload(meta, blob)
+      dlIdsRef.current = new Set([...dlIdsRef.current, t.id])
+      setDownloads((list) => [meta, ...list.filter((x) => x.id !== t.id)])
+    } catch {}
+    setDlBusy(null)
+  }
+  async function dropDownload(id) {
+    try { await removeDownload(id) } catch {}
+    const u = urlsRef.current.get(id)
+    if (u) { try { URL.revokeObjectURL(u) } catch {} urlsRef.current.delete(id) }
+    dlIdsRef.current = new Set([...dlIdsRef.current].filter((x) => x !== id))
+    setDownloads((list) => list.filter((x) => x.id !== id))
+  }
+
   async function search() {
     const term = q.trim()
     if (!term) return
-    setBusy(true); setResults(null); setShowLikes(false); setOpenPl(null)
+    setBusy(true); setResults(null); setShowLikes(false); setShowDl(false); setOpenPl(null)
     try {
       const r = await fetch(WORKER + '/sc/search?term=' + encodeURIComponent(term))
       const d = await r.json()
@@ -145,7 +227,7 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
     } catch { setResults([]) }
     setBusy(false)
   }
-  function goHome() { setOpenPl(null); setShowLikes(false); setResults(null); setBusy(false) }
+  function goHome() { setOpenPl(null); setShowLikes(false); setShowDl(false); setResults(null); setBusy(false) }
 
   function createPlaylist() {
     const name = newName.trim()
@@ -186,7 +268,7 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
   }
 
   const pl = (playlists || []).find((p) => p.id === openPl) || null
-  const back = !!(openPl || showLikes || results)
+  const back = !!(openPl || showLikes || showDl || results)
 
   const TrackRow = (t, i, list, onRight) => (
     <div key={t.id || i} className={'music-row' + (cur && cur.id === t.id ? ' on' : '')} onClick={() => playList(list, i)}>
@@ -198,6 +280,11 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
       <button className={'icon like' + (isLiked(t) ? ' on' : '')} onClick={(e) => { e.stopPropagation(); toggleLike(t) }} title="В любимые">
         <Icon name={isLiked(t) ? 'heart-fill' : 'heart'} size={18} />
       </button>
+      {canDownload(t) ? (
+        <button className={'icon dl' + (isDownloaded(t) ? ' on' : '')} onClick={(e) => { e.stopPropagation(); if (isDownloaded(t)) dropDownload(t.id); else downloadTrack(t) }} title={isDownloaded(t) ? 'Удалить из скачанных' : 'Скачать'}>
+          {dlBusy === t.id ? <span className="spinner" /> : <Icon name={isDownloaded(t) ? 'download-done' : 'download'} size={18} />}
+        </button>
+      ) : null}
       {onRight ? onRight(t) : (
         <button className="icon" onClick={(e) => { e.stopPropagation(); setPickFor(t) }} title="В плейлист"><Icon name="plus" size={18} /></button>
       )}
@@ -214,7 +301,7 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
                 <Icon name="chevron-down" size={22} style={{ transform: 'rotate(90deg)' }} />
               </button>
             ) : null}
-            <h2>{openPl && pl ? pl.name : showLikes ? 'Любимые' : 'Музыка'}</h2>
+            <h2>{openPl && pl ? pl.name : showLikes ? 'Любимые' : showDl ? 'Скачанные' : 'Музыка'}</h2>
           </div>
           <button className="icon" onClick={() => setAddOpen(true)} title="Добавить свой трек"><Icon name="plus" size={20} /></button>
         </div>
@@ -242,6 +329,10 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
               <button className="icon" onClick={(e) => { e.stopPropagation(); removeFromPlaylist(pl.id, tt.id) }} title="Убрать"><Icon name="close" size={16} /></button>
             )))}
           </div>
+        ) : showDl ? (
+          <div className="music-section">
+            {downloads.length === 0 ? <p className="muted small">Пока ничего не скачано. Жми ⬇ у трека — он сохранится на телефон и будет играть без интернета.</p> : downloads.map((t, i) => TrackRow(t, i, downloads))}
+          </div>
         ) : showLikes ? (
           <div className="music-section">
             {liked.length === 0 ? <p className="muted small">Пока пусто. Жми ♥ у трека, чтобы добавить в любимые.</p> : liked.map((t, i) => TrackRow(t, i, liked))}
@@ -253,6 +344,11 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
         ) : (
           <div className="music-section">
             <div className="music-pls">
+              <button className="music-pl" onClick={() => setShowDl(true)}>
+                <div className="music-pl-cover dl"><Icon name="download-done" size={22} /></div>
+                <span>Скачанные</span>
+                <small className="muted">{downloads.length} трек.</small>
+              </button>
               <button className="music-pl" onClick={() => setShowLikes(true)}>
                 <div className="music-pl-cover like"><Icon name="heart-fill" size={22} /></div>
                 <span>Любимые</span>
@@ -299,6 +395,11 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
               <Icon name={isLiked(cur) ? 'heart-fill' : 'heart'} size={16} /> {isLiked(cur) ? 'В любимых' : 'В любимые'}
             </button>
             <button className="music-pill" onClick={() => showLyrics(cur)}><Icon name="transcribe" size={16} /> Текст песни</button>
+            {canDownload(cur) ? (
+              <button className={'music-pill' + (isDownloaded(cur) ? ' on' : '')} onClick={() => { if (isDownloaded(cur)) dropDownload(cur.id); else downloadTrack(cur) }}>
+                {dlBusy === cur.id ? <span className="spinner" /> : <Icon name={isDownloaded(cur) ? 'download-done' : 'download'} size={16} />} {isDownloaded(cur) ? 'Скачано' : 'Скачать'}
+              </button>
+            ) : null}
           </div>
         </div>
       )}
