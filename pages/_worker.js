@@ -21,6 +21,28 @@ const jsonNS = (obj, status = 200) =>
 // Small in-isolate cache of resolved audio streams (full mp4 bytes).
 const AUDIO_CACHE = new Map()
 
+// SoundCloud public client_id (extracted once, cached in KV for a day).
+async function scClientId(env) {
+  try {
+    if (env.PUSH_KV) { const c = await env.PUSH_KV.get('sc:cid'); if (c) return c }
+  } catch {}
+  try {
+    const html = await (await fetch('https://soundcloud.com', { headers: { 'User-Agent': 'Mozilla/5.0' } })).text()
+    const urls = [...html.matchAll(/https:\/\/a-v2\.sndcdn\.com\/assets\/[^"]+\.js/g)].map((m) => m[0]).slice(0, 15)
+    for (const u of urls) {
+      try {
+        const js = await (await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0' } })).text()
+        const m = js.match(/client_id\s*[:=]\s*"([A-Za-z0-9]{20,})"/)
+        if (m) {
+          if (env.PUSH_KV) { try { await env.PUSH_KV.put('sc:cid', m[1], { expirationTtl: 86400 }) } catch {} }
+          return m[1]
+        }
+      } catch {}
+    }
+  } catch {}
+  return null
+}
+
 // The public address the client used (workers.dev proxy), not the internal pages.dev URL.
 const publicOrigin = (request, url) => {
   try {
@@ -492,7 +514,7 @@ export default {
     // Thumbnail proxy (i.ytimg.com is throttled in RU; phone loads from workers.dev).
     if (request.method === 'GET' && url.pathname === '/img') {
       const u = String(url.searchParams.get('u') || '')
-      if (!/^https:\/\/i\.ytimg\.com\//.test(u)) return new Response('bad', { status: 400 })
+      if (!/^https:\/\/(i\.ytimg\.com|i\d*\.sndcdn\.com)\//.test(u)) return new Response('bad', { status: 400 })
       try {
         const r = await fetch(u, { headers: { 'User-Agent': 'CornGram/1.0' }, cf: { cacheEverything: true, cacheTtl: 86400 } })
         if (!r.ok) return new Response('err', { status: 502 })
@@ -564,6 +586,73 @@ export default {
         })
       }
       return new Response(entry.buf, { status: 200, headers: { ...base, 'Content-Length': String(total) } })
+    }
+
+    // SoundCloud search (licensed platform; full tracks).
+    if (request.method === 'GET' && url.pathname === '/sc/search') {
+      const term = String(url.searchParams.get('term') || '').slice(0, 100)
+      if (!term.trim()) return jsonNS({ results: [] })
+      const cacheKey = 'scs:' + term.toLowerCase()
+      if (env.PUSH_KV) { try { const c = await env.PUSH_KV.get(cacheKey, 'json'); if (c && Array.isArray(c.results)) return jsonNS(c) } catch {} }
+      const cid = await scClientId(env)
+      if (!cid) return jsonNS({ results: [] })
+      try {
+        const r = await fetch('https://api-v2.soundcloud.com/search/tracks?q=' + encodeURIComponent(term) + '&client_id=' + cid + '&limit=25', { headers: { 'User-Agent': 'Mozilla/5.0' } })
+        if (!r.ok) return jsonNS({ results: [] })
+        const d = await r.json()
+        const results = (d.collection || []).filter((t) => t && t.id && t.streamable !== false).map((t) => ({
+          id: 'sc' + t.id,
+          sc: String(t.id),
+          title: t.title || '',
+          artist: (t.user && t.user.username) || '',
+          dur: t.duration || 0,
+          art: t.artwork_url || (t.user && t.user.avatar_url) || ''
+        }))
+        const out = { results }
+        if (env.PUSH_KV) { try { await env.PUSH_KV.put(cacheKey, JSON.stringify(out), { expirationTtl: 900 }) } catch {} }
+        return jsonNS(out)
+      } catch { return jsonNS({ results: [] }) }
+    }
+
+    // SoundCloud HLS manifest, rewritten to go through our worker.
+    if (request.method === 'GET' && url.pathname === '/sc/stream') {
+      const id = String(url.searchParams.get('id') || '').replace(/[^0-9]/g, '').slice(0, 20)
+      if (!id) return json({ error: 'bad id' }, 400)
+      const cid = await scClientId(env)
+      if (!cid) return json({ error: 'no cid' }, 502)
+      try {
+        const td = await (await fetch('https://api-v2.soundcloud.com/tracks/' + id + '?client_id=' + cid, { headers: { 'User-Agent': 'Mozilla/5.0' } })).json()
+        const tr = (td.media && td.media.transcodings) || []
+        const hls = tr.find((x) => x.format && x.format.protocol === 'hls' && /mp4/.test(x.format.mime_type)) || tr.find((x) => x.format && x.format.protocol === 'hls') || tr[0]
+        if (!hls) return json({ error: 'no stream' }, 502)
+        const rd = await (await fetch(hls.url + '?client_id=' + cid, { headers: { 'User-Agent': 'Mozilla/5.0' } })).json()
+        if (!rd.url) return json({ error: 'no url' }, 502)
+        const mp = await fetch(rd.url, { headers: { 'User-Agent': 'Mozilla/5.0' } })
+        const text = await mp.text()
+        const origin = publicOrigin(request, url)
+        const rewritten = text.split('\n').map((line) => {
+          const t = line.trim()
+          if (!t) return line
+          if (t[0] === '#') return t.replace(/URI="([^"]+)"/g, (mm, u) => 'URI="' + origin + '/sc/seg?u=' + encodeURIComponent(u) + '"')
+          return origin + '/sc/seg?u=' + encodeURIComponent(t)
+        }).join('\n')
+        return new Response(rewritten, { headers: { 'Content-Type': 'application/vnd.apple.mpegurl', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' } })
+      } catch { return json({ error: 'fail' }, 502) }
+    }
+
+    // SoundCloud HLS segment/init proxy.
+    if (request.method === 'GET' && url.pathname === '/sc/seg') {
+      const u = String(url.searchParams.get('u') || '')
+      if (!/^https:\/\/[A-Za-z0-9.-]*soundcloud\.(cloud|com)\//.test(u)) return new Response('bad', { status: 400 })
+      try {
+        const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0' } })
+        if (!r.ok) return new Response('err', { status: 502 })
+        const h = new Headers()
+        h.set('Content-Type', r.headers.get('Content-Type') || 'application/octet-stream')
+        h.set('Access-Control-Allow-Origin', '*')
+        h.set('Cache-Control', 'public, max-age=3600')
+        return new Response(r.body, { status: 200, headers: h })
+      } catch { return new Response('err', { status: 502 }) }
     }
 
     // Song lyrics (public lyrics.ovh, no key).

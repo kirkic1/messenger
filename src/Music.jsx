@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import Hls from 'hls.js'
 import Icon from './Icons'
 import { WORKER } from './push'
 
@@ -57,8 +58,12 @@ export default function Music({ playlists, onPlaylists }) {
     const onEnd = () => goNext()
     const onPlay = () => setPlaying(true)
     const onPause = () => setPlaying(false)
-    // If the full track cannot be fetched, skip to the next one.
-    const onErr = () => { goNext() }
+    // If a plain track cannot be fetched, skip to the next one (HLS errors are handled separately).
+    const onErr = () => {
+      const t = queueRef.current[idxRef.current]
+      if (t && t.sc) return
+      goNext()
+    }
     a.addEventListener('timeupdate', onTime)
     a.addEventListener('loadedmetadata', onMeta)
     a.addEventListener('ended', onEnd)
@@ -79,12 +84,34 @@ export default function Music({ playlists, onPlaylists }) {
     const a = audioRef.current
     if (!a) return
     const t = withUrl(cur)
-    if (t && t.url) { a.src = t.url; a.currentTime = 0; setPos(0); setDur(0); a.play().catch(() => {}) }
-    else { try { a.pause() } catch {}; a.removeAttribute('src') }
+    let hls = null
+    if (t && t.sc) {
+      // SoundCloud: full track via HLS, proxied through our worker.
+      try { a.pause() } catch {}
+      try { a.removeAttribute('src'); a.load() } catch {}
+      setPos(0); setDur(0)
+      const src = WORKER + '/sc/stream?id=' + t.sc
+      if (Hls.isSupported()) {
+        hls = new Hls({ enableWorker: true })
+        hls.loadSource(src)
+        hls.attachMedia(a)
+        hls.on(Hls.Events.MANIFEST_PARSED, () => { a.play().catch(() => {}) })
+        hls.on(Hls.Events.ERROR, (e, data) => { if (data && data.fatal) goNext() })
+      } else {
+        a.src = src
+        a.play().catch(() => {})
+      }
+    } else if (t && t.url) {
+      a.src = t.url; a.currentTime = 0; setPos(0); setDur(0); a.play().catch(() => {})
+    } else {
+      try { a.pause() } catch {}
+      a.removeAttribute('src')
+    }
+    return () => { if (hls) { try { hls.destroy() } catch {} } }
   }, [idx, queue])
 
   function playList(list, start = 0) {
-    const q2 = (list || []).map(withUrl).filter((t) => t && t.url)
+    const q2 = (list || []).map(withUrl).filter((t) => t && (t.url || t.sc || t.yt))
     if (!q2.length) return
     setQueue(q2)
     setIdx(start)
@@ -104,9 +131,9 @@ export default function Music({ playlists, onPlaylists }) {
     if (!term) return
     setBusy(true); setResults(null)
     try {
-      const r = await fetch(WORKER + '/yt?term=' + encodeURIComponent(term))
+      const r = await fetch(WORKER + '/sc/search?term=' + encodeURIComponent(term))
       const d = await r.json()
-      setResults((d.results || []).map((t) => withUrl({ ...t, yt: t.yt || t.id })))
+      setResults((d.results || []).map((t) => ({ ...t, thumb: t.art || t.thumb })))
     } catch { setResults([]) }
     setBusy(false)
   }
@@ -296,7 +323,7 @@ function TrackCover({ t, small }) {
   const [cur, setCur] = useState(raw)
   const [failed, setFailed] = useState(false)
   useEffect(() => { setCur(raw); setFailed(false) }, [raw])
-  const src = /ytimg\.com/.test(cur) ? WORKER + '/img?u=' + encodeURIComponent(cur) : cur
+  const src = /ytimg\.com|sndcdn\.com/.test(cur) ? WORKER + '/img?u=' + encodeURIComponent(cur) : cur
   const cls = 'music-cover' + (small ? ' small' : '')
   if (src && !failed) {
     return (
