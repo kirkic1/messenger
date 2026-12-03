@@ -167,13 +167,19 @@ export default function Music({ playlists, onPlaylists }) {
         </div>
       ) : results ? (
         <div className="music-section">
-          {busy ? <p className="muted small">Ищу…</p> : results.length === 0 ? <p className="muted small">Ничего не найдено.</p> : results.map((t, i) => (
-            <div key={t.id || i} className={'music-row' + (cur && cur.url === t.url ? ' on' : '')} onClick={() => playList(results, i)}>
-              <TrackCover t={t} />
-              <div className="music-meta"><b>{t.title}</b><span className="muted small">{t.artist}</span></div>
-              <button className="icon" onClick={(e) => { e.stopPropagation(); setPickFor(t) }} title="В плейлист"><Icon name="plus" size={18} /></button>
-            </div>
-          ))}
+          {busy ? <p className="muted small">Ищу…</p> : results.length === 0 ? <p className="muted small">Ничего не найдено.</p> : (
+            <>
+              <p className="muted small">Превью 30 сек. Полностью — по кнопке 🌐 (откроется в Deezer).</p>
+              {results.map((t, i) => (
+                <div key={t.id || i} className={'music-row' + (cur && cur.url === t.url ? ' on' : '')} onClick={() => playList(results, i)}>
+                  <TrackCover t={t} />
+                  <div className="music-meta"><b>{t.title}</b><span className="muted small">{t.artist}</span></div>
+                  {t.link ? <button className="icon" onClick={(e) => { e.stopPropagation(); try { window.open(t.link, '_blank') } catch {} }} title="Открыть полностью"><Icon name="globe" size={18} /></button> : null}
+                  <button className="icon" onClick={(e) => { e.stopPropagation(); setPickFor(t) }} title="В плейлист"><Icon name="plus" size={18} /></button>
+                </div>
+              ))}
+            </>
+          )}
         </div>
       ) : (
         <div className="music-section">
@@ -212,8 +218,15 @@ export default function Music({ playlists, onPlaylists }) {
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setAddOpen(false) }}>
           <div className="sheet">
             <h3>Свой трек</h3>
-            <p className="muted small">Вставь прямую ссылку на аудиофайл (mp3/ogg), который у тебя есть право слушать.</p>
-            <input className="field" placeholder="https://…/track.mp3" value={addUrl} onChange={(e) => setAddUrl(e.target.value)} />
+            <p className="muted small">Выбери аудиофайл с устройства (полное прослушивание) или вставь прямую ссылку на mp3/ogg.</p>
+            <input className="field" type="file" accept="audio/*" onChange={(e) => {
+              const f = e.target.files && e.target.files[0]
+              if (!f) return
+              const url = URL.createObjectURL(f)
+              playList([{ id: 'f' + Date.now().toString(36), title: (addTitle.trim() || f.name.replace(/\.[^.]+$/, '')), artist: (addArtist.trim() || 'Файл'), cover: '', url, dur: 0, custom: true }], 0)
+              setAddOpen(false); setAddTitle(''); setAddArtist('')
+            }} />
+            <input className="field" placeholder="…или https://…/track.mp3" value={addUrl} onChange={(e) => setAddUrl(e.target.value)} />
             <input className="field" placeholder="Название" value={addTitle} onChange={(e) => setAddTitle(e.target.value)} />
             <input className="field" placeholder="Исполнитель" value={addArtist} onChange={(e) => setAddArtist(e.target.value)} />
             <button className="btn wide" onClick={addCustom}>Добавить и включить</button>
@@ -243,6 +256,7 @@ export default function Music({ playlists, onPlaylists }) {
             <span className="music-times">{fmt(pos)} / {fmt(dur)}</span>
           </div>
           <div className="music-p-actions">
+            {cur.link ? <button className="icon" onClick={() => { try { window.open(cur.link, '_blank') } catch {} }} title="Открыть полностью"><Icon name="globe" size={18} /></button> : null}
             <button className="icon" onClick={() => showLyrics(cur)} title="Текст песни"><Icon name="transcribe" size={18} /></button>
             <button className="icon" onClick={() => playIdx(idx - 1)} disabled={idx <= 0}><Icon name="chevron-down" size={20} style={{ transform: 'rotate(90deg)' }} /></button>
             <button className="music-play" onClick={toggle}>{playing ? <Icon name="pause" size={22} /> : <Icon name="play" size={22} />}</button>

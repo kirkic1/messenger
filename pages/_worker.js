@@ -425,6 +425,7 @@ export default {
           album: (t.album && t.album.title) || '',
           cover: (t.album && (t.album.cover_medium || t.album.cover)) || '',
           url: t.preview || '',
+          link: t.link || '',
           dur: (t.duration || 0) * 1000
         })).filter((t) => t.url)
         const out = { results }
