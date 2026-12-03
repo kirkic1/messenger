@@ -436,6 +436,56 @@ export default {
       }
     }
 
+    // YouTube music search (public Piped/Invidious instances, no key).
+    if (request.method === 'GET' && url.pathname === '/yt') {
+      const term = String(url.searchParams.get('term') || '').slice(0, 100)
+      if (!term.trim()) return jsonNS({ results: [] })
+      const cacheKey = 'yt2:' + term.toLowerCase()
+      if (env.PUSH_KV) {
+        try { const c = await env.PUSH_KV.get(cacheKey, 'json'); if (c && Array.isArray(c.results)) return jsonNS(c) } catch {}
+      }
+      const srcs = [
+        { u: 'https://pipedapi.kavin.rocks/search?filter=music_songs&q=', t: 'piped' },
+        { u: 'https://pipedapi.adminforge.de/search?filter=music_songs&q=', t: 'piped' },
+        { u: 'https://api.piped.private.coffee/search?filter=music_songs&q=', t: 'piped' },
+        { u: 'https://inv.nadeko.net/api/v1/search?type=video&q=', t: 'inv' },
+        { u: 'https://invidious.nerdvpn.de/api/v1/search?type=video&q=', t: 'inv' }
+      ]
+      for (const s of srcs) {
+        try {
+          const r = await fetch(s.u + encodeURIComponent(term), { headers: { 'User-Agent': 'CornGram/1.0' } })
+          if (!r.ok) continue
+          const d = await r.json()
+          let results = []
+          if (s.t === 'piped') {
+            results = (d.items || []).filter((v) => v && v.url).map((v) => ({
+              id: String(v.url).replace('/watch?v=', ''),
+              title: v.title || '',
+              author: v.uploaderName || '',
+              dur: (v.duration || 0) * 1000
+            }))
+          } else {
+            results = (Array.isArray(d) ? d : []).filter((v) => v && v.videoId).map((v) => ({
+              id: v.videoId,
+              title: v.title || '',
+              author: v.author || '',
+              dur: (v.lengthSeconds || 0) * 1000
+            }))
+          }
+          results = results.filter((v) => v.id).map((v) => ({
+            ...v,
+            thumb: 'https://i.ytimg.com/vi/' + v.id + '/mqdefault.jpg'
+          })).slice(0, 25)
+          if (results.length) {
+            const out = { results }
+            if (env.PUSH_KV) { try { await env.PUSH_KV.put(cacheKey, JSON.stringify(out), { expirationTtl: 600 }) } catch {} }
+            return jsonNS(out)
+          }
+        } catch {}
+      }
+      return jsonNS({ results: [] })
+    }
+
     // Song lyrics (public lyrics.ovh, no key).
     if (request.method === 'GET' && url.pathname === '/lyrics') {
       const artist = String(url.searchParams.get('artist') || '').slice(0, 80)
