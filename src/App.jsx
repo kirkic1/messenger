@@ -1933,6 +1933,16 @@ export default function App() {
   const [profileUser, setProfileUser] = useState(null)
   const [sessions, setSessions] = useState([])
   const [sessionsBusy, setSessionsBusy] = useState(false)
+  const [notifGranted, setNotifGranted] = useState(() => { try { return !!('Notification' in window) && Notification.permission === 'granted' } catch { return false } })
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    let dead = false
+    const check = () => { Perms.notifications().then((r) => { if (!dead) setNotifGranted(!!(r && r.granted)) }).catch(() => {}) }
+    check()
+    const onVis = () => { if (!document.hidden) check() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { dead = true; document.removeEventListener('visibilitychange', onVis) }
+  }, [])
   const [chessId, setChessId] = useState(null)
   const [gameKind, setGameKind] = useState('chess')
   const [chessColor, setChessColor] = useState('w')
@@ -2998,9 +3008,34 @@ export default function App() {
 
   async function enableNotifications() {
     try {
+      // Android WebView never reports Notification.permission as granted, so for
+      // the native app ask the real system state and open the system screen.
+      if (Capacitor.isNativePlatform()) {
+        try {
+          const cur = await Perms.notifications()
+          if (cur && cur.granted) {
+            setNotifGranted(true)
+            await initNativePush()
+            flash('Уведомления уже включены')
+            try { await Perms.openNotificationSettings() } catch {}
+            return
+          }
+          const r = await Perms.requestNotifications()
+          if (r && r.granted) {
+            setNotifGranted(true)
+            await initNativePush()
+            flash('Уведомления включены')
+            return
+          }
+          flash('Разреши уведомления в настройках системы')
+          try { await Perms.openNotificationSettings() } catch {}
+          return
+        } catch {}
+      }
       if (!('Notification' in window)) return flash('Уведомления не поддерживаются')
       const p = await Notification.requestPermission()
       if (p === 'granted') {
+        setNotifGranted(true)
         setDb((s) => ({ ...s, notify: true }))
         await registerPush(dbRef.current.sk)
         await initNativePush()
@@ -6996,7 +7031,7 @@ export default function App() {
                     <span>Звук</span><span className="settings-value">{db.sound === false ? 'выкл' : 'вкл'}</span>
                   </button>
                   <button className="settings-row" onClick={enableNotifications}>
-                    <span>Системные уведомления</span><span className="settings-value">{typeof Notification !== 'undefined' && Notification.permission === 'granted' ? 'вкл' : 'включить'}</span>
+                    <span>Системные уведомления</span><span className="settings-value">{notifGranted ? 'вкл' : 'включить'}</span>
                   </button>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, transcribe: s.transcribe === false }))}>
                     <span>Расшифровка голосовых</span><span className="settings-value">{db.transcribe === false ? 'выкл' : 'вкл'}</span>

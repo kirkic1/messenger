@@ -28,7 +28,8 @@ import java.net.URL;
     permissions = {
         @Permission(strings = { Manifest.permission.RECORD_AUDIO }, alias = "microphone"),
         @Permission(strings = { Manifest.permission.CAMERA }, alias = "camera"),
-        @Permission(strings = { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION }, alias = "location")
+        @Permission(strings = { Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION }, alias = "location"),
+        @Permission(strings = { "android.permission.POST_NOTIFICATIONS" }, alias = "notifications")
     }
 )
 public class PermsPlugin extends Plugin {
@@ -70,6 +71,63 @@ public class PermsPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("granted", getPermissionState("location") == PermissionState.GRANTED);
         call.resolve(ret);
+    }
+
+    // Native notification state. The WebView reports Notification.permission as
+    // "default" on Android even when the app is allowed, so read the real value.
+    @PluginMethod
+    public void notifications(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", notificationsAllowed());
+        ret.put("canRequest", Build.VERSION.SDK_INT >= 33);
+        call.resolve(ret);
+    }
+
+    // Android 13+ runtime permission; older versions only have the system toggle.
+    @PluginMethod
+    public void requestNotifications(PluginCall call) {
+        if (notificationsAllowed()) {
+            JSObject ret = new JSObject();
+            ret.put("granted", true);
+            call.resolve(ret);
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= 33 && getPermissionState("notifications") != PermissionState.DENIED) {
+            requestPermissionForAlias("notifications", call, "notifCallback");
+            return;
+        }
+        JSObject ret = new JSObject();
+        ret.put("granted", false);
+        call.resolve(ret);
+    }
+
+    @PermissionCallback
+    private void notifCallback(PluginCall call) {
+        JSObject ret = new JSObject();
+        ret.put("granted", notificationsAllowed());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        try {
+            Intent i = new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            i.putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, getContext().getPackageName());
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("settings: " + e.getMessage());
+        }
+    }
+
+    private boolean notificationsAllowed() {
+        Context ctx = getContext();
+        if (Build.VERSION.SDK_INT >= 33) {
+            return ctx.checkSelfPermission("android.permission.POST_NOTIFICATIONS")
+                == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
+        return androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled();
     }
 
     // Downloads an APK and opens the system installer. Used for in-app updates.
