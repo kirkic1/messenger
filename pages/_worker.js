@@ -1560,9 +1560,10 @@ export default {
       if (body.recovery) { try { await env.PUSH_KV.put('reccode:' + login, String(body.recovery).slice(0, 80)) } catch {} }
       if (body.k && /^[A-Za-z0-9_-]{40,60}$/.test(String(body.k))) { try { await env.PUSH_KV.put('akey:' + login, String(body.k)) } catch {} }
       next.updatedAt = Date.now()
-      await env.PUSH_KV.put(key, JSON.stringify(next))
+      let saved = true
+      try { await env.PUSH_KV.put(key, JSON.stringify(next)) } catch { saved = false }
       const tgNow = await env.PUSH_KV.get('tg:' + login)
-      return json({ ok: true, otp: next.otp === true, tg: !!tgNow, email: next.email || '' })
+      return json({ ok: true, saved, otp: next.otp === true, tg: !!tgNow, email: next.email || '' })
     }
 
     if (request.method === 'POST' && url.pathname === '/push/subscribe') {
@@ -1577,7 +1578,7 @@ export default {
       const list = Array.isArray(prev) ? prev : []
       const next = list.filter((s) => s.endpoint !== sub.endpoint)
       next.push({ endpoint: sub.endpoint, expirationTime: sub.expirationTime ?? null, keys: { p256dh: sub.keys.p256dh, auth: sub.keys.auth } })
-      await env.PUSH_KV.put(key, JSON.stringify(next.slice(-5)))
+      await env.PUSH_KV.put(key, JSON.stringify(next.slice(-5))).catch(() => {})
       return json({ ok: true })
     }
 
