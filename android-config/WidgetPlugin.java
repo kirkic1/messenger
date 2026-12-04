@@ -11,15 +11,18 @@ import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
 
 // Receives today's schedule from the web app and stores it for the widget,
-// which cannot read the WebView data by itself.
+// which cannot read the WebView data by itself. The widget also refreshes
+// from the public schedule API on its own, so this is mostly a fast path
+// while the app is open.
 @CapacitorPlugin(name = "Widget")
 public class WidgetPlugin extends Plugin {
 
     @PluginMethod
     public void setSchedule(PluginCall call) {
         Context ctx = getContext();
-        SharedPreferences.Editor e = ctx.getSharedPreferences("ms_widget", Context.MODE_PRIVATE).edit();
+        SharedPreferences.Editor e = ctx.getSharedPreferences(ScheduleWidget.PREFS, Context.MODE_PRIVATE).edit();
         e.putString("group", call.getString("group", "Расписание"));
+        e.putString("groupId", call.getString("groupId", ""));
         e.putString("date", call.getString("date", ""));
         e.putString("dateKey", call.getString("dateKey", ""));
         e.putString("changes", call.getString("changes", ""));
@@ -28,7 +31,7 @@ public class WidgetPlugin extends Plugin {
         try {
             JSArray rows = call.getArray("rows");
             if (rows != null) {
-                for (int i = 0; i < rows.length() && i < 7; i++) {
+                for (int i = 0; i < rows.length() && i < 40; i++) {
                     JSObject r = JSObject.fromJSONObject(rows.getJSONObject(i));
                     e.putString("row" + i + "_n", r.getString("n", ""));
                     e.putString("row" + i + "_t", r.getString("t", ""));

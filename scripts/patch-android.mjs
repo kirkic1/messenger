@@ -6,10 +6,12 @@ copyFileSync('android-config/PermsPlugin.java', dir + '/PermsPlugin.java')
 copyFileSync('android-config/GalleryPlugin.java', dir + '/GalleryPlugin.java')
 copyFileSync('android-config/WidgetPlugin.java', dir + '/WidgetPlugin.java')
 copyFileSync('android-config/ScheduleWidget.java', dir + '/ScheduleWidget.java')
+copyFileSync('android-config/ScheduleWidgetService.java', dir + '/ScheduleWidgetService.java')
 
 // Home-screen widget resources.
 mkdirSync('android/app/src/main/res/layout', { recursive: true })
 copyFileSync('android-config/widget_schedule.xml', 'android/app/src/main/res/layout/widget_schedule.xml')
+copyFileSync('android-config/widget_item.xml', 'android/app/src/main/res/layout/widget_item.xml')
 mkdirSync('android/app/src/main/res/xml', { recursive: true })
 copyFileSync('android-config/widget_info.xml', 'android/app/src/main/res/xml/widget_info.xml')
 mkdirSync('android/app/src/main/res/drawable', { recursive: true })
@@ -111,18 +113,41 @@ try {
 try {
   const manifestPath = 'android/app/src/main/AndroidManifest.xml'
   let m = readFileSync(manifestPath, 'utf8')
-  if (!m.includes('ScheduleWidget')) {
-    const receiver = `    <receiver android:name=".ScheduleWidget" android:exported="false">
+
+  if (!m.includes('RECEIVE_BOOT_COMPLETED')) {
+    m = m.replace('<application', '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n\n    <application')
+  }
+
+  if (!m.includes('ScheduleWidgetService')) {
+    const svc = `    <service
+      android:name=".ScheduleWidgetService"
+      android:permission="android.permission.BIND_REMOTEVIEWS"
+      android:exported="false" />
+`
+    m = m.replace('</application>', svc + '  </application>')
+  }
+
+  const receiver = `    <receiver android:name=".ScheduleWidget" android:exported="false">
       <intent-filter>
         <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+        <action android:name="android.intent.action.DATE_CHANGED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
       </intent-filter>
       <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info" />
     </receiver>
 `
+  if (!m.includes('ScheduleWidget')) {
     m = m.replace('</application>', receiver + '  </application>')
-    writeFileSync(manifestPath, m)
     console.log('ScheduleWidget added to manifest')
+  } else if (!m.includes('android.intent.action.BOOT_COMPLETED')) {
+    // Older generated manifest: replace the short receiver block.
+    m = m.replace(/<receiver android:name="\.ScheduleWidget"[\s\S]*?<\/receiver>/, receiver.trimEnd())
+    console.log('ScheduleWidget receiver refreshed')
   }
+  writeFileSync(manifestPath, m)
 } catch (e) {
   console.log('widget manifest patch failed:', e.message)
 }

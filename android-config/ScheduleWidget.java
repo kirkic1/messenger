@@ -9,10 +9,18 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.graphics.Color;
+import android.net.Uri;
 import android.os.Build;
 import android.view.View;
 import android.widget.RemoteViews;
 
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.text.SimpleDateFormat;
 import java.util.Calendar;
 import java.util.Date;
@@ -20,17 +28,66 @@ import java.util.Locale;
 
 public class ScheduleWidget extends AppWidgetProvider {
 
-    private static final int[] ROWS = { R.id.widget_row_1, R.id.widget_row_2, R.id.widget_row_3, R.id.widget_row_4, R.id.widget_row_5, R.id.widget_row_6, R.id.widget_row_7 };
-    private static final int[] NUMS = { R.id.widget_num_1, R.id.widget_num_2, R.id.widget_num_3, R.id.widget_num_4, R.id.widget_num_5, R.id.widget_num_6, R.id.widget_num_7 };
-    private static final int[] TITLES = { R.id.widget_t_1, R.id.widget_t_2, R.id.widget_t_3, R.id.widget_t_4, R.id.widget_t_5, R.id.widget_t_6, R.id.widget_t_7 };
-    private static final int[] SUBS = { R.id.widget_s_1, R.id.widget_s_2, R.id.widget_s_3, R.id.widget_s_4, R.id.widget_s_5, R.id.widget_s_6, R.id.widget_s_7 };
-    private static final String TICK = "ms.WIDGET_TICK";
+    static final String TICK = "ms.WIDGET_TICK";
+    static final String REFRESH = "ms.WIDGET_REFRESH";
+    static final String PREFS = "ms_widget";
+
+    // The schedule changes rarely, so a 5 minute network refresh is plenty.
+    // When the day rolls over we retry a bit faster until today's data arrives.
+    private static final long REFRESH_MS = 5 * 60 * 1000L;
+    private static final long RETRY_MS = 2 * 60 * 1000L;
+    private static final Object LOCK = new Object();
+    private static boolean fetching = false;
 
     static void updateAll(Context ctx) {
         AppWidgetManager m = AppWidgetManager.getInstance(ctx);
         ComponentName cn = new ComponentName(ctx, ScheduleWidget.class);
         int[] ids = m.getAppWidgetIds(cn);
         for (int id : ids) update(ctx, m, id);
+        // Data (rows) changed: rebuild the list adapter. Doing this only here
+        // keeps the user's scroll position while the clock ticks every minute.
+        try { if (ids.length > 0) m.notifyAppWidgetViewDataChanged(ids, R.id.widget_list); } catch (Exception ignored) {}
+    }
+
+    static void updateStatusAll(Context ctx) {
+        AppWidgetManager m = AppWidgetManager.getInstance(ctx);
+        ComponentName cn = new ComponentName(ctx, ScheduleWidget.class);
+        int[] ids = m.getAppWidgetIds(cn);
+        for (int id : ids) {
+            try { m.partiallyUpdateAppWidget(id, statusViews(ctx)); }
+            catch (Exception e) { update(ctx, m, id); }
+        }
+    }
+
+    private static String dayKey(Date d) {
+        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(d);
+    }
+
+    private static String dayLabel(Date d) {
+        return new SimpleDateFormat("d MMMM, EEE", new Locale("ru", "RU")).format(d);
+    }
+
+    private static String dayKeyOf(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.matches("\\d{4}-\\d{2}-\\d{2}.*")) return s.substring(0, 10);
+        String[] patterns = { "dd.MM.yyyy", "yyyy/MM/dd", "d MMMM yyyy" };
+        for (String p : patterns) {
+            try {
+                Date d = new SimpleDateFormat(p, new Locale("ru", "RU")).parse(s);
+                if (d != null) return dayKey(d);
+            } catch (Exception ignored) {}
+        }
+        return "";
+    }
+
+    private static int toMin(String t) {
+        if (t == null || t.length() < 5) return -1;
+        try {
+            return Integer.parseInt(t.substring(0, 2)) * 60 + Integer.parseInt(t.substring(3, 5));
+        } catch (Exception e) {
+            return -1;
+        }
     }
 
     private static String fmt(int min) {
@@ -39,25 +96,26 @@ public class ScheduleWidget extends AppWidgetProvider {
         return (m / 60) + " ч " + (m % 60) + " мин";
     }
 
-    static void update(Context ctx, AppWidgetManager m, int id) {
-        SharedPreferences sp = ctx.getSharedPreferences("ms_widget", Context.MODE_PRIVATE);
-        int rowCount = sp.getInt("rowCount", 0);
+    // Status + progress only. Used every minute so the clock stays fresh
+    // without re-inflating the whole widget (and resetting the list scroll).
+    private static RemoteViews statusViews(Context ctx) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         RemoteViews v = new RemoteViews(ctx.getPackageName(), R.layout.widget_schedule);
-        v.setTextViewText(R.id.widget_group, sp.getString("group", "Расписание"));
-        v.setTextViewText(R.id.widget_date, sp.getString("date", ""));
+        fillStatus(ctx, sp, v);
+        return v;
+    }
 
-        String dateKey = sp.getString("dateKey", "");
-        String todayKey = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
-        boolean isToday = dateKey != null && dateKey.equals(todayKey);
+    private static void fillStatus(Context ctx, SharedPreferences sp, RemoteViews v) {
+        int rowCount = Math.max(0, sp.getInt("rowCount", 0));
+        boolean isToday = dayKey(new Date()).equals(sp.getString("dateKey", ""));
 
-        Calendar cal = Calendar.getInstance();
-        int nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
-
-        int curIdx = -1;
-        int nextIdx = -1;
-        String status = "";
         v.setViewVisibility(R.id.widget_prog, View.GONE);
-        if (rowCount > 0 && isToday) {
+        String status = "";
+        if (isToday && rowCount > 0) {
+            Calendar cal = Calendar.getInstance();
+            int nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
+            int curIdx = -1;
+            int nextIdx = -1;
             for (int i = 0; i < rowCount; i++) {
                 int s = sp.getInt("row" + i + "_start", -1);
                 int e = sp.getInt("row" + i + "_end", -1);
@@ -86,8 +144,6 @@ public class ScheduleWidget extends AppWidgetProvider {
             } else {
                 status = "Пары на сегодня закончились";
             }
-        } else if (rowCount > 0) {
-            status = "Расписание на сегодня — откройте CornGram";
         }
 
         if (status.isEmpty()) {
@@ -96,25 +152,38 @@ public class ScheduleWidget extends AppWidgetProvider {
             v.setViewVisibility(R.id.widget_status, View.VISIBLE);
             v.setTextViewText(R.id.widget_status, status);
         }
+    }
 
-        for (int i = 0; i < ROWS.length; i++) {
-            if (i < rowCount) {
-                v.setViewVisibility(ROWS[i], View.VISIBLE);
-                v.setTextViewText(NUMS[i], sp.getString("row" + i + "_n", ""));
-                v.setTextViewText(TITLES[i], sp.getString("row" + i + "_t", ""));
-                String sub = sp.getString("row" + i + "_s", "");
-                if (i == curIdx) sub = sub + "  • сейчас";
-                else if (i == nextIdx) sub = sub + "  • далее";
-                v.setTextViewText(SUBS[i], sub);
-                v.setTextColor(TITLES[i], i == curIdx ? Color.parseColor("#7ee2a8") : Color.parseColor("#e8ecf4"));
+    static void update(Context ctx, AppWidgetManager m, int id) {
+        SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        int rowCount = Math.max(0, sp.getInt("rowCount", 0));
+        boolean isToday = dayKey(new Date()).equals(sp.getString("dateKey", ""));
+        RemoteViews v = new RemoteViews(ctx.getPackageName(), R.layout.widget_schedule);
+        v.setTextViewText(R.id.widget_group, sp.getString("group", "Расписание"));
+        v.setTextViewText(R.id.widget_date, isToday ? sp.getString("date", "") : dayLabel(new Date()));
+
+        fillStatus(ctx, sp, v);
+
+        boolean showRows = isToday && rowCount > 0;
+        if (showRows) {
+            Intent svc = new Intent(ctx, ScheduleWidgetService.class);
+            svc.putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id);
+            svc.setData(Uri.parse(svc.toUri(Intent.URI_INTENT_SCHEME)));
+            v.setRemoteAdapter(R.id.widget_list, svc);
+            v.setViewVisibility(R.id.widget_list, View.VISIBLE);
+            v.setViewVisibility(R.id.widget_empty, View.GONE);
+        } else {
+            v.setViewVisibility(R.id.widget_list, View.GONE);
+            v.setViewVisibility(R.id.widget_empty, View.VISIBLE);
+            if (!isToday) {
+                v.setTextViewText(R.id.widget_empty, "Обновляю расписание на сегодня…");
             } else {
-                v.setViewVisibility(ROWS[i], View.GONE);
+                v.setTextViewText(R.id.widget_empty, sp.getString("empty", "На сегодня пар нет"));
             }
         }
-        v.setViewVisibility(R.id.widget_empty, rowCount > 0 ? View.GONE : View.VISIBLE);
-        v.setTextViewText(R.id.widget_empty, sp.getString("empty", "Откройте CornGram — виджет подтянет расписание на сегодня."));
+
         String ch = sp.getString("changes", "");
-        if (ch != null && !ch.isEmpty()) {
+        if (isToday && ch != null && !ch.isEmpty()) {
             v.setViewVisibility(R.id.widget_changes, View.VISIBLE);
             v.setTextViewText(R.id.widget_changes, ch);
         } else {
@@ -127,27 +196,170 @@ public class ScheduleWidget extends AppWidgetProvider {
         if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
         PendingIntent pi = PendingIntent.getActivity(ctx, 0, open, flags);
         v.setOnClickPendingIntent(R.id.widget_root, pi);
+        v.setPendingIntentTemplate(R.id.widget_list, pi);
         m.updateAppWidget(id, v);
     }
 
-    // Refresh the "now" status even when the app is closed.
+    // Back-to-back one-minute alarms keep the "now" line and progress bar
+    // accurate while the app is closed. setAndAllowWhileIdle survives Doze
+    // (the system stretches it there, but never drops it completely).
     static void scheduleNext(Context ctx) {
         try {
+            AppWidgetManager m = AppWidgetManager.getInstance(ctx);
+            int[] ids = m.getAppWidgetIds(new ComponentName(ctx, ScheduleWidget.class));
+            if (ids.length == 0) return;
             AlarmManager am = (AlarmManager) ctx.getSystemService(Context.ALARM_SERVICE);
             Intent i = new Intent(ctx, ScheduleWidget.class);
             i.setAction(TICK);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT;
             if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
             PendingIntent pi = PendingIntent.getBroadcast(ctx, 1, i, flags);
-            am.set(AlarmManager.RTC, System.currentTimeMillis() + 5 * 60 * 1000, pi);
+            long at = System.currentTimeMillis() + 60 * 1000L;
+            if (Build.VERSION.SDK_INT >= 23) am.setAndAllowWhileIdle(AlarmManager.RTC, at, pi);
+            else am.set(AlarmManager.RTC, at, pi);
         } catch (Exception ignored) {}
+    }
+
+    private static boolean shouldRefresh(SharedPreferences sp, boolean force, boolean staleDay) {
+        if (force) return true;
+        long lastTry = sp.getLong("lastTry", 0);
+        long wait = staleDay ? RETRY_MS : REFRESH_MS;
+        return System.currentTimeMillis() - lastTry >= wait;
+    }
+
+    static void maybeRefresh(final Context ctx, boolean force) {
+        final Context app = ctx.getApplicationContext();
+        final SharedPreferences sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        final String gid = sp.getString("groupId", "");
+        if (gid == null || !gid.matches("\\d{1,12}")) return;
+        final boolean staleDay = !dayKey(new Date()).equals(sp.getString("dateKey", ""));
+        if (!shouldRefresh(sp, force, staleDay)) return;
+        synchronized (LOCK) {
+            if (fetching) return;
+            fetching = true;
+        }
+        sp.edit().putLong("lastTry", System.currentTimeMillis()).apply();
+        new Thread(new Runnable() {
+            @Override public void run() {
+                boolean changed = false;
+                try { changed = fetch(app, sp, gid); } catch (Throwable ignored) {}
+                finally { synchronized (LOCK) { fetching = false; } }
+                if (changed) updateAll(app);
+            }
+        }, "ms-widget-refresh").start();
+    }
+
+    // Pulls the same public schedule the app uses, so the widget works for
+    // weeks without opening CornGram. Returns true when today's rows changed.
+    private static boolean fetch(Context ctx, SharedPreferences sp, String gid) throws Exception {
+        HttpURLConnection c = null;
+        try {
+            URL u = new URL("https://api.thisishyum.ru/schedule_api/tyumen/groups/" + gid + "/schedules?week=current");
+            c = (HttpURLConnection) u.openConnection();
+            c.setConnectTimeout(6000);
+            c.setReadTimeout(9000);
+            c.setRequestProperty("Accept", "application/json");
+            c.setRequestProperty("User-Agent", "CornGram-Widget");
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) return false;
+            StringBuilder sb = new StringBuilder();
+            BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+            try {
+                String line;
+                while ((line = r.readLine()) != null) sb.append(line);
+            } finally {
+                r.close();
+            }
+
+            String today = dayKey(new Date());
+            JSONObject day = null;
+            JSONArray arr = new JSONArray(sb.toString());
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) continue;
+                if (today.equals(dayKeyOf(o.optString("date", "")))) { day = o; break; }
+            }
+            return applyDay(sp, day, today);
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static boolean applyDay(SharedPreferences sp, JSONObject day, String today) {
+        StringBuilder sig = new StringBuilder(today);
+        java.util.ArrayList<String[]> rows = new java.util.ArrayList<String[]>();
+        if (day != null) {
+            JSONArray ls = day.optJSONArray("lessons");
+            if (ls != null) {
+                for (int i = 0; i < ls.length() && rows.size() < 40; i++) {
+                    JSONObject l = ls.optJSONObject(i);
+                    if (l == null) continue;
+                    String st = l.optString("startTime", "");
+                    String en = l.optString("endTime", "");
+                    String time = st.length() >= 5 ? st.substring(0, 5) : st;
+                    if (en.length() >= 5) time = (time.isEmpty() ? "" : time + "–") + en.substring(0, 5);
+                    String teacher = l.optString("teacher", "");
+                    String cab = l.optString("cabinet", "");
+                    StringBuilder sub = new StringBuilder();
+                    if (!time.isEmpty()) sub.append(time);
+                    if (!teacher.isEmpty()) { if (sub.length() > 0) sub.append(" · "); sub.append(teacher); }
+                    if (!cab.isEmpty()) { if (sub.length() > 0) sub.append(" · "); sub.append("каб. ").append(cab); }
+                    String title = l.optString("title", "—");
+                    int order = l.optInt("order", rows.size() + 1);
+                    sig.append('|').append(order).append('~').append(title).append('~').append(sub);
+                    rows.add(new String[] {
+                        String.valueOf(order), title, sub.toString(),
+                        String.valueOf(toMin(st)), String.valueOf(toMin(en))
+                    });
+                }
+            }
+        }
+        // Same schedule as before: keep the widget (and the list scroll) as is.
+        if (rows.size() == sp.getInt("rowCount", -1) && sig.toString().equals(sp.getString("sig", ""))) {
+            sp.edit().putLong("lastFetch", System.currentTimeMillis()).apply();
+            return false;
+        }
+        SharedPreferences.Editor e = sp.edit();
+        for (int i = 0; i < rows.size(); i++) {
+            String[] r = rows.get(i);
+            e.putString("row" + i + "_n", r[0]);
+            e.putString("row" + i + "_t", r[1]);
+            e.putString("row" + i + "_s", r[2]);
+            e.putInt("row" + i + "_start", Integer.parseInt(r[3]));
+            e.putInt("row" + i + "_end", Integer.parseInt(r[4]));
+        }
+        e.putInt("rowCount", rows.size());
+        e.putString("dateKey", today);
+        e.putString("date", dayLabel(new Date()));
+        e.putString("empty", rows.isEmpty() ? "На сегодня пар нет" : "");
+        e.putString("sig", sig.toString());
+        e.putLong("lastFetch", System.currentTimeMillis());
+        e.apply();
+        return true;
     }
 
     @Override
     public void onReceive(Context ctx, Intent intent) {
         super.onReceive(ctx, intent);
-        if (intent != null && TICK.equals(intent.getAction())) {
+        String a = intent != null ? intent.getAction() : null;
+        if (TICK.equals(a)) {
+            SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            boolean staleDay = !dayKey(new Date()).equals(sp.getString("dateKey", ""));
+            if (staleDay) updateAll(ctx);
+            else updateStatusAll(ctx);
+            maybeRefresh(ctx, false);
+            scheduleNext(ctx);
+        } else if (REFRESH.equals(a)) {
             updateAll(ctx);
+            maybeRefresh(ctx, true);
+            scheduleNext(ctx);
+        } else if (Intent.ACTION_BOOT_COMPLETED.equals(a)
+                || Intent.ACTION_TIME_CHANGED.equals(a)
+                || Intent.ACTION_TIMEZONE_CHANGED.equals(a)
+                || Intent.ACTION_DATE_CHANGED.equals(a)
+                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) {
+            updateAll(ctx);
+            maybeRefresh(ctx, true);
             scheduleNext(ctx);
         }
     }
@@ -155,7 +367,14 @@ public class ScheduleWidget extends AppWidgetProvider {
     @Override
     public void onUpdate(Context ctx, AppWidgetManager m, int[] ids) {
         for (int id : ids) update(ctx, m, id);
+        maybeRefresh(ctx, false);
         scheduleNext(ctx);
+    }
+
+    @Override
+    public void onEnabled(Context ctx) {
+        scheduleNext(ctx);
+        maybeRefresh(ctx, false);
     }
 
     @Override

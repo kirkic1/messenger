@@ -21,6 +21,22 @@ const json = (obj, status = 200) =>
 const jsonNS = (obj, status = 200) =>
   new Response(JSON.stringify(obj), { status, headers: { ...CORS, 'Content-Type': 'application/json', 'Cache-Control': 'no-store, max-age=0' } })
 
+// D1-backed reliable storage in ms-proxy (queues, calls, sessions). KV is
+// only used as a fallback for data written before this migration.
+async function pq(path, body) {
+  try {
+    const r = await fetch(PHONE_QUEUE + path, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-pq': AGENT_TOKEN },
+      body: JSON.stringify(body || {})
+    })
+    const d = await r.json().catch(() => null)
+    return r.ok ? d : null
+  } catch {
+    return null
+  }
+}
+
 // Small in-isolate cache of resolved audio streams (full mp4 bytes).
 const AUDIO_CACHE = new Map()
 
@@ -195,7 +211,7 @@ export default {
       const rlKey = 'rl:' + login
       const attempts = parseInt((await env.PUSH_KV.get(rlKey)) || '0', 10)
       if (attempts > 40) return json({ error: 'too many attempts' }, 429)
-      await env.PUSH_KV.put(rlKey, String(attempts + 1), { expirationTtl: 600 })
+      await env.PUSH_KV.put(rlKey, String(attempts + 1), { expirationTtl: 600 }).catch(() => {})
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
       if ((await env.PUSH_KV.get('blocked:' + login)) === '1') return json({ error: 'blocked' }, 403)
@@ -230,7 +246,7 @@ export default {
       const rlKey = 'otprl:' + login
       const n = parseInt((await env.PUSH_KV.get(rlKey)) || '0', 10)
       if (n >= 5) return json({ error: 'too many codes' }, 429)
-      await env.PUSH_KV.put(rlKey, String(n + 1), { expirationTtl: 600 })
+      await env.PUSH_KV.put(rlKey, String(n + 1), { expirationTtl: 600 }).catch(() => {})
       const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000))
       await env.PUSH_KV.put('otp:' + login, JSON.stringify({ h: await sha256Hex(code), exp: Date.now() + 600000 }), { expirationTtl: 600 })
       let ok = false
@@ -264,7 +280,7 @@ export default {
       const stored = await env.PUSH_KV.get('otp:' + login, 'json')
       if (!stored || stored.exp < Date.now()) return json({ error: 'code expired' }, 400)
       if (stored.h !== await sha256Hex(code)) {
-        await env.PUSH_KV.put(failKey, String(fails + 1), { expirationTtl: 900 })
+        await env.PUSH_KV.put(failKey, String(fails + 1), { expirationTtl: 900 }).catch(() => {})
         return json({ error: 'wrong code' }, 400)
       }
       await env.PUSH_KV.delete(failKey)
@@ -274,7 +290,7 @@ export default {
       const prev = await env.PUSH_KV.get('trust:' + login, 'json')
       const list = (Array.isArray(prev) ? prev : []).filter((t) => t.exp > Date.now()).slice(-4)
       list.push({ h, exp: Date.now() + 30 * 24 * 3600 * 1000 })
-      await env.PUSH_KV.put('trust:' + login, JSON.stringify(list))
+      await env.PUSH_KV.put('trust:' + login, JSON.stringify(list)).catch(() => {})
       const tgId = await env.PUSH_KV.get('tg:' + login)
       return json({ salt: rec.salt, blob: rec.blob, sblob: rec.sblob || '', email: rec.email || '', otp: !!rec.otp, tg: !!tgId, token })
     }
@@ -288,7 +304,7 @@ export default {
       const rlKey = 'rc:' + login
       const attempts = parseInt((await env.PUSH_KV.get(rlKey)) || '0', 10)
       if (attempts > 40) return json({ error: 'too many attempts' }, 429)
-      await env.PUSH_KV.put(rlKey, String(attempts + 1), { expirationTtl: 600 })
+      await env.PUSH_KV.put(rlKey, String(attempts + 1), { expirationTtl: 600 }).catch(() => {})
       const rec = await env.PUSH_KV.get('acct:' + login, 'json')
       if (!rec) return json({ error: 'not found' }, 404)
       if ((await env.PUSH_KV.get('blocked:' + login)) === '1') return json({ error: 'blocked' }, 403)
@@ -310,7 +326,7 @@ export default {
       const rl = 'resetrl:' + login
       const n = parseInt((await env.PUSH_KV.get(rl)) || '0', 10)
       if (n >= 5) return json({ error: 'too many' }, 429)
-      await env.PUSH_KV.put(rl, String(n + 1), { expirationTtl: 600 })
+      await env.PUSH_KV.put(rl, String(n + 1), { expirationTtl: 600 }).catch(() => {})
       const code = String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000))
       await env.PUSH_KV.put('reset:' + login, JSON.stringify({ h: await sha256Hex(code), exp: Date.now() + 600000 }), { expirationTtl: 600 })
       const sent = await tgApi(env, 'sendMessage', { chat_id: Number(tgId), text: '🔑 Код для сброса пароля CornGram: ' + code + '\nДействует 10 минут. Если это не ты — просто игнорируй.' })
@@ -334,7 +350,7 @@ export default {
       const stored = await env.PUSH_KV.get('reset:' + login, 'json')
       if (!stored || stored.exp < Date.now()) return json({ error: 'code expired' }, 400)
       if (stored.h !== await sha256Hex(code)) {
-        await env.PUSH_KV.put(failKey, String(fails + 1), { expirationTtl: 900 })
+        await env.PUSH_KV.put(failKey, String(fails + 1), { expirationTtl: 900 }).catch(() => {})
         return json({ error: 'wrong code' }, 400)
       }
       await env.PUSH_KV.delete(failKey)
@@ -1229,45 +1245,54 @@ export default {
 
     // Call signaling relay (reliable fallback when Nostr relays are flaky).
     if (request.method === 'POST' && url.pathname === '/call/send') {
-      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
       let body = null
       try { body = await request.json() } catch {}
       const to = String((body && body.to) || '')
       if (!/^[0-9a-f]{64}$/.test(to)) return json({ error: 'bad to' }, 400)
       if (!body || !body.sig) return json({ error: 'bad data' }, 400)
+      const now = Date.now()
+      const item = { from: pub, n: String(body.n || '').slice(0, 40), i: String(body.i || '').slice(0, 16), sig: body.sig, ts: now, qts: now }
+      const d = await pq('/cq/send', { to, item })
+      if (d && d.ok) return json({ ok: true })
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
       const key = 'callq:' + to
       const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
-      const now = Date.now()
       const list = (Array.isArray(prev) ? prev : []).filter((x) => x && now - (Number(x.qts) || 0) < 120000)
-      list.push({ from: pub, n: String(body.n || '').slice(0, 40), i: String(body.i || '').slice(0, 16), sig: body.sig, ts: now, qts: now })
-      await env.PUSH_KV.put(key, JSON.stringify(list.slice(-60)), { expirationTtl: 180 })
+      list.push(item)
+      await env.PUSH_KV.put(key, JSON.stringify(list.slice(-60)), { expirationTtl: 180 }).catch(() => {})
       return json({ ok: true })
     }
     if (request.method === 'POST' && url.pathname === '/call/poll') {
-      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
       let body = null
       try { body = await request.json() } catch {}
       const since = Math.max(0, Number(body && body.since) || 0)
+      const now = Date.now()
+      const cutoff = now - 120000
+      const d = await pq('/cq/poll', { to: pub, since })
+      const items = (d && Array.isArray(d.items)) ? d.items : []
+      if (d) return json({ items, serverNow: now })
+      if (!env.PUSH_KV) return json({ items: [], serverNow: now })
       const key = 'callq:' + pub
       const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
-      const cutoff = Date.now() - 120000
       // Non-destructive: every signed-in device rings. Clients keep their own cursor.
-      const items = (Array.isArray(prev) ? prev : []).filter((x) => {
+      const old = (Array.isArray(prev) ? prev : []).filter((x) => {
         if (!x || !x.sig) return false
         const q = Number(x.qts) || Number(x.ts) || 0
         return q >= cutoff && q > since
       })
-      return json({ items, serverNow: Date.now() })
+      return json({ items: old, serverNow: now })
     }
 
     // Reliable DM delivery fallback: sender queues the signed event, recipient polls for it.
     if (request.method === 'POST' && url.pathname === '/msg/send') {
-      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
       let body = null
       try { body = await request.json() } catch {}
       const to = String((body && body.to) || '')
       if (!/^[0-9a-f]{64}$/.test(to)) return json({ error: 'bad to' }, 400)
       if (!body || !body.ev || !body.ev.id) return json({ error: 'bad data' }, 400)
+      const d = await pq('/mq/send', { to, ev: body.ev })
+      if (d && d.ok) return json({ ok: true })
+      if (!env.PUSH_KV) return json({ error: 'storage unavailable' }, 503)
       const key = 'msgq:' + to
       const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
       const now = Date.now()
@@ -1277,18 +1302,20 @@ export default {
         const lastQ = list.length ? (Number(list[list.length - 1].qts) || 0) : 0
         list.push({ ...body.ev, qts: Math.max(now, lastQ + 1) })
       }
-      await env.PUSH_KV.put(key, JSON.stringify(list.slice(-200)), { expirationTtl: 24 * 3600 })
+      await env.PUSH_KV.put(key, JSON.stringify(list.slice(-200)), { expirationTtl: 24 * 3600 }).catch(() => {})
       return json({ ok: true })
     }
     if (request.method === 'POST' && url.pathname === '/msg/poll') {
-      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
       let body = null
       try { body = await request.json() } catch {}
       const since = Math.max(0, Number(body && body.since) || 0)
-      const key = 'msgq:' + pub
-      const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
+      const now = Date.now()
+      const cutoff = now - 24 * 3600 * 1000
+      const d = await pq('/mq/poll', { to: pub, since })
+      if (d && Array.isArray(d.items)) return json({ items: d.items, serverNow: d.serverNow || now })
+      if (!env.PUSH_KV) return json({ items: [], serverNow: now })
+      const prev = await env.PUSH_KV.get('msgq:' + pub, 'json').catch(() => null)
       const list = Array.isArray(prev) ? prev : []
-      const cutoff = Date.now() - 24 * 3600 * 1000
       // Non-destructive: every device of this account receives the same items.
       // The client keeps its own cursor and deduplicates by event id.
       const items = list.filter((x) => {
@@ -1296,14 +1323,25 @@ export default {
         const q = Number(x.qts) || (Number(x.created_at) || 0) * 1000
         return q >= cutoff && q > since
       })
-      return json({ items, serverNow: Date.now() })
+      return json({ items, serverNow: now })
     }
 
     // Account sessions/devices (Telegram-style "Active sessions").
     if (request.method === 'POST' && (url.pathname === '/sessions/register' || url.pathname === '/sessions/list' || url.pathname === '/sessions/remove')) {
-      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
       let body = null
       try { body = await request.json() } catch {}
+      const action = url.pathname.split('/').pop()
+      const d = await pq('/ss/' + action, {
+        owner: pub,
+        id: String((body && body.id) || ''),
+        name: (body && body.name) || undefined,
+        platform: (body && body.platform) || undefined,
+        ua: (body && body.ua) || undefined
+      })
+      if (d && Array.isArray(d.items)) {
+        return json(action === 'list' ? { items: d.items, serverNow: d.serverNow } : { ok: true, items: d.items, serverNow: d.serverNow })
+      }
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
       const key = 'sess:' + pub
       const prev = await env.PUSH_KV.get(key, 'json').catch(() => null)
       const now = Date.now()
@@ -1317,7 +1355,7 @@ export default {
       if (!/^[a-zA-Z0-9_-]{6,40}$/.test(id)) return json({ error: 'bad id' }, 400)
       if (url.pathname === '/sessions/remove') {
         list = list.filter((s) => s.id !== id)
-        await env.PUSH_KV.put(key, JSON.stringify(list), { expirationTtl: 90 * 24 * 3600 })
+        await env.PUSH_KV.put(key, JSON.stringify(list), { expirationTtl: 90 * 24 * 3600 }).catch(() => {})
         return json({ ok: true, items: list })
       }
       const existing = list.find((s) => s.id === id)
@@ -1327,7 +1365,7 @@ export default {
       list = list.filter((s) => s.id !== id)
       list.push({ id, name, platform, ua, created: (existing && existing.created) || now, lastSeen: now })
       list.sort((a, b) => (Number(b.lastSeen) || 0) - (Number(a.lastSeen) || 0))
-      await env.PUSH_KV.put(key, JSON.stringify(list.slice(0, 20)), { expirationTtl: 90 * 24 * 3600 })
+      await env.PUSH_KV.put(key, JSON.stringify(list.slice(0, 20)), { expirationTtl: 90 * 24 * 3600 }).catch(() => {})
       return json({ ok: true, items: list.slice(0, 20), serverNow: now })
     }
 

@@ -73,6 +73,125 @@ async function phoneQueue(env, request, url) {
 }
 
 
+// Reliable delivery / presence / sessions in D1. Same idea as the phone
+// queue: KV has a 1k writes/day cap, and one DM fallback write per message
+// was enough to hit it and break login, calls and devices for the whole day.
+// Pages verifies NIP-98 and calls these with x-pq; the agent queue above
+// shares the same D1 database.
+let rtSchemaReady = false
+async function rtSchema(env) {
+  if (rtSchemaReady) return
+  await env.DB.batch([
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS msgq (owner TEXT NOT NULL, id TEXT NOT NULL, body TEXT NOT NULL, qts INTEGER NOT NULL, exp INTEGER NOT NULL, PRIMARY KEY (owner, id))'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_msgq_owner_qts ON msgq (owner, qts)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS callq (owner TEXT NOT NULL, sig TEXT NOT NULL, body TEXT NOT NULL, qts INTEGER NOT NULL, exp INTEGER NOT NULL, PRIMARY KEY (owner, sig))'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_callq_owner_qts ON callq (owner, qts)'),
+    env.DB.prepare('CREATE TABLE IF NOT EXISTS sess (owner TEXT NOT NULL, id TEXT NOT NULL, name TEXT, platform TEXT, ua TEXT, created INTEGER, lastSeen INTEGER, PRIMARY KEY (owner, id))'),
+    env.DB.prepare('CREATE INDEX IF NOT EXISTS idx_sess_owner_seen ON sess (owner, lastSeen)')
+  ])
+  rtSchemaReady = true
+}
+
+const hex64 = (s) => /^[0-9a-f]{64}$/.test(String(s || ''))
+
+async function rtStore(env, request, url) {
+  const p = url.pathname
+  if (!['/mq/send', '/mq/poll', '/cq/send', '/cq/poll', '/ss/register', '/ss/list', '/ss/remove'].includes(p)) return null
+  if (!env.DB) return json({ error: 'db not configured' }, 500)
+  if (request.headers.get('x-pq') !== PQ_SECRET) return json({ error: 'unauthorized' }, 401)
+  const b = await request.json().catch(() => null)
+  if (!b) return json({ error: 'bad request' }, 400)
+  await rtSchema(env)
+  const now = Date.now()
+
+  if (p === '/mq/send') {
+    const to = String(b.to || '')
+    const ev = b.ev
+    if (!hex64(to) || !ev || !ev.id) return json({ error: 'bad data' }, 400)
+    const body = JSON.stringify(ev)
+    if (body.length > 120000) return json({ error: 'too big' }, 413)
+    const last = await env.DB.prepare('SELECT MAX(qts) AS m FROM msgq WHERE owner = ?').bind(to).first()
+    const qts = Math.max(now, Number((last && last.m) || 0) + 1)
+    await env.DB.prepare('INSERT OR IGNORE INTO msgq (owner, id, body, qts, exp) VALUES (?, ?, ?, ?, ?)')
+      .bind(to, String(ev.id), body, qts, now + 24 * 3600000).run()
+    if (Math.random() < 0.05) {
+      try {
+        await env.DB.prepare('DELETE FROM msgq WHERE exp < ?').bind(now).run()
+        await env.DB.prepare('DELETE FROM msgq WHERE owner = ? AND id NOT IN (SELECT id FROM msgq WHERE owner = ? ORDER BY qts DESC LIMIT 200)').bind(to, to).run()
+      } catch {}
+    }
+    return json({ ok: true, qts })
+  }
+
+  if (p === '/mq/poll') {
+    const to = String(b.to || '')
+    if (!hex64(to)) return json({ error: 'bad to' }, 400)
+    const since = Math.max(0, Number(b.since) || 0)
+    const rows = (await env.DB.prepare('SELECT body, qts FROM msgq WHERE owner = ? AND qts > ? AND exp > ? ORDER BY qts LIMIT 500')
+      .bind(to, since, now).all()).results || []
+    const items = []
+    for (const r of rows) { try { const ev = JSON.parse(r.body); if (ev && ev.id) { ev.qts = Number(r.qts); items.push(ev) } } catch {} }
+    return json({ items, serverNow: now })
+  }
+
+  if (p === '/cq/send') {
+    const to = String(b.to || '')
+    const item = b.item
+    if (!hex64(to) || !item || !item.sig) return json({ error: 'bad data' }, 400)
+    const body = JSON.stringify(item)
+    if (body.length > 40000) return json({ error: 'too big' }, 413)
+    const last = await env.DB.prepare('SELECT MAX(qts) AS m FROM callq WHERE owner = ?').bind(to).first()
+    const qts = Math.max(now, Number((last && last.m) || 0) + 1)
+    await env.DB.prepare('INSERT OR REPLACE INTO callq (owner, sig, body, qts, exp) VALUES (?, ?, ?, ?, ?)')
+      .bind(to, String(item.sig), body, qts, now + 120000).run()
+    if (Math.random() < 0.1) {
+      try { await env.DB.prepare('DELETE FROM callq WHERE exp < ?').bind(now).run() } catch {}
+    }
+    return json({ ok: true, qts })
+  }
+
+  if (p === '/cq/poll') {
+    const to = String(b.to || '')
+    if (!hex64(to)) return json({ error: 'bad to' }, 400)
+    const since = Math.max(0, Number(b.since) || 0)
+    const rows = (await env.DB.prepare('SELECT body, qts FROM callq WHERE owner = ? AND qts > ? AND exp > ? ORDER BY qts LIMIT 60')
+      .bind(to, since, now).all()).results || []
+    const items = []
+    for (const r of rows) { try { const it = JSON.parse(r.body); if (it && it.sig) { it.qts = Number(r.qts); items.push(it) } } catch {} }
+    return json({ items, serverNow: now })
+  }
+
+  const owner = String(b.owner || '')
+  if (p === '/ss/list' || p === '/ss/register' || p === '/ss/remove') {
+    if (!hex64(owner)) return json({ error: 'bad owner' }, 400)
+    if (p === '/ss/list') {
+      const rows = (await env.DB.prepare('SELECT id, name, platform, ua, created, lastSeen FROM sess WHERE owner = ? ORDER BY lastSeen DESC LIMIT 20')
+        .bind(owner).all()).results || []
+      return json({ items: rows, serverNow: now })
+    }
+    const id = String(b.id || '')
+    if (!/^[a-zA-Z0-9_-]{6,40}$/.test(id)) return json({ error: 'bad id' }, 400)
+    if (p === '/ss/remove') {
+      await env.DB.prepare('DELETE FROM sess WHERE owner = ? AND id = ?').bind(owner, id).run()
+    } else {
+      const prev = await env.DB.prepare('SELECT created FROM sess WHERE owner = ? AND id = ?').bind(owner, id).first()
+      const created = Number((prev && prev.created) || 0) || now
+      await env.DB.prepare('INSERT INTO sess (owner, id, name, platform, ua, created, lastSeen) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(owner, id) DO UPDATE SET name = excluded.name, platform = excluded.platform, ua = excluded.ua, lastSeen = excluded.lastSeen')
+        .bind(owner, id, String(b.name || 'Устройство').slice(0, 60), String(b.platform || '').slice(0, 40), String(b.ua || '').slice(0, 240), created, now).run()
+      if (Math.random() < 0.2) {
+        try {
+          await env.DB.prepare('DELETE FROM sess WHERE owner = ? AND (lastSeen < ? OR id NOT IN (SELECT id FROM sess WHERE owner = ? ORDER BY lastSeen DESC LIMIT 20))').bind(owner, now - 90 * 24 * 3600000, owner).run()
+        } catch {}
+      }
+    }
+    const rows = (await env.DB.prepare('SELECT id, name, platform, ua, created, lastSeen FROM sess WHERE owner = ? ORDER BY lastSeen DESC LIMIT 20')
+      .bind(owner).all()).results || []
+    return json({ ok: true, items: rows, serverNow: now })
+  }
+
+  return null
+}
+
 const PAGE = `<!doctype html><html lang="ru"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#0e0f12">
@@ -160,6 +279,8 @@ export default {
     const url = new URL(request.url)
     const handled = await phoneQueue(env, request, url)
     if (handled) return handled
+    const rt = await rtStore(env, request, url)
+    if (rt) return rt
     if (url.pathname === '/diag') {
       return new Response(DIAG, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
     }

@@ -867,7 +867,7 @@ function Schedule({ group, onPick }) {
       const d = new Date(day.date)
       const wd = d.toLocaleDateString('ru-RU', { weekday: 'long' }).toLowerCase()
       const lessons = [...(day.lessons || [])].sort((a, b) => (a.order || 0) - (b.order || 0))
-      const rows = lessons.slice(0, 7).map((l) => {
+      const rows = lessons.slice(0, 40).map((l) => {
         const time = l.startTime ? l.startTime.slice(0, 5) + '–' + (l.endTime || '').slice(0, 5) : ''
         const sub = [time, l.teacher, l.cabinet ? 'каб. ' + l.cabinet : ''].filter(Boolean).join(' · ')
         return { n: String(l.order || ''), t: l.title || '—', s: sub, start: toMin(l.startTime) ?? -1, end: toMin(l.endTime) ?? -1 }
@@ -878,6 +878,7 @@ function Schedule({ group, onPick }) {
         : ''
       HomeWidget.setSchedule({
         group: myGroup || 'Расписание',
+        groupId: group && group.id != null ? String(group.id) : '',
         date: d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', weekday: 'short' }),
         dateKey: d.toLocaleDateString('en-CA'),
         rows,
@@ -2015,6 +2016,45 @@ export default function App() {
       document.removeEventListener('visibilitychange', onHide)
     }
   }, [])
+  // Two tabs of the same account each keep their own copy of the chat state.
+  // Without this they drift apart (one tab shows messages the other is missing)
+  // and the last save wins in localStorage. Merge messages/chats by id so a
+  // tab never loses what another tab already received. If the other tab
+  // switched to a different account, reload instead of mixing accounts.
+  useEffect(() => {
+    const onStorage = (e) => {
+      if (e.key !== 'messenger.v1' || !e.newValue) return
+      let next = null
+      try { next = JSON.parse(e.newValue) } catch { return }
+      const cur = dbRef.current
+      if (!cur || !cur.sk || !next) return
+      if (next.sk && next.sk !== cur.sk) { try { location.reload() } catch {} ; return }
+      if (!next.sk || !next.login) return
+      const curMsgs = cur.msgs || {}
+      const nextMsgs = next.msgs || {}
+      const msgs = { ...curMsgs }
+      let changed = false
+      for (const id in nextMsgs) {
+        const a = curMsgs[id]
+        const b = nextMsgs[id]
+        if (!a) { msgs[id] = b; changed = true }
+        else if (b && (b.at || 0) > (a.at || 0)) { msgs[id] = { ...a, ...b }; changed = true }
+      }
+      const have = new Set((cur.chats || []).map((c) => c.id))
+      const chats = [...(cur.chats || [])]
+      for (const c of next.chats || []) {
+        if (!c || !c.id || have.has(c.id)) continue
+        chats.push(c)
+        have.add(c.id)
+        changed = true
+      }
+      if (!changed) return
+      setDb((s) => ({ ...s, msgs, chats }))
+    }
+    window.addEventListener('storage', onStorage)
+    return () => window.removeEventListener('storage', onStorage)
+  }, [])
+
   useEffect(() => {
     if (!pub || !db.avatar) return
     if ((db.avatars || {})[pub]) return
