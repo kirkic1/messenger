@@ -147,6 +147,39 @@ export function setPhoneStorage(cfg) {
   phoneEnabledFn = (cfg && cfg.enabled) || (() => false)
 }
 
+// Copy an already-uploaded (encrypted) attachment from Disk to the phone.
+export async function mirrorToPhone(at, skHex) {
+  if (!phoneEnabledFn() || !phonePutFn || !at || !at.path || !at.k) return false
+  const name = String(at.path).split('/').pop()
+  if (!/^[a-f0-9]{16,64}\.(bin|jpg|webm|mp4)$/.test(name)) return false
+  if (mirrorHas(name)) return true
+  let enc = null
+  try {
+    const target = WORKER + '/dl-url'
+    const meta = await fetch(target + '?path=' + encodeURIComponent(at.path), {
+      headers: { Authorization: authHeader(target, 'GET', skHex) }
+    })
+    if (meta.ok) {
+      const { href } = await meta.json()
+      const res = await fetch(href)
+      if (res.ok) enc = await res.blob()
+    }
+  } catch {}
+  if (!enc) {
+    try {
+      const target = WORKER + '/file'
+      const res = await fetch(target + '?path=' + encodeURIComponent(at.path), {
+        headers: { Authorization: authHeader(target, 'GET', skHex) }
+      })
+      if (res.ok) enc = await res.blob()
+    } catch {}
+  }
+  if (!enc || enc.size > 12 * 1024 * 1024) return false
+  const r = await phonePutFn(name, enc)
+  if (r && r.ok) { mirrorAdd(name); return true }
+  return false
+}
+
 export async function mediaUrl(at, skHex) {
   if (cache.has(at.path)) return cache.get(at.path)
   const job = (async () => {

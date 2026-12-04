@@ -1,16 +1,69 @@
 // CornGram phone agent (Termux). Reverse tunnel through our worker:
 // the phone only makes outbound HTTPS to workers.dev (works in Russia).
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url))
-const DATA = path.join(ROOT, 'data')
+const INSTANCE = process.env.CORN_DATA || path.join(os.homedir(), '.cornserver')
+const DATA = path.join(INSTANCE, 'data')
 const WORKER = process.env.WORKER || 'https://ms-proxy.kirkic1.workers.dev'
 fs.mkdirSync(DATA, { recursive: true })
 
+// Every copy of the agent must share one store, otherwise a second copy keeps
+// a different folder and the app sees only half of the files.
+const looksLikeStore = (d, strict) => {
+  try {
+    const entries = fs.readdirSync(d, { withFileTypes: true })
+    return entries.some((e) => {
+      if (e.isDirectory()) return !strict || /^[a-f0-9]{64}$/.test(e.name)
+      return e.name === 'hello.txt' || /^backup-\d+\.bin$/.test(e.name) || /^[a-f0-9]{16,64}\.(bin|jpg|webm|mp4)$/.test(e.name)
+    })
+  } catch { return false }
+}
+const LEGACY = [
+  { dir: path.join(ROOT, 'data'), strict: false },
+  { dir: path.join(os.homedir(), 'cornserver', 'data'), strict: false },
+  { dir: path.join(os.homedir(), 'data'), strict: true }
+]
+for (const { dir: d, strict } of LEGACY) {
+  try {
+    if (d === DATA || !fs.existsSync(d) || !looksLikeStore(d, strict)) continue
+    fs.cpSync(d, DATA, { recursive: true, force: false })
+    console.log('Перенёс данные из ' + d)
+  } catch (e) { console.log('merge ' + d + ': ' + ((e && e.message) || e)) }
+}
+
+// Last resort: another copy may have been started from a random folder.
+// Scan two levels under $HOME for anything that looks like our store.
+try {
+  const base = os.homedir()
+  const seen = new Set(LEGACY.map((x) => x.dir))
+  const candidates = []
+  for (const d1 of fs.readdirSync(base, { withFileTypes: true })) {
+    if (!d1.isDirectory() || d1.name.startsWith('.')) continue
+    const p1 = path.join(base, d1.name)
+    candidates.push(path.join(p1, 'data'))
+    try {
+      for (const d2 of fs.readdirSync(p1, { withFileTypes: true })) {
+        if (!d2.isDirectory() || d2.name.startsWith('.')) continue
+        candidates.push(path.join(p1, d2.name, 'data'))
+      }
+    } catch {}
+  }
+  for (const d of candidates) {
+    if (seen.has(d) || d === DATA || !fs.existsSync(d) || !looksLikeStore(d, false)) continue
+    seen.add(d)
+    try {
+      fs.cpSync(d, DATA, { recursive: true, force: false })
+      console.log('Перенёс данные из ' + d)
+    } catch (e) { console.log('merge ' + d + ': ' + ((e && e.message) || e)) }
+  }
+} catch {}
+
 // Only one agent per folder: two agents would process every job twice.
-const LOCK = path.join(ROOT, 'agent.lock')
+const LOCK = path.join(INSTANCE, 'agent.lock')
 try {
   const pid = Number(fs.readFileSync(LOCK, 'utf8').trim())
   if (pid && pid !== process.pid) {
@@ -40,7 +93,7 @@ const disk = () => {
 async function handle(job) {
   try {
     const dir = path.join(DATA, safeKey(job.owner || 'anon'))
-    if (job.op === 'health') return { ok: true, version: 2, ...disk() }
+    if (job.op === 'health') return { ok: true, version: 3, ...disk() }
     if (job.op === 'info') {
       let files = 0, bytes = 0
       try {
@@ -48,7 +101,7 @@ async function handle(job) {
           try { const st = fs.statSync(path.join(dir, f)); if (st.isFile()) { files++; bytes += st.size } } catch {}
         }
       } catch {}
-      return { ok: true, version: 2, ...disk(), files, bytes }
+      return { ok: true, version: 3, ...disk(), files, bytes }
     }
     if (job.op === 'put') {
       const key = safeKey(job.key)
@@ -77,6 +130,7 @@ async function handle(job) {
 }
 
 console.log('CornGram phone-agent запущен. Воркер: ' + WORKER)
+console.log('Данные: ' + DATA)
 console.log('Токен: ' + TOKEN)
 let backoff = 2000
 for (;;) {

@@ -10,7 +10,7 @@ import Music from './Music'
 import { analyze, whiteShare } from './chessEval'
 import { b64u, b64uDec, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
-import { compressImage, humanSize, mediaUrl, prime, renderAnnotated, renderEdited, setPhoneStorage, storeBlob, uploadEncrypted } from './media'
+import { compressImage, humanSize, mediaUrl, mirrorToPhone, prime, renderAnnotated, renderEdited, setPhoneStorage, storeBlob, uploadEncrypted } from './media'
 import { registerPush, registerFcmToken, sendPush, pushStatus, unsubscribePush, nip98Header, WORKER } from './push'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
@@ -2194,6 +2194,53 @@ export default function App() {
       flash('Восстановлено из бэкапа ✓')
     } catch { flash('Не удалось восстановить') }
     setPhoneBusy(false)
+  }
+  async function phoneStats() {
+    setPhoneBusy(true)
+    const res = await phoneJob('list', undefined, undefined, 20)
+    if (res && res.items) {
+      const bytes = res.items.reduce((s, x) => s + (x.size || 0), 0)
+      const backups = res.items.filter((x) => x.key && x.key.indexOf('backup-') === 0).length
+      const media = res.items.length - backups
+      flash(`На телефоне: ${media} медиа, ${backups} бэкапов · ${(bytes / 1048576).toFixed(1)} МБ`)
+    } else flash('Телефон не отвечает (агент запущен?)')
+    setPhoneBusy(false)
+  }
+  async function copyMediaToPhone() {
+    let mirror = []
+    try { mirror = JSON.parse(localStorage.getItem('ms.phoneMirror') || '[]') } catch {}
+    const seen = new Set()
+    const rows = []
+    for (const m of Object.values(dbRef.current.msgs || {})) {
+      for (const a of (m.a || [])) {
+        if (!a || !a.path || !a.k) continue
+        if (!['photo', 'video', 'voice', 'file'].includes(a.kind)) continue
+        if ((a.size || 0) > 12 * 1024 * 1024) continue
+        if (seen.has(a.path)) continue
+        const name = String(a.path).split('/').pop()
+        if (mirror.includes(name)) continue
+        seen.add(a.path)
+        rows.push({ a, at: m.at || m.ts || 0 })
+      }
+    }
+    rows.sort((x, y) => y.at - x.at)
+    const list = rows.slice(0, 100)
+    if (!list.length) { flash('Все медиа уже на телефоне ✓'); return }
+    setPhoneBusy(true)
+    flash(`Проверяю телефон…`)
+    const h = await phoneJob('health', undefined, undefined, 10)
+    if (!h || !h.ok) { setPhoneBusy(false); flash('Телефон не отвечает (агент запущен?)'); return }
+    let ok = 0, skip = 0, fails = 0
+    for (let i = 0; i < list.length; i++) {
+      flash(`Копирую на телефон ${i + 1}/${list.length}…`)
+      try {
+        const done = await mirrorToPhone(list[i].a, dbRef.current.sk)
+        if (done) { ok++; fails = 0 } else { skip++; fails++ }
+      } catch { skip++; fails++ }
+      if (fails >= 3) { flash('Телефон перестал отвечать — продолжи позже'); break }
+    }
+    setPhoneBusy(false)
+    flash(`Скопировано на телефон: ${ok}${skip ? ' · не удалось: ' + skip : ''}`)
   }
 
   async function checkUpdate(force) {
@@ -6886,6 +6933,8 @@ export default function App() {
                   <button className="settings-row" onClick={makeBackup}><span>Сделать бэкап переписок</span><span className="settings-arrow"><Icon name="arrow-down" size={16} style={{ transform: 'rotate(180deg)' }} /></span></button>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, phoneAuto: !s.phoneAuto }))}><span>Авто-бэкап раз в сутки</span><span className="settings-value">{db.phoneAuto ? 'вкл' : 'выкл'}</span></button>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, phoneMedia: s.phoneMedia === false }))}><span>Копировать медиа на телефон</span><span className="settings-value">{db.phoneMedia === false ? 'выкл' : 'вкл'}</span></button>
+                  <button className="settings-row" onClick={copyMediaToPhone}><span>Скопировать старые медиа</span><span className="settings-value">{phoneBusy ? '…' : 'из чатов'}</span></button>
+                  <button className="settings-row" onClick={phoneStats}><span>Занято на телефоне</span><span className="settings-value">{phoneBusy ? '…' : 'посмотреть'}</span></button>
                   <button className="settings-row" onClick={openBackups}><span>Восстановить из бэкапа</span><span className="settings-value">выбрать</span></button>
                   {backups && (
                     backups.length === 0
