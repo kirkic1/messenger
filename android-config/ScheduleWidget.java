@@ -231,7 +231,11 @@ public class ScheduleWidget extends AppWidgetProvider {
         final Context app = ctx.getApplicationContext();
         final SharedPreferences sp = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         final String gid = sp.getString("groupId", "");
-        if (gid == null || !gid.matches("\\d{1,12}")) return;
+        final String gname = sp.getString("group", "");
+        final boolean validGid = gid != null && gid.matches("\\d{1,12}");
+        // Even an old install without a saved group id can recover: the widget
+        // resolves the group by its name from the public campuses list.
+        if (!validGid && (gname == null || gname.trim().isEmpty())) return;
         final boolean staleDay = !dayKey(new Date()).equals(sp.getString("dateKey", ""));
         if (!shouldRefresh(sp, force, staleDay)) return;
         synchronized (LOCK) {
@@ -242,11 +246,71 @@ public class ScheduleWidget extends AppWidgetProvider {
         new Thread(new Runnable() {
             @Override public void run() {
                 boolean changed = false;
-                try { changed = fetch(app, sp, gid); } catch (Throwable ignored) {}
-                finally { synchronized (LOCK) { fetching = false; } }
+                try {
+                    String id = gid;
+                    if (!validGid) {
+                        id = resolveGroupId(gname);
+                        if (id != null && !id.isEmpty()) sp.edit().putString("groupId", id).apply();
+                    }
+                    if (id != null && !id.isEmpty()) changed = fetch(app, sp, id);
+                } catch (Throwable ignored) {
+                } finally {
+                    synchronized (LOCK) { fetching = false; }
+                }
                 if (changed) updateAll(app);
             }
         }, "ms-widget-refresh").start();
+    }
+
+    private static String normGroup(String s) {
+        return s == null ? "" : s.toUpperCase(new Locale("ru", "RU")).replaceAll("[^A-ZА-Я0-9]", "");
+    }
+
+    private static String resolveGroupId(String name) throws Exception {
+        String norm = normGroup(name);
+        if (norm.isEmpty()) return "";
+        HttpURLConnection c = null;
+        try {
+            URL u = new URL("https://api.thisishyum.ru/schedule_api/tyumen/colleges/1/campuses");
+            c = (HttpURLConnection) u.openConnection();
+            c.setConnectTimeout(6000);
+            c.setReadTimeout(9000);
+            c.setRequestProperty("Accept", "application/json");
+            c.setRequestProperty("User-Agent", "CornGram-Widget");
+            if (c.getResponseCode() < 200 || c.getResponseCode() >= 300) return "";
+            JSONArray arr = new JSONArray(readBody(c));
+            String prefix = "";
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject campus = arr.optJSONObject(i);
+                if (campus == null) continue;
+                JSONArray groups = campus.optJSONArray("groups");
+                if (groups == null) continue;
+                for (int j = 0; j < groups.length(); j++) {
+                    JSONObject g = groups.optJSONObject(j);
+                    if (g == null) continue;
+                    String gn = normGroup(g.optString("name", ""));
+                    int id = g.optInt("studentGroupId", 0);
+                    if (id <= 0 || gn.isEmpty()) continue;
+                    if (gn.equals(norm)) return String.valueOf(id);
+                    if (prefix.isEmpty() && gn.startsWith(norm)) prefix = String.valueOf(id);
+                }
+            }
+            return prefix;
+        } finally {
+            if (c != null) c.disconnect();
+        }
+    }
+
+    private static String readBody(HttpURLConnection c) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
+        try {
+            String line;
+            while ((line = r.readLine()) != null) sb.append(line);
+        } finally {
+            r.close();
+        }
+        return sb.toString();
     }
 
     // Pulls the same public schedule the app uses, so the widget works for
@@ -262,18 +326,10 @@ public class ScheduleWidget extends AppWidgetProvider {
             c.setRequestProperty("User-Agent", "CornGram-Widget");
             int code = c.getResponseCode();
             if (code < 200 || code >= 300) return false;
-            StringBuilder sb = new StringBuilder();
-            BufferedReader r = new BufferedReader(new InputStreamReader(c.getInputStream(), "UTF-8"));
-            try {
-                String line;
-                while ((line = r.readLine()) != null) sb.append(line);
-            } finally {
-                r.close();
-            }
 
             String today = dayKey(new Date());
             JSONObject day = null;
-            JSONArray arr = new JSONArray(sb.toString());
+            JSONArray arr = new JSONArray(readBody(c));
             for (int i = 0; i < arr.length(); i++) {
                 JSONObject o = arr.optJSONObject(i);
                 if (o == null) continue;

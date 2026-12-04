@@ -2030,26 +2030,32 @@ export default function App() {
       if (!cur || !cur.sk || !next) return
       if (next.sk && next.sk !== cur.sk) { try { location.reload() } catch {} ; return }
       if (!next.sk || !next.login) return
-      const curMsgs = cur.msgs || {}
       const nextMsgs = next.msgs || {}
-      const msgs = { ...curMsgs }
-      let changed = false
-      for (const id in nextMsgs) {
-        const a = curMsgs[id]
-        const b = nextMsgs[id]
-        if (!a) { msgs[id] = b; changed = true }
-        else if (b && (b.at || 0) > (a.at || 0)) { msgs[id] = { ...a, ...b }; changed = true }
-      }
-      const have = new Set((cur.chats || []).map((c) => c.id))
-      const chats = [...(cur.chats || [])]
-      for (const c of next.chats || []) {
-        if (!c || !c.id || have.has(c.id)) continue
-        chats.push(c)
-        have.add(c.id)
-        changed = true
-      }
-      if (!changed) return
-      setDb((s) => ({ ...s, msgs, chats }))
+      // Compute inside the updater so a message that arrived after the storage
+      // event is not overwritten by the snapshot we just read.
+      setDb((s) => {
+        if (!s || !s.sk || s.sk !== cur.sk) return s
+        const msgs = { ...(s.msgs || {}) }
+        let changed = false
+        for (const id in nextMsgs) {
+          const a = msgs[id]
+          const b = nextMsgs[id]
+          if (!b) continue
+          if (!a) { msgs[id] = b; changed = true; continue }
+          const newer = (b.at || 0) > (a.at || 0) || (b.ed || 0) > (a.ed || 0) || (b.ty || 0) > (a.ty || 0) || (b.del && !a.del)
+          if (newer) { msgs[id] = { ...a, ...b }; changed = true }
+        }
+        const have = new Set((s.chats || []).map((c) => c.id))
+        const chats = [...(s.chats || [])]
+        for (const c of next.chats || []) {
+          if (!c || !c.id || have.has(c.id)) continue
+          chats.push(c)
+          have.add(c.id)
+          changed = true
+        }
+        if (!changed) return s
+        return { ...s, msgs, chats }
+      })
     }
     window.addEventListener('storage', onStorage)
     return () => window.removeEventListener('storage', onStorage)
