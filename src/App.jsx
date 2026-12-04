@@ -148,6 +148,7 @@ const normalize = (d) => {
     transcribe: d.transcribe !== false,
     scheduleGroup: d.scheduleGroup || null,
     phoneServer: d.phoneServer || null,
+    phoneAuto: d.phoneAuto === true,
     translateTo: d.translateTo || 'ru',
     lastSeen: d.lastSeen || {}
   }
@@ -2093,6 +2094,20 @@ export default function App() {
     }
     return { error: 'timeout' }
   }
+  async function autoBackup() {
+    try {
+      const enc = await encryptBackup({ v: 1, at: Date.now(), db: dbRef.current })
+      const res = await phoneJob('put', 'backup-' + Date.now() + '.bin', toB64(enc))
+      if (res && res.ok) { try { localStorage.setItem('ms.phoneBackupAt', String(Date.now())) } catch {} }
+    } catch {}
+  }
+  useEffect(() => {
+    if (!db.phoneAuto || !pub || !db.sk) return
+    const last = Number(localStorage.getItem('ms.phoneBackupAt') || 0)
+    if (Date.now() - last < 24 * 3600 * 1000) return
+    const t = setTimeout(() => { autoBackup() }, 20000)
+    return () => clearTimeout(t)
+  }, [db.phoneAuto, pub, db.sk])
   async function backupKey() {
     const enc = new TextEncoder()
     const material = await crypto.subtle.importKey('raw', enc.encode('corn:' + (dbRef.current.sk || '')), 'PBKDF2', false, ['deriveKey'])
@@ -6835,6 +6850,7 @@ export default function App() {
                   <p className="muted small">Резервные копии переписок хранятся на телефоне-сервере (зашифрованы). Вводить ничего не нужно.</p>
                   <button className="settings-row" onClick={checkPhone}><span>Проверить связь</span><span className="settings-value">{phoneBusy ? '…' : 'тест'}</span></button>
                   <button className="settings-row" onClick={makeBackup}><span>Сделать бэкап переписок</span><span className="settings-arrow"><Icon name="arrow-down" size={16} style={{ transform: 'rotate(180deg)' }} /></span></button>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, phoneAuto: !s.phoneAuto }))}><span>Авто-бэкап раз в сутки</span><span className="settings-value">{db.phoneAuto ? 'вкл' : 'выкл'}</span></button>
                   <button className="settings-row" onClick={openBackups}><span>Восстановить из бэкапа</span><span className="settings-value">выбрать</span></button>
                   {backups && (
                     backups.length === 0

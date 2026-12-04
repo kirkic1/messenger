@@ -1105,7 +1105,7 @@ export default {
         return json({ jobs })
       }
       await env.PUSH_KV.delete('pj:' + String(b.id || '')).catch(() => {})
-      if (b.res !== undefined) await env.PUSH_KV.put('pr:' + String(b.owner || 'x') + ':' + String(b.id || ''), JSON.stringify(b.res), { expirationTtl: 1800 })
+      if (b.res !== undefined) await env.PUSH_KV.put('pr:' + String(b.id || ''), JSON.stringify(b.res), { expirationTtl: 1800 })
       return json({ ok: true })
     }
 
@@ -1135,7 +1135,7 @@ export default {
         await env.PUSH_KV.put('pj:' + id, JSON.stringify({ id, owner: pub, op: String(b.op || ''), key: String(b.key || ''), data: b.data, at: Date.now() }), { expirationTtl: 3600 })
         return json({ ok: true, id })
       }
-      const r = await env.PUSH_KV.get('pr:' + pub + ':' + String(b.id || ''), 'json').catch(() => null)
+      const r = await env.PUSH_KV.get('pr:' + String(b.id || ''), 'json').catch(() => null)
       return json({ res: r || null })
     }
 
