@@ -1,5 +1,6 @@
 // CornGram phone agent (Termux). Reverse tunnel through our worker:
 // the phone only makes outbound HTTPS to workers.dev (works in Russia).
+// AGENT_VERSION: 6
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -56,12 +57,14 @@ try { walk(os.homedir(), 1) } catch {}
 
 // Only one agent per folder: two agents would process every job twice.
 const LOCK = path.join(INSTANCE, 'agent.lock')
-try {
-  const pid = Number(fs.readFileSync(LOCK, 'utf8').trim())
-  if (pid && pid !== process.pid) {
-    try { process.kill(pid, 0); console.error('Агент уже запущен (PID ' + pid + '). Второй не нужен.'); process.exit(0) } catch {}
-  }
-} catch {}
+if (!process.env.CORN_SKIP_LOCK) {
+  try {
+    const pid = Number(fs.readFileSync(LOCK, 'utf8').trim())
+    if (pid && pid !== process.pid) {
+      try { process.kill(pid, 0); console.error('Агент уже запущен (PID ' + pid + '). Второй не нужен.'); process.exit(0) } catch {}
+    }
+  } catch {}
+}
 fs.writeFileSync(LOCK, String(process.pid))
 const unlock = () => { try { if (fs.readFileSync(LOCK, 'utf8').trim() === String(process.pid)) fs.unlinkSync(LOCK) } catch {} }
 process.on('exit', unlock)
@@ -71,6 +74,27 @@ process.on('SIGTERM', () => { unlock(); process.exit(0) })
 let TOKEN = process.env.TOKEN || ''
 try { if (!TOKEN) TOKEN = fs.readFileSync(path.join(ROOT, 'token.txt'), 'utf8').trim() } catch {}
 if (!TOKEN) { console.error('Нет токена. Положи его в token.txt или задай TOKEN=...'); process.exit(1) }
+
+// Self-update from the copy served by Pages. Bump AGENT_VERSION to roll out.
+// The agent replaces its own file and re-execs detached so the tunnel survives.
+async function selfUpdate() {
+  try {
+    const me = fileURLToPath(import.meta.url)
+    const r = await fetch(WORKER + '/phone-agent.mjs?cb=' + Date.now())
+    if (!r.ok) return
+    const remote = await r.text()
+    const ver = (t) => Number((String(t).match(/AGENT_VERSION:\s*(\d+)/) || [])[1] || 0)
+    const local = fs.readFileSync(me, 'utf8')
+    if (ver(remote) <= ver(local)) return
+    fs.writeFileSync(me, remote)
+    console.log('Агент обновлён до версии ' + ver(remote) + ', перезапуск…')
+    try { fs.unlinkSync(path.join(INSTANCE, 'agent.lock')) } catch {}
+    const { spawn } = await import('node:child_process')
+    spawn(process.execPath, [me], { detached: true, stdio: 'ignore', env: { ...process.env, CORN_SKIP_LOCK: '1' } }).unref()
+    process.exit(0)
+  } catch {}
+}
+await selfUpdate()
 
 const safeKey = (k) => String(k || '').replace(/[^A-Za-z0-9._-]/g, '').slice(0, 80)
 const post = async (p, body) => {
@@ -153,9 +177,10 @@ console.log('Данные: ' + DATA)
 console.log('Токен: ' + TOKEN)
 let backoff = 2000
 for (;;) {
+  let jobs = []
   try {
     const d = await post('/phone/poll', {})
-    const jobs = (d && d.jobs) || []
+    jobs = (d && d.jobs) || []
     for (const job of jobs) {
       const res = await handle(job)
       await post('/phone/done', { id: job.id, owner: job.owner, res })
@@ -166,5 +191,7 @@ for (;;) {
     console.log('сеть: ' + ((e && e.message) || e))
     backoff = Math.min(15000, backoff + 2000)
   }
-  await new Promise((r) => setTimeout(r, backoff))
+  // Idle 6 s keeps the worker request budget low (2 s polling was ~43k/day).
+  // While a batch is flowing, continue almost immediately so backups stay fast.
+  await new Promise((r) => setTimeout(r, jobs.length ? 250 : Math.max(6000, backoff)))
 }

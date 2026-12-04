@@ -29,6 +29,11 @@ const lsGetJSON = (k) => { try { return JSON.parse(localStorage.getItem(k)) } ca
 const lsSetJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }
 // Creator account (gets the extra "Создатель" tools).
 const CREATOR = 'e8c83e19b47d9b2babb81cbfb5e1bedd89777f624b1de6f6e915ce22c5fb6521'
+// The free Workers plan caps requests per day. When the queue answers 429/503,
+// pause polling for a while instead of burning the rest of the budget.
+let workerHoldUntil = 0
+const workerHeld = () => Date.now() < workerHoldUntil
+const workerNote = (res) => { try { if (res && (res.status === 429 || res.status >= 500)) workerHoldUntil = Date.now() + 5 * 60 * 1000 } catch {} }
 
 const TRANS_LANGS = [
   ['ru', 'Русский'], ['en', 'English'], ['de', 'Deutsch'], ['es', 'Español'],
@@ -790,22 +795,17 @@ function Schedule({ group, onPick }) {
     if (week !== 'current') return
     if (!data.some((d) => String(d.date || '').slice(0, 10) === todayKey)) return
     const t = setTimeout(() => {
-      const el = document.getElementById('sched-day-' + todayKey)
-      if (!el) return
+      // Align the card with the top of the schedule scrollport. scrollIntoView
+      // is unreliable here: the app bar can overlay the card and block:'center'
+      // hides the day header on tall cards.
       try {
-        el.scrollIntoView({ block: 'start' })
-        // On the last day there may be too little content below to put the
-        // card at the very top; then its header hides under the app bar.
-        requestAnimationFrame(() => {
-          const box = el.getBoundingClientRect()
-          const sc = document.querySelector('.sched')
-          const top = sc ? sc.getBoundingClientRect().top : 0
-          if (box.top < top - 1 || box.bottom > window.innerHeight + 1) {
-            try { el.scrollIntoView({ block: 'center' }) } catch {}
-          }
-        })
+        const sc = document.querySelector('.sched')
+        const el = document.getElementById('sched-day-' + todayKey)
+        if (!sc || !el) return
+        const delta = el.getBoundingClientRect().top - sc.getBoundingClientRect().top + sc.scrollTop
+        sc.scrollTo({ top: Math.max(0, delta), behavior: 'auto' })
       } catch {}
-    }, 90)
+    }, 120)
     return () => clearTimeout(t)
   }, [data, week, group && group.id, todayKey])
 
@@ -2630,7 +2630,7 @@ export default function App() {
     let dead = false
     const load = () => fetch(WORKER + '/status').then((r) => (r.ok ? r.json() : null)).then((d) => { if (!dead && d) setMaint(d.maint ? (d.msg || 'Ведутся технические работы') : '') }).catch(() => {})
     load()
-    const iv = setInterval(load, 60000)
+    const iv = setInterval(load, 300000)
     const onVis = () => { if (document.visibilityState === 'visible') load() }
     document.addEventListener('visibilitychange', onVis)
     return () => { dead = true; clearInterval(iv); document.removeEventListener('visibilitychange', onVis) }
@@ -2789,14 +2789,16 @@ export default function App() {
     // from ringing the phone again when the app is reopened.
     let since = Date.now() - 15000
     const poll = async () => {
-      if (dead || busy) return
+      if (dead || busy || workerHeld()) return
       busy = true
       try {
         const target = WORKER + '/call/poll'
         const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) }, body: JSON.stringify({ since }) })
+        workerNote(res)
         if (res.ok) {
           const d = await res.json()
-          for (const it of (d.items || [])) {
+          const items = d.items || []
+          for (const it of items) {
             if (dead) break
             if (!it || !it.sig || !it.from) continue
             const q = Number(it.qts) || Number(it.ts) || Date.now()
@@ -2805,11 +2807,13 @@ export default function App() {
             const ev = { id: 'w' + (it.i || it.ts), pubkey: it.from, created_at: Math.floor((it.ts || Date.now()) / 1000) }
             ingestCall(ev, { n: it.n, i: it.i, call: it.sig })
           }
+          // Drain a burst quickly instead of waiting for the next tick.
+          if (items.length && !dead) setTimeout(poll, 700)
         }
       } catch {}
       busy = false
     }
-    const iv = setInterval(() => { if (document.visibilityState === 'visible') poll() }, 2000)
+    const iv = setInterval(() => { if (document.visibilityState === 'visible') poll() }, 8000)
     poll()
     const onVis = () => { if (document.visibilityState === 'visible') poll() }
     document.addEventListener('visibilitychange', onVis)
@@ -2823,15 +2827,17 @@ export default function App() {
     let busy = false
     const cursorKey = 'ms.msgCursor.' + pub
     const poll = async () => {
-      if (dead || busy) return
+      if (dead || busy || workerHeld()) return
       busy = true
       try {
         const target = WORKER + '/msg/poll'
         let since = Number(localStorage.getItem(cursorKey) || 0) || 0
         const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) }, body: JSON.stringify({ since }) })
+        workerNote(res)
         if (res.ok) {
           const d = await res.json()
-          for (const ev of (d.items || [])) {
+          const items = d.items || []
+          for (const ev of items) {
             if (dead) break
             if (!ev || !ev.id || !ev.pubkey) continue
             if (ev.kind === 1) {
@@ -2853,11 +2859,13 @@ export default function App() {
             const q = Number(ev.qts) || (Number(ev.created_at) || 0) * 1000
             if (q > since) { since = q; try { localStorage.setItem(cursorKey, String(q)) } catch {} }
           }
+          // Drain a burst quickly instead of waiting for the next tick.
+          if (items.length && !dead) setTimeout(poll, 700)
         }
       } catch {}
       busy = false
     }
-    const iv = setInterval(() => { if (document.visibilityState === 'visible') poll() }, 1200)
+    const iv = setInterval(() => { if (document.visibilityState === 'visible') poll() }, 5000)
     poll()
     const onVis = () => { if (document.visibilityState === 'visible') poll() }
     const onOnline = () => poll()
