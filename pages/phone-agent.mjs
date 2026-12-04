@@ -23,44 +23,36 @@ const looksLikeStore = (d, strict) => {
   } catch { return false }
 }
 const LEGACY = [
-  { dir: path.join(ROOT, 'data'), strict: false },
-  { dir: path.join(os.homedir(), 'cornserver', 'data'), strict: false },
-  { dir: path.join(os.homedir(), 'data'), strict: true }
+  path.join(ROOT, 'data'),
+  path.join(os.homedir(), 'cornserver', 'data'),
+  path.join(os.homedir(), 'data')
 ]
-for (const { dir: d, strict } of LEGACY) {
+const merged = new Set([DATA])
+const mergeDir = (d) => {
+  if (merged.has(d) || !fs.existsSync(d) || !looksLikeStore(d, false)) return
+  merged.add(d)
   try {
-    if (d === DATA || !fs.existsSync(d) || !looksLikeStore(d, strict)) continue
     fs.cpSync(d, DATA, { recursive: true, force: false })
     console.log('Перенёс данные из ' + d)
   } catch (e) { console.log('merge ' + d + ': ' + ((e && e.message) || e)) }
 }
+for (const d of LEGACY) mergeDir(d)
 
-// Last resort: another copy may have been started from a random folder.
-// Scan two levels under $HOME for anything that looks like our store.
-try {
-  const base = os.homedir()
-  const seen = new Set(LEGACY.map((x) => x.dir))
-  const candidates = []
-  for (const d1 of fs.readdirSync(base, { withFileTypes: true })) {
-    if (!d1.isDirectory() || d1.name.startsWith('.')) continue
-    const p1 = path.join(base, d1.name)
-    candidates.push(path.join(p1, 'data'))
-    try {
-      for (const d2 of fs.readdirSync(p1, { withFileTypes: true })) {
-        if (!d2.isDirectory() || d2.name.startsWith('.')) continue
-        candidates.push(path.join(p1, d2.name, 'data'))
-      }
-    } catch {}
+// Another copy may have been started from any random folder. Walk $HOME
+// (depth 5) looking for our store and merge it. Skip junk/heavy folders.
+const PRUNE = new Set(['node_modules', '.git', '.npm', '.cache', 'storage', 'Android', 'tmp', 'venv', '__pycache__'])
+const walk = (dir, depth) => {
+  if (depth > 5) return
+  let entries = []
+  try { entries = fs.readdirSync(dir, { withFileTypes: true }) } catch { return }
+  for (const e of entries) {
+    if (!e.isDirectory() || e.name.startsWith('.') || PRUNE.has(e.name)) continue
+    const p = path.join(dir, e.name)
+    if (e.name === 'data') { mergeDir(p); continue }
+    walk(p, depth + 1)
   }
-  for (const d of candidates) {
-    if (seen.has(d) || d === DATA || !fs.existsSync(d) || !looksLikeStore(d, false)) continue
-    seen.add(d)
-    try {
-      fs.cpSync(d, DATA, { recursive: true, force: false })
-      console.log('Перенёс данные из ' + d)
-    } catch (e) { console.log('merge ' + d + ': ' + ((e && e.message) || e)) }
-  }
-} catch {}
+}
+try { walk(os.homedir(), 1) } catch {}
 
 // Only one agent per folder: two agents would process every job twice.
 const LOCK = path.join(INSTANCE, 'agent.lock')
