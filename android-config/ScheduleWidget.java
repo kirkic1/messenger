@@ -130,7 +130,7 @@ public class ScheduleWidget extends AppWidgetProvider {
                 if (e < 0) e = s + 90;
                 int total = Math.max(1, e - s);
                 int pct = Math.max(0, Math.min(100, (int) Math.round(100.0 * (nowMin - s) / total)));
-                status = "Сейчас: " + sp.getString("row" + curIdx + "_t", "пара") + " · " + pct + "% · осталось " + fmt(e - nowMin);
+                status = "Сейчас · " + pct + "% · осталось " + fmt(e - nowMin);
                 v.setViewVisibility(R.id.widget_prog, View.VISIBLE);
                 v.setProgressBar(R.id.widget_prog, 100, pct, false);
             } else if (nextIdx >= 0) {
@@ -320,6 +320,9 @@ public class ScheduleWidget extends AppWidgetProvider {
             return false;
         }
         SharedPreferences.Editor e = sp.edit();
+        // A new day starts with no change list; the app will push the fresh
+        // one the next time it is opened.
+        if (!today.equals(sp.getString("dateKey", ""))) e.putString("changes", "");
         for (int i = 0; i < rows.size(); i++) {
             String[] r = rows.get(i);
             e.putString("row" + i + "_n", r[0]);

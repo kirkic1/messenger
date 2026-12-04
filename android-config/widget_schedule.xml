@@ -51,6 +51,8 @@
         android:textColor="#cfe0ff"
         android:textSize="12sp"
         android:textStyle="bold"
+        android:maxLines="2"
+        android:ellipsize="end"
         android:visibility="gone" />
 
     <ProgressBar
