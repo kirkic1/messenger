@@ -790,7 +790,21 @@ function Schedule({ group, onPick }) {
     if (week !== 'current') return
     if (!data.some((d) => String(d.date || '').slice(0, 10) === todayKey)) return
     const t = setTimeout(() => {
-      try { document.getElementById('sched-day-' + todayKey)?.scrollIntoView({ block: 'start' }) } catch {}
+      const el = document.getElementById('sched-day-' + todayKey)
+      if (!el) return
+      try {
+        el.scrollIntoView({ block: 'start' })
+        // On the last day there may be too little content below to put the
+        // card at the very top; then its header hides under the app bar.
+        requestAnimationFrame(() => {
+          const box = el.getBoundingClientRect()
+          const sc = document.querySelector('.sched')
+          const top = sc ? sc.getBoundingClientRect().top : 0
+          if (box.top < top - 1 || box.bottom > window.innerHeight + 1) {
+            try { el.scrollIntoView({ block: 'center' }) } catch {}
+          }
+        })
+      } catch {}
     }, 90)
     return () => clearTimeout(t)
   }, [data, week, group && group.id, todayKey])
@@ -1265,7 +1279,7 @@ function Weather() {
               const [, ic] = WMO(h.code)
               return (
                 <div key={i} className="wx-hour">
-                  <span className={'wx-hour-h' + (i === 0 ? ' now' : '')}>{i === 0 ? 'сейчас' : h.t.slice(11, 16)}</span>
+                  <span className={'wx-hour-h' + (i === 0 ? ' now' : '')}>{h.t.slice(11, 16)}</span>
                   <span className="wx-hour-ico">{ic}</span>
                   <span className="wx-hour-t">{conv(h.temp)}°</span>
                   {h.pop ? <span className="wx-hour-pop">{h.pop}%</span> : null}
@@ -6390,7 +6404,7 @@ export default function App() {
       {view === 'chat' && active && (
         <div className="chat-screen" key={active.id}>
           <header className="top">
-            <button className="icon" onClick={() => { sfx('close'); persistDraft(draft); setView('list'); setActiveId(null); setDraft(''); setPending([]); setReplyTo(null); setEditing(null) }}><Icon name="back" size={22} /></button>
+            <button className="icon" aria-label="Назад" onClick={() => { sfx('close'); persistDraft(draft); setView('list'); setActiveId(null); setDraft(''); setPending([]); setReplyTo(null); setEditing(null) }}><Icon name="back" size={22} /></button>
             <div className="chat-title" onClick={() => { if (isDm(active)) openUser(active.peer, active.name); else { setChatName(active.name); setModal(active.type === 'saved' ? 'chatsaved' : 'chat') } }}>
               <Avatar av={isDm(active) ? db.avatars[active.peer] : active.avatar} name={active.name} size={34} sk={db.sk} />
               <div className="chat-title-text">
@@ -6401,7 +6415,7 @@ export default function App() {
               </div>
             </div>
             {isDm(active) && <button className="icon" onClick={() => startCall(false)} title="Позвонить"><Icon name="phone" size={21} /></button>}
-            <button className="icon" onClick={() => { setChatName(active.name); setModal(isDm(active) ? 'chatdm' : active.type === 'saved' ? 'chatsaved' : 'chat') }}><Icon name="more" size={21} /></button>
+            <button className="icon" aria-label="Информация о чате" onClick={() => { setChatName(active.name); setModal(isDm(active) ? 'chatdm' : active.type === 'saved' ? 'chatsaved' : 'chat') }}><Icon name="more" size={21} /></button>
           </header>
 
           {pinnedMsg && (
@@ -6411,7 +6425,7 @@ export default function App() {
                 <div className="pin-title">Закреплённое сообщение</div>
                 <div className="pin-text">{pinnedMsg.x || (pinnedMsg.a?.length ? 'вложение' : '')}</div>
               </div>
-              <button className="icon" onClick={(e) => { e.stopPropagation(); unpinMsg() }}><Icon name="close" size={17} /></button>
+              <button className="icon" aria-label="Открепить сообщение" onClick={(e) => { e.stopPropagation(); unpinMsg() }}><Icon name="close" size={17} /></button>
             </div>
           )}
 
@@ -6564,7 +6578,7 @@ export default function App() {
                 <div className="reply-author">Редактирование</div>
                 <div className="reply-text">{editing.x}</div>
               </div>
-              <button className="icon" onClick={() => { setEditing(null); setDraft('') }}><Icon name="close" size={19} /></button>
+              <button className="icon" aria-label="Отменить редактирование" onClick={() => { setEditing(null); setDraft('') }}><Icon name="close" size={19} /></button>
             </div>
           )}
 
@@ -6574,7 +6588,7 @@ export default function App() {
                 <div className="reply-author">{replyTo.n || 'сообщение'}</div>
                 <div className="reply-text">{replyTo.x || (replyTo.a?.length ? 'вложение' : '')}</div>
               </div>
-              <button className="icon" onClick={() => setReplyTo(null)}><Icon name="close" size={19} /></button>
+              <button className="icon" aria-label="Отменить ответ" onClick={() => setReplyTo(null)}><Icon name="close" size={19} /></button>
             </div>
           )}
 
