@@ -372,8 +372,10 @@ public class ScheduleWidget extends AppWidgetProvider {
             }
         }
         // Same schedule as before: keep the widget (and the list scroll) as is.
-        if (rows.size() == sp.getInt("rowCount", -1) && sig.toString().equals(sp.getString("sig", ""))) {
-            sp.edit().putLong("lastFetch", System.currentTimeMillis()).apply();
+        // Compare the visible rows, not only the signature, because the app
+        // may have pushed the same data in a slightly different shape.
+        if (today.equals(sp.getString("dateKey", "")) && sameRows(sp, rows)) {
+            sp.edit().putString("sig", sig.toString()).putLong("lastFetch", System.currentTimeMillis()).apply();
             return false;
         }
         SharedPreferences.Editor e = sp.edit();
@@ -395,6 +397,20 @@ public class ScheduleWidget extends AppWidgetProvider {
         e.putString("sig", sig.toString());
         e.putLong("lastFetch", System.currentTimeMillis());
         e.apply();
+        return true;
+    }
+
+    private static boolean sameRows(SharedPreferences sp, java.util.ArrayList<String[]> rows) {
+        int n = sp.getInt("rowCount", -1);
+        if (n != rows.size()) return false;
+        for (int i = 0; i < n; i++) {
+            String[] r = rows.get(i);
+            if (!r[0].equals(sp.getString("row" + i + "_n", "\u0000"))) return false;
+            if (!r[1].equals(sp.getString("row" + i + "_t", "\u0000"))) return false;
+            if (!r[2].equals(sp.getString("row" + i + "_s", "\u0000"))) return false;
+            if (Integer.parseInt(r[3]) != sp.getInt("row" + i + "_start", -2)) return false;
+            if (Integer.parseInt(r[4]) != sp.getInt("row" + i + "_end", -2)) return false;
+        }
         return true;
     }
 
