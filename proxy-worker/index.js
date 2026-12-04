@@ -58,10 +58,10 @@ async function phoneQueue(env, request, url) {
     if (b && b.res !== undefined) {
       const body = JSON.stringify(b.res)
       if (body.length <= BIG_RESULT) {
-        try { await env.DB.prepare('INSERT OR REPLACE INTO results (id, body, big, exp) VALUES (?, ?, 0, ?)').bind(id, body, now + 1800).run() } catch {}
+        try { await env.DB.prepare('INSERT OR REPLACE INTO results (id, body, big, exp) VALUES (?, ?, 0, ?)').bind(id, body, now + 1800000).run() } catch {}
       } else {
         try { await env.PUSH_KV.put('pr:' + id, body, { expirationTtl: 1800 }) } catch {}
-        try { await env.DB.prepare('INSERT OR REPLACE INTO results (id, body, big, exp) VALUES (?, ?, 1, ?)').bind(id, '', now + 1800).run() } catch {}
+        try { await env.DB.prepare('INSERT OR REPLACE INTO results (id, body, big, exp) VALUES (?, ?, 1, ?)').bind(id, '', now + 1800000).run() } catch {}
       }
     }
     return json({ ok: true })
