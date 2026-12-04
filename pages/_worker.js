@@ -1095,17 +1095,42 @@ export default {
       try { b = await request.json() } catch {}
       if (String((b && b.token) || '') !== '7d7ae6ce469fea50078e06e72f94e65d75c9445db5df1db2') return json({ error: 'bad token' }, 401)
       if (url.pathname === '/phone/poll') {
-        const l = await env.PUSH_KV.list({ prefix: 'pj:' }).catch(() => ({ keys: [] }))
+        const q = (await env.PUSH_KV.get('pj:q', 'json').catch(() => null)) || []
+        const now = Date.now()
+        const arr = Array.isArray(q) ? q.slice(-100) : []
+        const picked = []
+        let changed = false
+        for (const e of arr) {
+          if (!e || !e.id) continue
+          if (!picked.length && (!e.claim || now - e.claim > 90000)) { e.claim = now; picked.push(e); changed = true }
+        }
+        if (changed) await env.PUSH_KV.put('pj:q', JSON.stringify(arr)).catch(() => {})
         const jobs = []
-        for (const k of (l.keys || []).slice(0, 50)) {
-          const j = await env.PUSH_KV.get(k.name, 'json').catch(() => null)
-          if (j && j.id && j.op) jobs.push(j)
-          else await env.PUSH_KV.delete(k.name).catch(() => {})
+        const missing = []
+        for (const e of picked) {
+          try {
+            const j = await env.PUSH_KV.get('pj:' + e.id, 'json')
+            if (j && j.id && j.op) jobs.push(j)
+            else missing.push(e)
+          } catch {}
+        }
+        if (missing.length) {
+          const drop = new Set(missing)
+          const nq = arr.filter((e) => !drop.has(e))
+          await env.PUSH_KV.put('pj:q', JSON.stringify(nq)).catch(() => {})
         }
         return json({ jobs })
       }
-      await env.PUSH_KV.delete('pj:' + String(b.id || '')).catch(() => {})
-      if (b.res !== undefined) await env.PUSH_KV.put('pr:' + String(b.id || ''), JSON.stringify(b.res), { expirationTtl: 1800 })
+      const doneId = String(b.id || '')
+      try {
+        const q = (await env.PUSH_KV.get('pj:q', 'json').catch(() => null)) || []
+        if (Array.isArray(q)) {
+          const nq = q.filter((e) => e && String(e.id) !== doneId)
+          if (nq.length !== q.length) await env.PUSH_KV.put('pj:q', JSON.stringify(nq))
+        }
+      } catch {}
+      await env.PUSH_KV.delete('pj:' + doneId).catch(() => {})
+      if (b.res !== undefined) await env.PUSH_KV.put('pr:' + doneId, JSON.stringify(b.res), { expirationTtl: 1800 })
       return json({ ok: true })
     }
 
@@ -1131,8 +1156,20 @@ export default {
       let b = null
       try { b = await request.json() } catch {}
       if (url.pathname === '/phone/job') {
+        const op = String(b.op || '')
+        if (!['put', 'get', 'list', 'del', 'health', 'info'].includes(op)) return json({ error: 'bad op' }, 400)
+        if (op === 'put' && String(b.data || '').length > 20 * 1024 * 1024) return json({ error: 'too big' }, 413)
         const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
-        await env.PUSH_KV.put('pj:' + id, JSON.stringify({ id, owner: pub, op: String(b.op || ''), key: String(b.key || ''), data: b.data, at: Date.now() }), { expirationTtl: 3600 })
+        await env.PUSH_KV.put('pj:' + id, JSON.stringify({ id, owner: pub, op, key: String(b.key || ''), data: b.data, at: Date.now() }), { expirationTtl: 3600 })
+        try {
+          const q = (await env.PUSH_KV.get('pj:q', 'json').catch(() => null)) || []
+          const arr = Array.isArray(q) ? q : []
+          arr.push({ id, at: Date.now() })
+          await env.PUSH_KV.put('pj:q', JSON.stringify(arr.slice(-100)))
+        } catch {
+          await env.PUSH_KV.delete('pj:' + id).catch(() => {})
+          return json({ error: 'queue busy' }, 503)
+        }
         return json({ ok: true, id })
       }
       const r = await env.PUSH_KV.get('pr:' + String(b.id || ''), 'json').catch(() => null)

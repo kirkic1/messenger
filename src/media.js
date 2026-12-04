@@ -3,6 +3,17 @@ import { b64u, b64uDec } from './crypto.js'
 
 const WORKER = 'https://ms-proxy.kirkic1.workers.dev'
 const cache = new Map()
+let phonePutFn = null, phoneGetFn = null, phoneEnabledFn = () => false
+const MIRROR_KEY = 'ms.phoneMirror'
+function mirrorHas(name) {
+  try { return JSON.parse(localStorage.getItem(MIRROR_KEY) || '[]').includes(name) } catch { return false }
+}
+function mirrorAdd(name) {
+  try {
+    const a = JSON.parse(localStorage.getItem(MIRROR_KEY) || '[]')
+    if (!a.includes(name)) { a.push(name); localStorage.setItem(MIRROR_KEY, JSON.stringify(a.slice(-800))) }
+  } catch {}
+}
 const CACHE_NAME = 'ms-media-v1'
 const cacheKey = (p) => 'https://ms-media.local/' + encodeURIComponent(p)
 
@@ -90,6 +101,7 @@ async function decryptBlob(enc, key, mime) {
 export async function uploadEncrypted(blob, skHex) {
   const { out, keyBytes } = await encryptChunked(blob)
   const name = hex(16) + '.bin'
+  let result = null
 
   // Preferred: upload straight to Disk (no worker body limit, faster).
   try {
@@ -101,20 +113,38 @@ export async function uploadEncrypted(blob, skHex) {
     if (res.ok) {
       const { path, href } = await res.json()
       const put = await fetch(href, { method: 'PUT', body: out })
-      if (put.ok) return { path, k: b64u(keyBytes) }
+      if (put.ok) result = { path, k: b64u(keyBytes) }
     }
   } catch {}
 
   // Fallback: proxy through the worker.
-  const target = WORKER + '/upload'
-  const res = await fetch(target + '?name=' + name, {
-    method: 'POST',
-    headers: { Authorization: authHeader(target, 'POST', skHex) },
-    body: out
-  })
-  if (!res.ok) throw new Error('upload:' + res.status)
-  const { path } = await res.json()
-  return { path, k: b64u(keyBytes) }
+  if (!result) {
+    const target = WORKER + '/upload'
+    const res = await fetch(target + '?name=' + name, {
+      method: 'POST',
+      headers: { Authorization: authHeader(target, 'POST', skHex) },
+      body: out
+    })
+    if (!res.ok) throw new Error('upload:' + res.status)
+    const { path } = await res.json()
+    result = { path, k: b64u(keyBytes) }
+  }
+
+  // Best-effort mirror on the phone server (photos, voice, short video).
+  if (phoneEnabledFn() && phonePutFn && out.size <= 12 * 1024 * 1024) {
+    try {
+      Promise.resolve(phonePutFn(name, out))
+        .then((r) => { if (r && r.ok) mirrorAdd(name) })
+        .catch(() => {})
+    } catch {}
+  }
+  return result
+}
+
+export function setPhoneStorage(cfg) {
+  phonePutFn = (cfg && cfg.put) || null
+  phoneGetFn = (cfg && cfg.get) || null
+  phoneEnabledFn = (cfg && cfg.enabled) || (() => false)
 }
 
 export async function mediaUrl(at, skHex) {
@@ -124,8 +154,13 @@ export async function mediaUrl(at, skHex) {
     if (local) return local
     const key = await crypto.subtle.importKey('raw', b64uDec(at.k), 'AES-GCM', false, ['decrypt'])
     let enc
+    const name = String(at.path).split('/').pop()
+    // Phone storage first (fast, saves data) — only files mirrored by this device.
+    if (phoneEnabledFn() && phoneGetFn && mirrorHas(name)) {
+      try { enc = await phoneGetFn(name) } catch {}
+    }
     // Preferred: fetch straight from Disk.
-    try {
+    if (!enc) try {
       const target = WORKER + '/dl-url'
       const meta = await fetch(target + '?path=' + encodeURIComponent(at.path), {
         headers: { Authorization: authHeader(target, 'GET', skHex) }

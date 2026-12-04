@@ -10,7 +10,7 @@ import Music from './Music'
 import { analyze, whiteShare } from './chessEval'
 import { b64u, b64uDec, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
-import { compressImage, humanSize, mediaUrl, prime, renderAnnotated, renderEdited, storeBlob, uploadEncrypted } from './media'
+import { compressImage, humanSize, mediaUrl, prime, renderAnnotated, renderEdited, setPhoneStorage, storeBlob, uploadEncrypted } from './media'
 import { registerPush, registerFcmToken, sendPush, pushStatus, unsubscribePush, nip98Header, WORKER } from './push'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
@@ -149,6 +149,7 @@ const normalize = (d) => {
     scheduleGroup: d.scheduleGroup || null,
     phoneServer: d.phoneServer || null,
     phoneAuto: d.phoneAuto === true,
+    phoneMedia: d.phoneMedia !== false,
     translateTo: d.translateTo || 'ru',
     lastSeen: d.lastSeen || {}
   }
@@ -2078,27 +2079,55 @@ export default function App() {
   // Check for a new build and offer an in-app update.
   const [phoneBusy, setPhoneBusy] = useState(false)
   const [backups, setBackups] = useState(null)
-  const toB64 = (u8) => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s) }
-  const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
-  async function phoneJob(op, key, data) {
-    const t1 = WORKER + '/phone/job'
-    const r = await fetch(t1, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(t1, 'POST', dbRef.current.sk) }, body: JSON.stringify({ op, key, data }) })
-    const d = await r.json()
-    if (!d || !d.id) return { error: 'no id' }
-    const t2 = WORKER + '/phone/res'
-    for (let i = 0; i < 60; i++) {
-      await new Promise((res) => setTimeout(res, 700))
-      const rr = await fetch(t2, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(t2, 'POST', dbRef.current.sk) }, body: JSON.stringify({ id: d.id }) })
-      const rd = await rr.json()
-      if (rd && rd.res) return rd.res
-    }
-    return { error: 'timeout' }
+  const toB64 = (u8) => { let s = ''; const CH = 0x8000; for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH)); return btoa(s) }
+  const fromB64 = (s) => { const bin = atob(s); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8 }
+  async function phoneJob(op, key, data, tries) {
+    try {
+      const t1 = WORKER + '/phone/job'
+      const r = await fetch(t1, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(t1, 'POST', dbRef.current.sk) }, body: JSON.stringify({ op, key, data }) })
+      const d = await r.json()
+      if (!d || !d.id) return { error: 'no id' }
+      const t2 = WORKER + '/phone/res'
+      const n = tries || 60
+      for (let i = 0; i < n; i++) {
+        await new Promise((res) => setTimeout(res, 700))
+        const rr = await fetch(t2, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(t2, 'POST', dbRef.current.sk) }, body: JSON.stringify({ id: d.id }) })
+        const rd = await rr.json()
+        if (rd && rd.res) {
+          try { localStorage.setItem('ms.phoneSeen', String(Date.now())) } catch {}
+          return rd.res
+        }
+      }
+      return { error: 'timeout' }
+    } catch { return { error: 'net' } }
   }
+  useEffect(() => {
+    setPhoneStorage({
+      put: (name, blob) => blob.arrayBuffer().then((buf) => phoneJob('put', name, toB64(new Uint8Array(buf)), 40)),
+      get: async (name) => {
+        const r = await phoneJob('get', name, undefined, 5)
+        if (!r || r.error || !r.data) return null
+        return new Blob([fromB64(r.data)])
+      },
+      enabled: () => dbRef.current.phoneMedia !== false && Date.now() - Number(localStorage.getItem('ms.phoneSeen') || 0) < 10 * 60 * 1000
+    })
+  }, [])
   async function autoBackup() {
     try {
       const enc = await encryptBackup({ v: 1, at: Date.now(), db: dbRef.current })
       const res = await phoneJob('put', 'backup-' + Date.now() + '.bin', toB64(enc))
-      if (res && res.ok) { try { localStorage.setItem('ms.phoneBackupAt', String(Date.now())) } catch {} }
+      if (res && res.ok) {
+        try { localStorage.setItem('ms.phoneBackupAt', String(Date.now())) } catch {}
+        pruneBackups()
+      }
+    } catch {}
+  }
+  async function pruneBackups() {
+    try {
+      const res = await phoneJob('list', undefined, undefined, 30)
+      if (!res || !res.items) return
+      const old = res.items.filter((x) => x.key && x.key.indexOf('backup-') === 0).sort((a, b) => (b.at || 0) - (a.at || 0)).slice(10)
+      for (const x of old) await phoneJob('del', x.key, undefined, 10)
     } catch {}
   }
   useEffect(() => {
@@ -2129,8 +2158,12 @@ export default function App() {
   }
   async function checkPhone() {
     setPhoneBusy(true)
-    const res = await phoneJob('health')
-    flash(res && res.ok ? 'Телефон на связи ✓' : 'Телефон не отвечает (агент запущен?)')
+    const res = await phoneJob('health', undefined, undefined, 20)
+    if (res && res.ok) {
+      try { localStorage.setItem('ms.phoneSeen', String(Date.now())) } catch {}
+      const free = res.free > 0 ? ' · ' + (res.free / 1073741824).toFixed(1) + ' ГБ свободно' : ''
+      flash('Телефон на связи ✓' + free + (Number(res.version || 0) < 2 ? ' · обновите агента' : ''))
+    } else flash('Телефон не отвечает (агент запущен?)')
     setPhoneBusy(false)
   }
   async function makeBackup() {
@@ -2141,6 +2174,7 @@ export default function App() {
       const res = await phoneJob('put', key, toB64(enc))
       if (!res || res.error) throw new Error(res && res.error)
       flash('Бэкап переписок создан ✓')
+      pruneBackups()
     } catch { flash('Не удалось создать бэкап (телефон офлайн?)') }
     setPhoneBusy(false)
   }
@@ -6847,10 +6881,11 @@ export default function App() {
                 </div>
                 <div className="settings-group">
                   <div className="settings-title">Хранилище на телефоне</div>
-                  <p className="muted small">Резервные копии переписок хранятся на телефоне-сервере (зашифрованы). Вводить ничего не нужно.</p>
+                  <p className="muted small">Резервные копии и медиа (фото, голосовые, файлы до 12 МБ) хранятся на телефоне-сервере в зашифрованном виде. Вводить ничего не нужно.</p>
                   <button className="settings-row" onClick={checkPhone}><span>Проверить связь</span><span className="settings-value">{phoneBusy ? '…' : 'тест'}</span></button>
                   <button className="settings-row" onClick={makeBackup}><span>Сделать бэкап переписок</span><span className="settings-arrow"><Icon name="arrow-down" size={16} style={{ transform: 'rotate(180deg)' }} /></span></button>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, phoneAuto: !s.phoneAuto }))}><span>Авто-бэкап раз в сутки</span><span className="settings-value">{db.phoneAuto ? 'вкл' : 'выкл'}</span></button>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, phoneMedia: s.phoneMedia === false }))}><span>Копировать медиа на телефон</span><span className="settings-value">{db.phoneMedia === false ? 'выкл' : 'вкл'}</span></button>
                   <button className="settings-row" onClick={openBackups}><span>Восстановить из бэкапа</span><span className="settings-value">выбрать</span></button>
                   {backups && (
                     backups.length === 0

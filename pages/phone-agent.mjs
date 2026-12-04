@@ -9,6 +9,20 @@ const DATA = path.join(ROOT, 'data')
 const WORKER = process.env.WORKER || 'https://ms-proxy.kirkic1.workers.dev'
 fs.mkdirSync(DATA, { recursive: true })
 
+// Only one agent per folder: two agents would process every job twice.
+const LOCK = path.join(ROOT, 'agent.lock')
+try {
+  const pid = Number(fs.readFileSync(LOCK, 'utf8').trim())
+  if (pid && pid !== process.pid) {
+    try { process.kill(pid, 0); console.error('Агент уже запущен (PID ' + pid + '). Второй не нужен.'); process.exit(0) } catch {}
+  }
+} catch {}
+fs.writeFileSync(LOCK, String(process.pid))
+const unlock = () => { try { if (fs.readFileSync(LOCK, 'utf8').trim() === String(process.pid)) fs.unlinkSync(LOCK) } catch {} }
+process.on('exit', unlock)
+process.on('SIGINT', () => { unlock(); process.exit(0) })
+process.on('SIGTERM', () => { unlock(); process.exit(0) })
+
 let TOKEN = process.env.TOKEN || ''
 try { if (!TOKEN) TOKEN = fs.readFileSync(path.join(ROOT, 'token.txt'), 'utf8').trim() } catch {}
 if (!TOKEN) { console.error('Нет токена. Положи его в token.txt или задай TOKEN=...'); process.exit(1) }
@@ -18,11 +32,24 @@ const post = async (p, body) => {
   const r = await fetch(WORKER + p, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: TOKEN, ...body }) })
   return r.json()
 }
+const MAX_GET = 20 * 1024 * 1024
+const disk = () => {
+  try { const st = fs.statfsSync(DATA); return { free: st.bavail * st.bsize, total: st.blocks * st.bsize } } catch { return { free: 0, total: 0 } }
+}
 
 async function handle(job) {
   try {
     const dir = path.join(DATA, safeKey(job.owner || 'anon'))
-    if (job.op === 'health') return { ok: true, version: 1 }
+    if (job.op === 'health') return { ok: true, version: 2, ...disk() }
+    if (job.op === 'info') {
+      let files = 0, bytes = 0
+      try {
+        for (const f of fs.readdirSync(dir)) {
+          try { const st = fs.statSync(path.join(dir, f)); if (st.isFile()) { files++; bytes += st.size } } catch {}
+        }
+      } catch {}
+      return { ok: true, version: 2, ...disk(), files, bytes }
+    }
     if (job.op === 'put') {
       const key = safeKey(job.key)
       if (!key) return { error: 'bad key' }
@@ -35,6 +62,8 @@ async function handle(job) {
       const key = safeKey(job.key)
       const f = path.join(dir, key)
       if (!key || !fs.existsSync(f)) return { error: 'not found' }
+      const st = fs.statSync(f)
+      if (st.size > MAX_GET) return { error: 'too big' }
       return { ok: true, key, data: fs.readFileSync(f).toString('base64') }
     }
     if (job.op === 'list') {
@@ -49,6 +78,7 @@ async function handle(job) {
 
 console.log('CornGram phone-agent запущен. Воркер: ' + WORKER)
 console.log('Токен: ' + TOKEN)
+let backoff = 2000
 for (;;) {
   try {
     const d = await post('/phone/poll', {})
@@ -58,6 +88,10 @@ for (;;) {
       await post('/phone/done', { id: job.id, owner: job.owner, res })
       console.log('[' + new Date().toLocaleTimeString() + '] ' + job.op + ' ' + (job.key || '') + ' -> ' + (res.error ? 'ERR ' + res.error : 'ok'))
     }
-  } catch (e) { console.log('сеть: ' + ((e && e.message) || e)) }
-  await new Promise((r) => setTimeout(r, 1500))
+    backoff = 2000
+  } catch (e) {
+    console.log('сеть: ' + ((e && e.message) || e))
+    backoff = Math.min(15000, backoff + 2000)
+  }
+  await new Promise((r) => setTimeout(r, backoff))
 }
