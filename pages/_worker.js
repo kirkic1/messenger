@@ -1098,39 +1098,45 @@ export default {
         const q = (await env.PUSH_KV.get('pj:q', 'json').catch(() => null)) || []
         const now = Date.now()
         const arr = Array.isArray(q) ? q.slice(-100) : []
-        const picked = []
-        let changed = false
+        // Claim up to 3 free jobs. Finished jobs are removed even if their
+        // claim has not expired yet (done no longer rewrites the queue).
+        const candidates = []
         for (const e of arr) {
           if (!e || !e.id) continue
-          if (!picked.length && (!e.claim || now - e.claim > 90000)) { e.claim = now; picked.push(e); changed = true }
+          if (e.claim && now - e.claim <= 90000) continue
+          candidates.push(e)
+          if (candidates.length >= 3) break
         }
-        if (changed) await env.PUSH_KV.put('pj:q', JSON.stringify(arr)).catch(() => {})
         const jobs = []
         const missing = []
-        for (const e of picked) {
+        let changed = false
+        for (const e of candidates) {
           try {
             const j = await env.PUSH_KV.get('pj:' + e.id, 'json')
-            if (j && j.id && j.op) jobs.push(j)
-            else missing.push(e)
-          } catch {}
+            if (j && j.id && j.op) {
+              e.claim = now
+              jobs.push(j)
+              changed = true
+            } else missing.push(e)
+          } catch {
+            e.claim = now
+            changed = true
+          }
         }
         if (missing.length) {
           const drop = new Set(missing)
-          const nq = arr.filter((e) => !drop.has(e))
-          await env.PUSH_KV.put('pj:q', JSON.stringify(nq)).catch(() => {})
+          const keep = arr.filter((e) => !drop.has(e))
+          await env.PUSH_KV.put('pj:q', JSON.stringify(keep)).catch(() => {})
+        } else if (changed) {
+          await env.PUSH_KV.put('pj:q', JSON.stringify(arr)).catch(() => {})
         }
         return json({ jobs })
       }
       const doneId = String(b.id || '')
-      try {
-        const q = (await env.PUSH_KV.get('pj:q', 'json').catch(() => null)) || []
-        if (Array.isArray(q)) {
-          const nq = q.filter((e) => e && String(e.id) !== doneId)
-          if (nq.length !== q.length) await env.PUSH_KV.put('pj:q', JSON.stringify(nq))
-        }
-      } catch {}
+      // Do NOT rewrite the queue here: a second agent or a concurrent enqueue
+      // would be clobbered. The poll removes finished ids that lost pj:<id>.
       await env.PUSH_KV.delete('pj:' + doneId).catch(() => {})
-      if (b.res !== undefined) await env.PUSH_KV.put('pr:' + doneId, JSON.stringify(b.res), { expirationTtl: 1800 })
+      if (b.res !== undefined) await env.PUSH_KV.put('pr:' + doneId, JSON.stringify(b.res), { expirationTtl: 1800 }).catch(() => {})
       return json({ ok: true })
     }
 
@@ -1156,21 +1162,25 @@ export default {
       let b = null
       try { b = await request.json() } catch {}
       if (url.pathname === '/phone/job') {
+        try {
         const op = String(b.op || '')
         if (!['put', 'get', 'list', 'del', 'health', 'info'].includes(op)) return json({ error: 'bad op' }, 400)
         if (op === 'put' && String(b.data || '').length > 20 * 1024 * 1024) return json({ error: 'too big' }, 413)
         const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
         await env.PUSH_KV.put('pj:' + id, JSON.stringify({ id, owner: pub, op, key: String(b.key || ''), data: b.data, at: Date.now() }), { expirationTtl: 3600 })
+        // One write per job: the queue is append-only here. done() no longer
+        // rewrites it, so the old read-modify-write races are gone.
         try {
           const q = (await env.PUSH_KV.get('pj:q', 'json').catch(() => null)) || []
-          const arr = Array.isArray(q) ? q : []
+          const arr = Array.isArray(q) ? q.filter((e) => e && String(e.id) !== id) : []
           arr.push({ id, at: Date.now() })
           await env.PUSH_KV.put('pj:q', JSON.stringify(arr.slice(-100)))
-        } catch {
+        } catch (e) {
           await env.PUSH_KV.delete('pj:' + id).catch(() => {})
-          return json({ error: 'queue busy' }, 503)
+          return json({ error: 'queue: ' + String((e && e.message) || e) }, 503)
         }
         return json({ ok: true, id })
+        } catch (e) { return json({ error: 'job: ' + String((e && e.message) || e) }, 500) }
       }
       const r = await env.PUSH_KV.get('pr:' + String(b.id || ''), 'json').catch(() => null)
       return json({ res: r || null })

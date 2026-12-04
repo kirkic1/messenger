@@ -2101,6 +2101,12 @@ export default function App() {
       return { error: 'timeout' }
     } catch { return { error: 'net' } }
   }
+  function phoneFailText(res) {
+    const e = String((res && res.error) || '')
+    if (/limit/i.test(e)) return 'Дневной лимит Cloudflare исчерпан — заработает после 03:00 МСК'
+    if (/queue busy/i.test(e)) return 'Очередь занята, попробуйте ещё раз'
+    return 'Телефон не отвечает (агент запущен?)'
+  }
   useEffect(() => {
     setPhoneStorage({
       put: (name, blob) => blob.arrayBuffer().then((buf) => phoneJob('put', name, toB64(new Uint8Array(buf)), 40)),
@@ -2163,7 +2169,7 @@ export default function App() {
       try { localStorage.setItem('ms.phoneSeen', String(Date.now())) } catch {}
       const free = res.free > 0 ? ' · ' + (res.free / 1073741824).toFixed(1) + ' ГБ свободно' : ''
       flash('Телефон на связи ✓' + free + (Number(res.version || 0) < 2 ? ' · обновите агента' : ''))
-    } else flash('Телефон не отвечает (агент запущен?)')
+    } else flash(phoneFailText(res))
     setPhoneBusy(false)
   }
   async function makeBackup() {
@@ -2203,12 +2209,20 @@ export default function App() {
       const backups = res.items.filter((x) => x.key && x.key.indexOf('backup-') === 0).length
       const media = res.items.length - backups
       flash(`На телефоне: ${media} медиа, ${backups} бэкапов · ${(bytes / 1048576).toFixed(1)} МБ`)
-    } else flash('Телефон не отвечает (агент запущен?)')
+    } else flash(phoneFailText(res))
     setPhoneBusy(false)
   }
   async function copyMediaToPhone() {
     let mirror = []
     try { mirror = JSON.parse(localStorage.getItem('ms.phoneMirror') || '[]') } catch {}
+    setPhoneBusy(true)
+    flash('Проверяю телефон…')
+    const h = await phoneJob('health', undefined, undefined, 10)
+    if (!h || !h.ok) { setPhoneBusy(false); flash(phoneFailText(h)); return }
+    // Compare against what is really on the phone, not the local mirror index:
+    // the index can be stale after an agent was replaced.
+    const lr = await phoneJob('list', undefined, undefined, 30)
+    const have = new Set(((lr && lr.items) || []).map((x) => x && x.key).filter(Boolean))
     const seen = new Set()
     const rows = []
     for (const m of Object.values(dbRef.current.msgs || {})) {
@@ -2217,19 +2231,20 @@ export default function App() {
         if (!['photo', 'video', 'voice', 'file'].includes(a.kind)) continue
         if ((a.size || 0) > 12 * 1024 * 1024) continue
         if (seen.has(a.path)) continue
-        const name = String(a.path).split('/').pop()
-        if (mirror.includes(name)) continue
         seen.add(a.path)
-        rows.push({ a, at: m.at || m.ts || 0 })
+        const name = String(a.path).split('/').pop()
+        if (have.has(name)) continue
+        rows.push({ a, name, at: m.at || m.ts || 0 })
       }
     }
     rows.sort((x, y) => y.at - x.at)
     const list = rows.slice(0, 100)
-    if (!list.length) { flash('Все медиа уже на телефоне ✓'); return }
-    setPhoneBusy(true)
-    flash(`Проверяю телефон…`)
-    const h = await phoneJob('health', undefined, undefined, 10)
-    if (!h || !h.ok) { setPhoneBusy(false); flash('Телефон не отвечает (агент запущен?)'); return }
+    if (!list.length) {
+      try { localStorage.setItem('ms.phoneMirror', JSON.stringify([...new Set([...mirror, ...have])].slice(-500))) } catch {}
+      setPhoneBusy(false)
+      flash('Все медиа уже на телефоне ✓')
+      return
+    }
     let ok = 0, skip = 0, fails = 0
     for (let i = 0; i < list.length; i++) {
       flash(`Копирую на телефон ${i + 1}/${list.length}…`)
