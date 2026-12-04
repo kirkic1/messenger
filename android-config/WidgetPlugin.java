@@ -23,6 +23,7 @@ public class WidgetPlugin extends Plugin {
         e.putString("date", call.getString("date", ""));
         e.putString("dateKey", call.getString("dateKey", ""));
         e.putString("changes", call.getString("changes", ""));
+        e.putString("empty", call.getString("empty", ""));
         int n = 0;
         try {
             JSArray rows = call.getArray("rows");

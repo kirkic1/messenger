@@ -514,7 +514,7 @@ export default {
     // Thumbnail proxy (i.ytimg.com is throttled in RU; phone loads from workers.dev).
     if (request.method === 'GET' && url.pathname === '/img') {
       const u = String(url.searchParams.get('u') || '')
-      if (!/^https:\/\/(i\.ytimg\.com|i\d*\.sndcdn\.com)\//.test(u)) return new Response('bad', { status: 400 })
+      if (!/^https:\/\/(i\.ytimg\.com|[a-z0-9]+\.sndcdn\.com)\//.test(u)) return new Response('bad', { status: 400 })
       try {
         const r = await fetch(u, { headers: { 'User-Agent': 'CornGram/1.0' }, cf: { cacheEverything: true, cacheTtl: 86400 } })
         if (!r.ok) return new Response('err', { status: 502 })
@@ -605,6 +605,7 @@ export default {
           sc: String(t.id),
           title: t.title || '',
           artist: (t.user && t.user.username) || '',
+          avatar: (t.user && t.user.avatar_url) || '',
           dur: t.duration || 0,
           art: t.artwork_url || (t.user && t.user.avatar_url) || ''
         }))
@@ -1140,7 +1141,10 @@ export default {
       const now = Date.now()
       const cutoff = now - 24 * 3600 * 1000
       const list = (Array.isArray(prev) ? prev : []).filter((x) => x && x.id && ((Number(x.qts) || 0) >= cutoff || (Number(x.created_at) || 0) * 1000 >= cutoff))
-      if (!list.some((x) => x && x.id === body.ev.id)) list.push({ ...body.ev, qts: now })
+      if (!list.some((x) => x && x.id === body.ev.id)) {
+        const lastQ = list.length ? (Number(list[list.length - 1].qts) || 0) : 0
+        list.push({ ...body.ev, qts: Math.max(now, lastQ + 1) })
+      }
       await env.PUSH_KV.put(key, JSON.stringify(list.slice(-200)), { expirationTtl: 24 * 3600 })
       return json({ ok: true })
     }

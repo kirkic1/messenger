@@ -65,6 +65,10 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
   const [showLikes, setShowLikes] = useState(false)
   const [showDl, setShowDl] = useState(false)
   const [downloads, setDownloads] = useState([])
+  const [artist, setArtist] = useState(null)
+  const [artistTracks, setArtistTracks] = useState(null)
+  const [artistBusy, setArtistBusy] = useState(false)
+  const [shuffle, setShuffle] = useState(false)
   const [dlBusy, setDlBusy] = useState(null)
   const [newName, setNewName] = useState('')
   const [pickFor, setPickFor] = useState(null)
@@ -172,8 +176,15 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
   }, [idx, queue])
 
   function playList(list, start = 0) {
-    const q2 = (list || []).map(withUrl).filter(inList)
+    let q2 = (list || []).map(withUrl).filter(inList)
     if (!q2.length) return
+    if (shuffle) {
+      const first = q2[start]
+      const rest = q2.filter((_, i) => i !== start)
+      for (let i = rest.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [rest[i], rest[j]] = [rest[j], rest[i]] }
+      q2 = first ? [first, ...rest] : rest
+      start = 0
+    }
     setQueue(q2)
     setIdx(start)
   }
@@ -219,7 +230,7 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
   async function search() {
     const term = q.trim()
     if (!term) return
-    setBusy(true); setResults(null); setShowLikes(false); setShowDl(false); setOpenPl(null)
+    setBusy(true); setResults(null); setShowLikes(false); setShowDl(false); setOpenPl(null); setArtist(null)
     try {
       const r = await fetch(WORKER + '/sc/search?term=' + encodeURIComponent(term))
       const d = await r.json()
@@ -227,7 +238,18 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
     } catch { setResults([]) }
     setBusy(false)
   }
-  function goHome() { setOpenPl(null); setShowLikes(false); setShowDl(false); setResults(null); setBusy(false) }
+  function goHome() { setOpenPl(null); setShowLikes(false); setShowDl(false); setResults(null); setArtist(null); setArtistTracks(null); setBusy(false) }
+  async function openArtist(name) {
+    const n = String(name || '').trim()
+    if (!n) return
+    setArtist(n); setArtistTracks(null); setArtistBusy(true); setShowLikes(false); setShowDl(false); setOpenPl(null); setResults(null)
+    try {
+      const r = await fetch(WORKER + '/sc/search?term=' + encodeURIComponent(n))
+      const d = await r.json()
+      setArtistTracks((d.results || []).map((t) => ({ ...t, thumb: t.art || t.thumb })))
+    } catch { setArtistTracks([]) }
+    setArtistBusy(false)
+  }
 
   function createPlaylist() {
     const name = newName.trim()
@@ -268,14 +290,17 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
   }
 
   const pl = (playlists || []).find((p) => p.id === openPl) || null
-  const back = !!(openPl || showLikes || showDl || results)
+  const back = !!(openPl || showLikes || showDl || results || artist)
 
   const TrackRow = (t, i, list, onRight) => (
     <div key={t.id || i} className={'music-row' + (cur && cur.id === t.id ? ' on' : '')} onClick={() => playList(list, i)}>
       <TrackCover t={t} />
       <div className="music-meta">
         <b>{t.title}</b>
-        <span className="muted small">{t.author || t.artist}{t.dur ? ' · ' + fmt(t.dur / 1000) : ''}</span>
+        <span className="muted small">
+          <span className="music-artist-link" onClick={(e) => { e.stopPropagation(); openArtist(t.author || t.artist) }}>{t.author || t.artist}</span>
+          {t.dur ? ' · ' + fmt(t.dur / 1000) : ''}
+        </span>
       </div>
       <button className={'icon like' + (isLiked(t) ? ' on' : '')} onClick={(e) => { e.stopPropagation(); toggleLike(t) }} title="В любимые">
         <Icon name={isLiked(t) ? 'heart-fill' : 'heart'} size={18} />
@@ -301,7 +326,7 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
                 <Icon name="chevron-down" size={22} style={{ transform: 'rotate(90deg)' }} />
               </button>
             ) : null}
-            <h2>{openPl && pl ? pl.name : showLikes ? 'Любимые' : showDl ? 'Скачанные' : 'Музыка'}</h2>
+            <h2>{openPl && pl ? pl.name : showLikes ? 'Любимые' : showDl ? 'Скачанные' : artist ? artist : 'Музыка'}</h2>
           </div>
           <button className="icon" onClick={() => setAddOpen(true)} title="Добавить свой трек"><Icon name="plus" size={20} /></button>
         </div>
@@ -336,6 +361,19 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
         ) : showLikes ? (
           <div className="music-section">
             {liked.length === 0 ? <p className="muted small">Пока пусто. Жми ♥ у трека, чтобы добавить в любимые.</p> : liked.map((t, i) => TrackRow(t, i, liked))}
+          </div>
+        ) : artist ? (
+          <div className="music-section">
+            <div className="music-artist-head">
+              <div className="music-artist-avatar">
+                {artistTracks && artistTracks[0] && artistTracks[0].avatar
+                  ? <img src={WORKER + '/img?u=' + encodeURIComponent(artistTracks[0].avatar)} alt="" onError={(e) => { e.currentTarget.style.display = 'none' }} />
+                  : <Icon name="user" size={26} />}
+              </div>
+              <div className="music-artist-info"><b>{artist}</b><span className="muted small">{artistTracks ? artistTracks.length + ' треков' : ''}</span></div>
+              {artistTracks && artistTracks.length ? <button className="music-pill" onClick={() => playList(artistTracks)}><Icon name="play" size={16} /> Слушать</button> : null}
+            </div>
+            {artistBusy ? <p className="muted small">Ищу…</p> : (artistTracks || []).length === 0 ? <p className="muted small">Треки не найдены.</p> : artistTracks.map((t, i) => TrackRow(t, i, artistTracks))}
           </div>
         ) : results ? (
           <div className="music-section">
@@ -400,6 +438,7 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
                 {dlBusy === cur.id ? <span className="spinner" /> : <Icon name={isDownloaded(cur) ? 'download-done' : 'download'} size={16} />} {isDownloaded(cur) ? 'Скачано' : 'Скачать'}
               </button>
             ) : null}
+            <button className={'music-pill' + (shuffle ? ' on' : '')} onClick={() => setShuffle((v) => !v)}><Icon name="shuffle" size={16} /> Перемешать</button>
           </div>
         </div>
       )}

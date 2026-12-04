@@ -53,6 +53,17 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <ProgressBar
+        android:id="@+id/widget_prog"
+        style="@android:style/Widget.ProgressBar.Horizontal"
+        android:layout_width="match_parent"
+        android:layout_height="8dp"
+        android:layout_marginTop="6dp"
+        android:max="100"
+        android:progress="0"
+        android:progressDrawable="@drawable/widget_prog"
+        android:visibility="gone" />
+
     <LinearLayout
         android:id="@+id/widget_row_1"
         android:layout_width="match_parent"

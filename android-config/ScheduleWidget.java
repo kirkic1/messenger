@@ -56,6 +56,7 @@ public class ScheduleWidget extends AppWidgetProvider {
         int curIdx = -1;
         int nextIdx = -1;
         String status = "";
+        v.setViewVisibility(R.id.widget_prog, View.GONE);
         if (rowCount > 0 && isToday) {
             for (int i = 0; i < rowCount; i++) {
                 int s = sp.getInt("row" + i + "_start", -1);
@@ -69,7 +70,11 @@ public class ScheduleWidget extends AppWidgetProvider {
                 int s = sp.getInt("row" + curIdx + "_start", -1);
                 int e = sp.getInt("row" + curIdx + "_end", -1);
                 if (e < 0) e = s + 90;
-                status = "Сейчас: " + sp.getString("row" + curIdx + "_t", "пара") + " · до конца " + fmt(e - nowMin);
+                int total = Math.max(1, e - s);
+                int pct = Math.max(0, Math.min(100, (int) Math.round(100.0 * (nowMin - s) / total)));
+                status = "Сейчас: " + sp.getString("row" + curIdx + "_t", "пара") + " · " + pct + "% · осталось " + fmt(e - nowMin);
+                v.setViewVisibility(R.id.widget_prog, View.VISIBLE);
+                v.setProgressBar(R.id.widget_prog, 100, pct, false);
             } else if (nextIdx >= 0) {
                 int s = sp.getInt("row" + nextIdx + "_start", -1);
                 boolean had = false;
@@ -107,6 +112,7 @@ public class ScheduleWidget extends AppWidgetProvider {
             }
         }
         v.setViewVisibility(R.id.widget_empty, rowCount > 0 ? View.GONE : View.VISIBLE);
+        v.setTextViewText(R.id.widget_empty, sp.getString("empty", "Откройте CornGram — виджет подтянет расписание на сегодня."));
         String ch = sp.getString("changes", "");
         if (ch != null && !ch.isEmpty()) {
             v.setViewVisibility(R.id.widget_changes, View.VISIBLE);

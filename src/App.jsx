@@ -128,6 +128,7 @@ const normalize = (d) => {
     blocked: d.blocked || [],
     games: d.games || {},
     music: d.music || [],
+    musicLikes: d.musicLikes || [],
     ratings: d.ratings || {},
     hideNy: d.hideNy === true,
     avatars: d.avatars || {},
@@ -859,7 +860,7 @@ function Schedule({ group, onPick }) {
     if (!Capacitor.isNativePlatform() || !data || !data.length) return
     try {
       const today = new Date().toDateString()
-      const day = data.find((d) => new Date(d.date).toDateString() === today) || data[0]
+      const day = data.find((d) => new Date(d.date).toDateString() === today) || { date: new Date().toISOString(), lessons: [] }
       const d = new Date(day.date)
       const wd = d.toLocaleDateString('ru-RU', { weekday: 'long' }).toLowerCase()
       const lessons = [...(day.lessons || [])].sort((a, b) => (a.order || 0) - (b.order || 0))
@@ -877,7 +878,8 @@ function Schedule({ group, onPick }) {
         date: d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long', weekday: 'short' }),
         dateKey: d.toLocaleDateString('en-CA'),
         rows,
-        changes
+        changes,
+        empty: rows.length ? '' : 'На сегодня пар нет'
       }).catch(() => {})
     } catch {}
   }, [data, vkChanges, myGroup])
@@ -2577,7 +2579,7 @@ export default function App() {
       } catch {}
       busy = false
     }
-    const iv = setInterval(() => { if (document.visibilityState === 'visible') poll() }, 2000)
+    const iv = setInterval(() => { if (document.visibilityState === 'visible') poll() }, 1200)
     poll()
     const onVis = () => { if (document.visibilityState === 'visible') poll() }
     const onOnline = () => poll()

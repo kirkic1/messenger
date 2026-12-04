@@ -1370,6 +1370,13 @@ input, textarea { outline: none; }
 .music-pl-cover.like { background: linear-gradient(135deg, #ff5c8a, #ff8fb0); }
 .music-pl-cover.dl { background: linear-gradient(135deg, #22c55e, #4ade80); }
 .music-row .dl.on { color: #4ade80; }
+.music-artist-link { color: var(--accent); }
+.music-artist-link:active { opacity: .55; }
+.music-artist-head { display: flex; align-items: center; gap: 12px; padding: 6px 4px 12px; }
+.music-artist-avatar { width: 64px; height: 64px; border-radius: 50%; overflow: hidden; flex: none; background: var(--panel2); display: flex; align-items: center; justify-content: center; color: var(--muted); }
+.music-artist-avatar img { width: 100%; height: 100%; object-fit: cover; }
+.music-artist-info { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.music-artist-info b { font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .music-newpl { display: flex; gap: 8px; margin: 8px 0; }
 .music-newpl .field { flex: 1; }
 .music-pl-head { display: flex; align-items: center; gap: 10px; padding: 8px 0; }
