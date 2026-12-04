@@ -1150,6 +1150,36 @@ const WMO = (code) => {
   return m[code] || ['—', '🌡️']
 }
 
+// Reverse geocoding is flaky from Russia: ask two providers in parallel and use
+// whichever answers first with a real settlement name.
+const cleanCity = (s) => String(s || '')
+  .replace(/^городской округ\s+/i, '')
+  .replace(/^город\s+/i, '')
+  .replace(/\s+административный округ.*$/i, '')
+  .replace(/\s+муниципальный (район|округ).*$/i, '')
+  .replace(/\s+городской округ.*$/i, '')
+  .replace(/\s+район.*$/i, '')
+  .trim()
+
+async function reverseCity(lat, lon) {
+  const ask = async (url, pick, ms) => {
+    const c = new AbortController()
+    const t = setTimeout(() => c.abort(), ms)
+    try {
+      const r = await fetch(url, { signal: c.signal })
+      if (!r.ok) return ''
+      return cleanCity(pick(await r.json()))
+    } catch { return '' } finally { clearTimeout(t) }
+  }
+  const [a, b] = await Promise.all([
+    ask('https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=' + lat + '&longitude=' + lon + '&localityLanguage=ru',
+      (d) => (/административный округ|муниципальный/i.test(d.locality || '') ? '' : d.locality) || d.city || d.principalSubdivision, 6000),
+    ask('https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=10&addressdetails=1&accept-language=ru&lat=' + lat + '&lon=' + lon,
+      (d) => { const a = d.address || {}; return a.city || a.town || a.village || a.municipality || a.county || d.name }, 6000)
+  ])
+  return a || b
+}
+
 function Weather() {
   const [st, setSt] = useState({ status: 'loading' })
   const [tick, setTick] = useState(0)
@@ -1159,7 +1189,7 @@ function Weather() {
     let dead = false
     const ctrl = new AbortController()
     const timer = setTimeout(() => ctrl.abort(), 15000)
-    const load = async (lat, lon, city) => {
+    const load = async (lat, lon, cityOf) => {
       const url = 'https://api.open-meteo.com/v1/forecast?latitude=' + lat + '&longitude=' + lon +
         '&current=temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,surface_pressure,wind_speed_10m,wind_direction_10m' +
         '&hourly=temperature_2m,weather_code,precipitation_probability' +
@@ -1168,23 +1198,25 @@ function Weather() {
       const r = await fetch(url, { signal: ctrl.signal })
       if (!r.ok) throw new Error('wx')
       const d = await r.json()
-      if (!dead) setSt({ status: 'ok', city, current: d.current, hourly: d.hourly, daily: d.daily })
+      if (!dead) setSt({ status: 'ok', city: cityOf(), current: d.current, hourly: d.hourly, daily: d.daily })
     }
     if (!navigator.geolocation) { setSt({ status: 'nogeo' }); return }
     const onOk = async (p) => {
       const lat = p.coords.latitude, lon = p.coords.longitude
-      let city = 'Рядом с вами'
+      // Show the last known town instantly, then refresh the forecast and the
+      // town name independently. A slow geocoder must never hold up the weather.
+      const cached = lsGetJSON('ms.wxCity')
+      const near = cached && Math.abs((cached.lat || 0) - lat) < 0.6 && Math.abs((cached.lon || 0) - lon) < 0.8
+      const cityRef = { name: (near && cached.city) || 'Рядом с вами' }
       try {
-        // Reverse geocoding is optional and can hang from Russia; never let it
-        // delay or abort the weather request itself.
-        const gctrl = new AbortController()
-        const gt = setTimeout(() => gctrl.abort(), 2500)
-        const g = await fetch('https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=' + lat + '&longitude=' + lon + '&localityLanguage=ru', { signal: gctrl.signal })
-        clearTimeout(gt)
-        const gj = await g.json()
-        city = gj.city || gj.locality || gj.principalSubdivision || city
-      } catch {}
-      try { await load(lat, lon, city) } catch { if (!dead) setSt({ status: 'error' }) }
+        await load(lat, lon, () => cityRef.name)
+      } catch { if (!dead) setSt({ status: 'error' }) }
+      reverseCity(lat, lon).then((name) => {
+        if (dead || !name || name === cityRef.name) return
+        cityRef.name = name
+        lsSetJSON('ms.wxCity', { lat, lon, city: name })
+        setSt((s) => (s.status === 'ok' ? { ...s, city: name } : s))
+      }).catch(() => {})
     }
     const onErr = () => { if (!dead) setSt({ status: 'denied' }) }
     const opts = { timeout: 12000, maximumAge: 30 * 60 * 1000 }

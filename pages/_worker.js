@@ -607,31 +607,59 @@ export default {
       return new Response(entry.buf, { status: 200, headers: { ...base, 'Content-Length': String(total) } })
     }
 
-    // SoundCloud search (licensed platform; full tracks).
+    // SoundCloud search (licensed platform; full tracks). If the cached
+    // client_id rotated or SoundCloud is unreachable, fall back to Deezer's
+    // 30-second public previews so search never comes up empty.
     if (request.method === 'GET' && url.pathname === '/sc/search') {
       const term = String(url.searchParams.get('term') || '').slice(0, 100)
       if (!term.trim()) return jsonNS({ results: [] })
       const cacheKey = 'scs:' + term.toLowerCase()
-      if (env.PUSH_KV) { try { const c = await env.PUSH_KV.get(cacheKey, 'json'); if (c && Array.isArray(c.results)) return jsonNS(c) } catch {} }
-      const cid = await scClientId(env)
-      if (!cid) return jsonNS({ results: [] })
-      try {
-        const r = await fetch('https://api-v2.soundcloud.com/search/tracks?q=' + encodeURIComponent(term) + '&client_id=' + cid + '&limit=25', { headers: { 'User-Agent': 'Mozilla/5.0' } })
-        if (!r.ok) return jsonNS({ results: [] })
-        const d = await r.json()
-        const results = (d.collection || []).filter((t) => t && t.id && t.streamable !== false).map((t) => ({
-          id: 'sc' + t.id,
-          sc: String(t.id),
-          title: t.title || '',
-          artist: (t.user && t.user.username) || '',
-          avatar: (t.user && t.user.avatar_url) || '',
-          dur: t.duration || 0,
-          art: t.artwork_url || (t.user && t.user.avatar_url) || ''
-        }))
-        const out = { results }
-        if (env.PUSH_KV) { try { await env.PUSH_KV.put(cacheKey, JSON.stringify(out), { expirationTtl: 900 }) } catch {} }
-        return jsonNS(out)
-      } catch { return jsonNS({ results: [] }) }
+      if (env.PUSH_KV) { try { const c = await env.PUSH_KV.get(cacheKey, 'json'); if (c && Array.isArray(c.results) && c.results.length) return jsonNS(c) } catch {} }
+      const fetchSc = async (cid) => {
+        try {
+          const r = await fetch('https://api-v2.soundcloud.com/search/tracks?q=' + encodeURIComponent(term) + '&client_id=' + cid + '&limit=25', { headers: { 'User-Agent': 'Mozilla/5.0' } })
+          if (!r.ok) return null
+          const d = await r.json()
+          return (d.collection || []).filter((t) => t && t.id && t.streamable !== false).map((t) => ({
+            id: 'sc' + t.id,
+            sc: String(t.id),
+            title: t.title || '',
+            artist: (t.user && t.user.username) || '',
+            avatar: (t.user && t.user.avatar_url) || '',
+            dur: t.duration || 0,
+            art: t.artwork_url || (t.user && t.user.avatar_url) || ''
+          }))
+        } catch { return null }
+      }
+      let results = []
+      let cid = await scClientId(env)
+      if (cid) results = (await fetchSc(cid)) || []
+      if (!results.length && cid) {
+        // The cached client_id is probably stale. Drop it and extract a fresh one.
+        if (env.PUSH_KV) { try { await env.PUSH_KV.delete('sc:cid') } catch {} }
+        const fresh = await scClientId(env)
+        if (fresh && fresh !== cid) results = (await fetchSc(fresh)) || []
+      }
+      if (!results.length) {
+        try {
+          const r = await fetch('https://api.deezer.com/search?limit=25&q=' + encodeURIComponent(term), { headers: { 'User-Agent': 'CornGram/1.0' } })
+          if (r.ok) {
+            const d = await r.json()
+            results = (d.data || []).filter((t) => t && t.preview).map((t) => ({
+              id: 'dz' + t.id,
+              url: t.preview,
+              title: t.title || '',
+              artist: (t.artist && t.artist.name) || '',
+              dur: (t.duration || 30) * 1000,
+              art: (t.album && t.album.cover_medium) || '',
+              preview: true
+            }))
+          }
+        } catch {}
+      }
+      const out = { results }
+      if (env.PUSH_KV && results.length) { try { await env.PUSH_KV.put(cacheKey, JSON.stringify(out), { expirationTtl: 900 }) } catch {} }
+      return jsonNS(out)
     }
 
     // SoundCloud HLS manifest, rewritten to go through our worker.

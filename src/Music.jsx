@@ -50,6 +50,7 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
   const [q, setQ] = useState('')
   const [results, setResults] = useState(null)
   const [busy, setBusy] = useState(false)
+  const [searchErr, setSearchErr] = useState('')
   const [queue, setQueue] = useState([])
   const [idx, setIdx] = useState(-1)
   const [playing, setPlaying] = useState(false)
@@ -230,15 +231,21 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
   async function search() {
     const term = q.trim()
     if (!term) return
-    setBusy(true); setResults(null); setShowLikes(false); setShowDl(false); setOpenPl(null); setArtist(null)
+    setBusy(true); setResults(null); setSearchErr(''); setShowLikes(false); setShowDl(false); setOpenPl(null); setArtist(null)
     try {
       const r = await fetch(WORKER + '/sc/search?term=' + encodeURIComponent(term))
-      const d = await r.json()
-      setResults((d.results || []).map((t) => ({ ...t, thumb: t.art || t.thumb })))
-    } catch { setResults([]) }
+      if (!r.ok) {
+        setResults([])
+        setSearchErr(r.status === 429 ? 'Поиск временно перегружен — попробуй через минуту' : 'Поиск недоступен (код ' + r.status + ')')
+      } else {
+        const d = await r.json()
+        setResults((d.results || []).map((t) => ({ ...t, thumb: t.art || t.thumb })))
+        if (!(d.results || []).length) setSearchErr('')
+      }
+    } catch { setResults([]); setSearchErr('Нет связи с сервисом поиска — проверь интернет') }
     setBusy(false)
   }
-  function goHome() { setOpenPl(null); setShowLikes(false); setShowDl(false); setResults(null); setArtist(null); setArtistTracks(null); setBusy(false) }
+  function goHome() { setOpenPl(null); setShowLikes(false); setShowDl(false); setResults(null); setArtist(null); setArtistTracks(null); setBusy(false); setSearchErr('') }
   async function openArtist(name) {
     const n = String(name || '').trim()
     if (!n) return
@@ -377,7 +384,10 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
           </div>
         ) : results ? (
           <div className="music-section">
-            {busy ? <p className="muted small">Ищу…</p> : results.length === 0 ? <p className="muted small">Ничего не найдено.</p> : results.map((t, i) => TrackRow(t, i, results))}
+            {busy ? <p className="muted small">Ищу…</p>
+              : searchErr ? <p className="muted small">{searchErr}</p>
+              : results.length === 0 ? <p className="muted small">Ничего не найдено.</p>
+              : results.map((t, i) => TrackRow(t, i, results))}
           </div>
         ) : (
           <div className="music-section">
