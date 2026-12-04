@@ -2086,7 +2086,7 @@ export default function App() {
       const t1 = WORKER + '/phone/job'
       const r = await fetch(t1, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(t1, 'POST', dbRef.current.sk) }, body: JSON.stringify({ op, key, data }) })
       const d = await r.json()
-      if (!d || !d.id) return { error: 'no id' }
+      if (!d || !d.id) return { error: (d && d.error) || 'no id' }
       const t2 = WORKER + '/phone/res'
       const n = tries || 60
       for (let i = 0; i < n; i++) {
