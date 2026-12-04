@@ -1175,7 +1175,12 @@ function Weather() {
       const lat = p.coords.latitude, lon = p.coords.longitude
       let city = 'Рядом с вами'
       try {
-        const g = await fetch('https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=' + lat + '&longitude=' + lon + '&localityLanguage=ru', { signal: ctrl.signal })
+        // Reverse geocoding is optional and can hang from Russia; never let it
+        // delay or abort the weather request itself.
+        const gctrl = new AbortController()
+        const gt = setTimeout(() => gctrl.abort(), 2500)
+        const g = await fetch('https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=' + lat + '&longitude=' + lon + '&localityLanguage=ru', { signal: gctrl.signal })
+        clearTimeout(gt)
         const gj = await g.json()
         city = gj.city || gj.locality || gj.principalSubdivision || city
       } catch {}

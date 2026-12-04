@@ -45,11 +45,22 @@ async function phoneQueue(env, request, url) {
   if (p === '/phone/poll') {
     const b = await request.json().catch(() => null)
     if (String((b && b.token) || '') !== PQ_SECRET) return json({ error: 'bad token' }, 401)
-    const rows = (await env.DB.prepare('SELECT id, owner, op, key, data, blob FROM jobs WHERE claim < ? ORDER BY at LIMIT 3').bind(now - 90000).all()).results || []
+    // Long-poll: hold the request up to 15s and answer the moment a job appears.
+    // The agent used to poll every 2s (≈43k worker requests/day on its own);
+    // this keeps delivery instant while using ~7x fewer requests.
+    const claimBefore = Date.now() - 90000
+    const deadline = Date.now() + 15000
+    let rows = []
+    for (;;) {
+      rows = (await env.DB.prepare('SELECT id, owner, op, key, data, blob FROM jobs WHERE claim < ? ORDER BY at LIMIT 3').bind(claimBefore).all()).results || []
+      if (rows.length) break
+      if (Date.now() >= deadline) break
+      await new Promise((r) => setTimeout(r, 1500))
+    }
     if (rows.length) {
       const ids = rows.map((r) => r.id)
       const marks = ids.map(() => '?').join(',')
-      try { await env.DB.prepare('UPDATE jobs SET claim = ? WHERE id IN (' + marks + ')').bind(now, ...ids).run() } catch {}
+      try { await env.DB.prepare('UPDATE jobs SET claim = ? WHERE id IN (' + marks + ')').bind(Date.now(), ...ids).run() } catch {}
     }
     return json({ jobs: rows.map((r) => ({ id: r.id, owner: r.owner, op: r.op, key: r.key, data: r.data || '', blob: !!r.blob })) })
   }
