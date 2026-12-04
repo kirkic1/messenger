@@ -15,10 +15,13 @@ async function phoneQueue(env, request, url) {
   if (p !== '/pq/enqueue' && p !== '/pq/res' && p !== '/phone/poll' && p !== '/phone/done') return null
   if (!env.DB) return json({ error: 'db not configured' }, 500)
   const now = Date.now()
-  try {
-    await env.DB.prepare('DELETE FROM jobs WHERE at < ?').bind(now - 2 * 3600000).run()
-    await env.DB.prepare('DELETE FROM results WHERE exp < ?').bind(now).run()
-  } catch {}
+  // Cheap housekeeping, not on every 2s poll.
+  if (p === '/pq/enqueue' || Math.random() < 0.01) {
+    try {
+      await env.DB.prepare('DELETE FROM jobs WHERE at < ?').bind(now - 2 * 3600000).run()
+      await env.DB.prepare('DELETE FROM results WHERE exp < ?').bind(now).run()
+    } catch {}
+  }
   if (p === '/pq/enqueue') {
     if (request.headers.get('x-pq') !== PQ_SECRET) return json({ error: 'unauthorized' }, 401)
     const b = await request.json().catch(() => null)
