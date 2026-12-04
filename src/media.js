@@ -3,7 +3,7 @@ import { b64u, b64uDec } from './crypto.js'
 
 const WORKER = 'https://ms-proxy.kirkic1.workers.dev'
 const cache = new Map()
-let phonePutFn = null, phoneGetFn = null, phoneEnabledFn = () => false
+let phonePutFn = null, phoneGetFn = null, phoneMirrorFn = null, phoneEnabledFn = () => false
 const MIRROR_KEY = 'ms.phoneMirror'
 function mirrorHas(name) {
   try { return JSON.parse(localStorage.getItem(MIRROR_KEY) || '[]').includes(name) } catch { return false }
@@ -131,10 +131,12 @@ export async function uploadEncrypted(blob, skHex) {
   }
 
   // Best-effort mirror on the phone server (photos, voice, short video).
-  if (phoneEnabledFn() && phonePutFn && out.size <= 12 * 1024 * 1024) {
+  // The phone downloads the encrypted file straight from Disk, so no media
+  // body goes through the worker and the daily KV write budget is untouched.
+  if (phoneEnabledFn() && phoneMirrorFn && out.size <= 12 * 1024 * 1024) {
     try {
-      Promise.resolve(phonePutFn(name, out))
-        .then((r) => { if (r && r.ok) mirrorAdd(name) })
+      Promise.resolve(phoneMirrorFn([{ path: result.path, name }]))
+        .then((r) => { if (r && r.ok && Array.isArray(r.saved) && r.saved.includes(name)) mirrorAdd(name) })
         .catch(() => {})
     } catch {}
   }
@@ -144,40 +146,31 @@ export async function uploadEncrypted(blob, skHex) {
 export function setPhoneStorage(cfg) {
   phonePutFn = (cfg && cfg.put) || null
   phoneGetFn = (cfg && cfg.get) || null
+  phoneMirrorFn = (cfg && cfg.mirror) || null
   phoneEnabledFn = (cfg && cfg.enabled) || (() => false)
 }
 
-// Copy an already-uploaded (encrypted) attachment from Disk to the phone.
-export async function mirrorToPhone(at, skHex) {
-  if (!phoneEnabledFn() || !phonePutFn || !at || !at.path || !at.k) return false
-  const name = String(at.path).split('/').pop()
-  if (!/^[a-f0-9]{16,64}\.(bin|jpg|webm|mp4)$/.test(name)) return false
-  if (mirrorHas(name)) return true
-  let enc = null
+// Ask the phone to copy already-uploaded files directly from Disk.
+export async function mirrorToPhone(items) {
+  if (!phoneEnabledFn() || !phoneMirrorFn || !Array.isArray(items) || !items.length) {
+    return { saved: [], failed: [] }
+  }
+  const clean = []
+  for (const it of items) {
+    const path = String((it && it.path) || '')
+    const name = String((it && it.name) || path.split('/').pop() || '')
+    if (!path || !/^[a-f0-9]{16,64}\.(bin|jpg|webm|mp4)$/.test(name)) continue
+    clean.push({ path, name })
+  }
+  if (!clean.length) return { saved: [], failed: [] }
   try {
-    const target = WORKER + '/dl-url'
-    const meta = await fetch(target + '?path=' + encodeURIComponent(at.path), {
-      headers: { Authorization: authHeader(target, 'GET', skHex) }
-    })
-    if (meta.ok) {
-      const { href } = await meta.json()
-      const res = await fetch(href)
-      if (res.ok) enc = await res.blob()
+    const r = await phoneMirrorFn(clean)
+    if (r && r.ok && Array.isArray(r.saved)) {
+      for (const n of r.saved) mirrorAdd(n)
+      return { saved: r.saved, failed: Array.isArray(r.failed) ? r.failed : [] }
     }
   } catch {}
-  if (!enc) {
-    try {
-      const target = WORKER + '/file'
-      const res = await fetch(target + '?path=' + encodeURIComponent(at.path), {
-        headers: { Authorization: authHeader(target, 'GET', skHex) }
-      })
-      if (res.ok) enc = await res.blob()
-    } catch {}
-  }
-  if (!enc || enc.size > 12 * 1024 * 1024) return false
-  const r = await phonePutFn(name, enc)
-  if (r && r.ok) { mirrorAdd(name); return true }
-  return false
+  return { saved: [], failed: clean.map((x) => x.name) }
 }
 
 export async function mediaUrl(at, skHex) {

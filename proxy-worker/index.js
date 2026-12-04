@@ -2,6 +2,73 @@
 // this worker forwards API calls to the Cloudflare Pages Function
 // and serves a small download page at / and /download.
 const UPSTREAM = 'ms-storage.pages.dev'
+// Shared with the phone agent and the Pages function. Internal only.
+const PQ_SECRET = '7d7ae6ce469fea50078e06e72f94e65d75c9445db5df1db2'
+const BIG_RESULT = 800000
+
+const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } })
+
+// Phone queue in D1. The Pages function authenticates NIP-98 and calls
+// /pq/enqueue + /pq/res with x-pq; the agent uses /phone/poll + /phone/done.
+async function phoneQueue(env, request, url) {
+  const p = url.pathname
+  if (p !== '/pq/enqueue' && p !== '/pq/res' && p !== '/phone/poll' && p !== '/phone/done') return null
+  if (!env.DB) return json({ error: 'db not configured' }, 500)
+  const now = Date.now()
+  try {
+    await env.DB.prepare('DELETE FROM jobs WHERE at < ?').bind(now - 2 * 3600000).run()
+    await env.DB.prepare('DELETE FROM results WHERE exp < ?').bind(now).run()
+  } catch {}
+  if (p === '/pq/enqueue') {
+    if (request.headers.get('x-pq') !== PQ_SECRET) return json({ error: 'unauthorized' }, 401)
+    const b = await request.json().catch(() => null)
+    if (!b || !b.id || !b.op) return json({ error: 'bad request' }, 400)
+    await env.DB.prepare('INSERT OR REPLACE INTO jobs (id, owner, op, key, data, at, claim, blob) VALUES (?, ?, ?, ?, ?, ?, 0, ?)')
+      .bind(String(b.id), String(b.owner || ''), String(b.op), String(b.key || ''), String(b.data || ''), now, b.blob ? 1 : 0).run()
+    return json({ ok: true, id: b.id })
+  }
+  if (p === '/pq/res') {
+    if (request.headers.get('x-pq') !== PQ_SECRET) return json({ error: 'unauthorized' }, 401)
+    const b = await request.json().catch(() => null)
+    const id = String((b && b.id) || '')
+    const row = await env.DB.prepare('SELECT body, big, exp FROM results WHERE id = ?').bind(id).first()
+    if (!row || Number(row.exp) < now) return json({ res: null })
+    let body = row.body
+    if (row.big) { try { body = await env.PUSH_KV.get('pr:' + id) } catch {} }
+    let res = null
+    try { res = body ? JSON.parse(body) : null } catch {}
+    return json({ res })
+  }
+  if (p === '/phone/poll') {
+    const b = await request.json().catch(() => null)
+    if (String((b && b.token) || '') !== PQ_SECRET) return json({ error: 'bad token' }, 401)
+    const rows = (await env.DB.prepare('SELECT id, owner, op, key, data, blob FROM jobs WHERE claim < ? ORDER BY at LIMIT 3').bind(now - 90000).all()).results || []
+    if (rows.length) {
+      const ids = rows.map((r) => r.id)
+      const marks = ids.map(() => '?').join(',')
+      try { await env.DB.prepare('UPDATE jobs SET claim = ? WHERE id IN (' + marks + ')').bind(now, ...ids).run() } catch {}
+    }
+    return json({ jobs: rows.map((r) => ({ id: r.id, owner: r.owner, op: r.op, key: r.key, data: r.data || '', blob: !!r.blob })) })
+  }
+  if (p === '/phone/done') {
+    const b = await request.json().catch(() => null)
+    if (String((b && b.token) || '') !== PQ_SECRET) return json({ error: 'bad token' }, 401)
+    const id = String((b && b.id) || '')
+    try { await env.DB.prepare('DELETE FROM jobs WHERE id = ?').bind(id).run() } catch {}
+    if (b && b.res !== undefined) {
+      const body = JSON.stringify(b.res)
+      if (body.length <= BIG_RESULT) {
+        try { await env.DB.prepare('INSERT OR REPLACE INTO results (id, body, big, exp) VALUES (?, ?, 0, ?)').bind(id, body, now + 1800).run() } catch {}
+      } else {
+        try { await env.PUSH_KV.put('pr:' + id, body, { expirationTtl: 1800 }) } catch {}
+        try { await env.DB.prepare('INSERT OR REPLACE INTO results (id, body, big, exp) VALUES (?, ?, 1, ?)').bind(id, '', now + 1800).run() } catch {}
+      }
+    }
+    return json({ ok: true })
+  }
+  return null
+}
+
 
 const PAGE = `<!doctype html><html lang="ru"><head><meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -86,8 +153,10 @@ run()
 </script></body></html>`
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url)
+    const handled = await phoneQueue(env, request, url)
+    if (handled) return handled
     if (url.pathname === '/diag') {
       return new Response(DIAG, { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } })
     }

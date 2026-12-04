@@ -3,6 +3,9 @@ import { buildPushPayload } from '@block65/webcrypto-web-push'
 
 const API = 'https://cloud-api.yandex.net/v1/disk'
 const FOLDER = 'app:/ms'
+// Phone-server queue lives in the ms-proxy worker (D1). Pages only handles auth.
+const PHONE_QUEUE = 'https://ms-proxy.kirkic1.workers.dev'
+const AGENT_TOKEN = '7d7ae6ce469fea50078e06e72f94e65d75c9445db5df1db2'
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -1158,32 +1161,70 @@ export default {
 
     // Phone storage for the signed-in user (queued to the phone agent).
     if ((url.pathname === '/phone/job' || url.pathname === '/phone/res') && request.method === 'POST') {
-      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
       let b = null
       try { b = await request.json() } catch {}
       if (url.pathname === '/phone/job') {
         try {
-        const op = String(b.op || '')
-        if (!['put', 'get', 'list', 'del', 'health', 'info'].includes(op)) return json({ error: 'bad op' }, 400)
-        if (op === 'put' && String(b.data || '').length > 20 * 1024 * 1024) return json({ error: 'too big' }, 413)
-        const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
-        await env.PUSH_KV.put('pj:' + id, JSON.stringify({ id, owner: pub, op, key: String(b.key || ''), data: b.data, at: Date.now() }), { expirationTtl: 3600 })
-        // One write per job: the queue is append-only here. done() no longer
-        // rewrites it, so the old read-modify-write races are gone.
-        try {
-          const q = (await env.PUSH_KV.get('pj:q', 'json').catch(() => null)) || []
-          const arr = Array.isArray(q) ? q.filter((e) => e && String(e.id) !== id) : []
-          arr.push({ id, at: Date.now() })
-          await env.PUSH_KV.put('pj:q', JSON.stringify(arr.slice(-100)))
-        } catch (e) {
-          await env.PUSH_KV.delete('pj:' + id).catch(() => {})
-          return json({ error: 'queue: ' + String((e && e.message) || e) }, 503)
-        }
-        return json({ ok: true, id })
+          const op = String(b.op || '')
+          if (!['put', 'get', 'list', 'del', 'health', 'info', 'mirror'].includes(op)) return json({ error: 'bad op' }, 400)
+          const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
+          let key = String(b.key || '')
+          let data = b.data === undefined ? '' : String(b.data)
+          let blob = false
+          if (op === 'mirror') {
+            // Copy files that are already on Disk: the phone downloads them
+            // directly, so no media body passes through KV/D1.
+            const src = Array.isArray(b.items) ? b.items.slice(0, 24) : []
+            const items = []
+            for (const it of src) {
+              const pathIn = String((it && it.path) || '')
+              const name = String((it && it.name) || pathIn.split('/').pop() || '')
+              if (!pathIn.startsWith(FOLDER + '/') || pathIn.includes('..')) continue
+              if (!/^[a-f0-9]{16,64}\.(bin|jpg|webm|mp4)$/.test(name)) continue
+              try {
+                const r = await fetch(`${API}/resources/download?path=${encodeURIComponent(pathIn)}`, { headers: { Authorization: 'OAuth ' + env.YANDEX_TOKEN } })
+                if (!r.ok) continue
+                const { href } = await r.json()
+                if (href) items.push({ key: name, href })
+              } catch {}
+            }
+            if (!items.length) return json({ error: 'no items' }, 400)
+            key = ''
+            data = JSON.stringify(items)
+          } else if (op === 'put' && data.length > 800000) {
+            try { await env.PUSH_KV.put('pj:' + id, data, { expirationTtl: 3600 }) } catch { return json({ error: 'queue storage' }, 500) }
+            data = ''
+            blob = true
+          }
+          const r = await fetch(PHONE_QUEUE + '/pq/enqueue', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-pq': AGENT_TOKEN },
+            body: JSON.stringify({ id, owner: pub, op, key, data, blob })
+          })
+          const d = await r.json().catch(() => null)
+          if (!r.ok || !d || !d.ok) return json({ error: (d && d.error) || 'queue' }, 503)
+          return json({ ok: true, id })
         } catch (e) { return json({ error: 'job: ' + String((e && e.message) || e) }, 500) }
       }
-      const r = await env.PUSH_KV.get('pr:' + String(b.id || ''), 'json').catch(() => null)
-      return json({ res: r || null })
+      try {
+        const r = await fetch(PHONE_QUEUE + '/pq/res', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-pq': AGENT_TOKEN },
+          body: JSON.stringify({ id: String(b.id || '') })
+        })
+        const d = await r.json().catch(() => null)
+        return json({ res: (d && d.res) || null })
+      } catch { return json({ res: null }) }
+    }
+
+    // Big job payloads (rare) are fetched by the agent from here.
+    if (url.pathname === '/phone/blob' && request.method === 'GET') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      if (String(url.searchParams.get('token') || '') !== AGENT_TOKEN) return json({ error: 'bad token' }, 401)
+      const id = String(url.searchParams.get('id') || '')
+      const v = await env.PUSH_KV.get('pj:' + id)
+      if (v == null) return json({ error: 'not found' }, 404)
+      return new Response(v, { headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } })
     }
 
     // Call signaling relay (reliable fallback when Nostr relays are flaky).

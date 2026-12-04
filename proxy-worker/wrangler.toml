@@ -1,3 +1,16 @@
 name = "ms-proxy"
 main = "index.js"
 compatibility_date = "2025-11-01"
+
+# Phone-server queue lives in D1 (100k row writes/day on the free plan),
+# not in KV (1k writes/day), so bulk media copies never hit the daily cap.
+[[d1_databases]]
+binding = "DB"
+database_name = "corn-queue"
+database_id = "73c4fad3-1ba3-478b-bafd-197a389b19c7"
+
+# Only used for rare results bigger than a D1 row (reading a large mirrored
+# video when the local media cache is empty).
+[[kv_namespaces]]
+binding = "PUSH_KV"
+id = "7a2a525859104bcdbd7a083949aa9286"

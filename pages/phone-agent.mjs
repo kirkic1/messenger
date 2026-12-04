@@ -85,7 +85,7 @@ const disk = () => {
 async function handle(job) {
   try {
     const dir = path.join(DATA, safeKey(job.owner || 'anon'))
-    if (job.op === 'health') return { ok: true, version: 3, ...disk() }
+    if (job.op === 'health') return { ok: true, version: 4, ...disk() }
     if (job.op === 'info') {
       let files = 0, bytes = 0
       try {
@@ -93,15 +93,42 @@ async function handle(job) {
           try { const st = fs.statSync(path.join(dir, f)); if (st.isFile()) { files++; bytes += st.size } } catch {}
         }
       } catch {}
-      return { ok: true, version: 3, ...disk(), files, bytes }
+      return { ok: true, version: 4, ...disk(), files, bytes }
     }
     if (job.op === 'put') {
       const key = safeKey(job.key)
       if (!key) return { error: 'bad key' }
       fs.mkdirSync(dir, { recursive: true })
-      const buf = Buffer.from(String(job.data || ''), 'base64')
+      let data = String(job.data || '')
+      if (job.blob) {
+        const r = await fetch(WORKER + '/phone/blob?id=' + encodeURIComponent(job.id) + '&token=' + encodeURIComponent(TOKEN))
+        if (!r.ok) return { error: 'blob ' + r.status }
+        data = await r.text()
+      }
+      const buf = Buffer.from(data, 'base64')
       fs.writeFileSync(path.join(dir, key), buf)
       return { ok: true, key, size: buf.length }
+    }
+    if (job.op === 'mirror') {
+      // Files already on Disk: download them directly (no worker body limit).
+      let items = []
+      try { items = JSON.parse(job.data || '[]') } catch {}
+      fs.mkdirSync(dir, { recursive: true })
+      const saved = []
+      const failed = []
+      for (const it of items.slice(0, 24)) {
+        const key = safeKey(it && it.key)
+        if (!key) continue
+        try {
+          const r = await fetch(String(it.href || ''), { redirect: 'follow' })
+          if (!r.ok) { failed.push(key); continue }
+          const buf = Buffer.from(await r.arrayBuffer())
+          if (!buf.length || buf.length > 16 * 1024 * 1024) { failed.push(key); continue }
+          fs.writeFileSync(path.join(dir, key), buf)
+          saved.push(key)
+        } catch { failed.push(key) }
+      }
+      return { ok: true, saved, failed }
     }
     if (job.op === 'get') {
       const key = safeKey(job.key)

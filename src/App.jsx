@@ -2081,10 +2081,10 @@ export default function App() {
   const [backups, setBackups] = useState(null)
   const toB64 = (u8) => { let s = ''; const CH = 0x8000; for (let i = 0; i < u8.length; i += CH) s += String.fromCharCode.apply(null, u8.subarray(i, i + CH)); return btoa(s) }
   const fromB64 = (s) => { const bin = atob(s); const u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i); return u8 }
-  async function phoneJob(op, key, data, tries) {
+  async function phoneJob(op, key, data, tries, extra) {
     try {
       const t1 = WORKER + '/phone/job'
-      const r = await fetch(t1, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(t1, 'POST', dbRef.current.sk) }, body: JSON.stringify({ op, key, data }) })
+      const r = await fetch(t1, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(t1, 'POST', dbRef.current.sk) }, body: JSON.stringify(Object.assign({ op, key, data }, extra || {})) })
       const d = await r.json()
       if (!d || !d.id) return { error: (d && d.error) || 'no id' }
       const t2 = WORKER + '/phone/res'
@@ -2110,6 +2110,7 @@ export default function App() {
   useEffect(() => {
     setPhoneStorage({
       put: (name, blob) => blob.arrayBuffer().then((buf) => phoneJob('put', name, toB64(new Uint8Array(buf)), 40)),
+      mirror: (items) => phoneJob('mirror', undefined, undefined, 420, { items }),
       get: async (name) => {
         const r = await phoneJob('get', name, undefined, 5)
         if (!r || r.error || !r.data) return null
@@ -2168,7 +2169,7 @@ export default function App() {
     if (res && res.ok) {
       try { localStorage.setItem('ms.phoneSeen', String(Date.now())) } catch {}
       const free = res.free > 0 ? ' · ' + (res.free / 1073741824).toFixed(1) + ' ГБ свободно' : ''
-      flash('Телефон на связи ✓' + free + (Number(res.version || 0) < 2 ? ' · обновите агента' : ''))
+      flash('Телефон на связи ✓' + free + (Number(res.version || 0) < 4 ? ' · обновите агента' : ''))
     } else flash(phoneFailText(res))
     setPhoneBusy(false)
   }
@@ -2234,25 +2235,25 @@ export default function App() {
         seen.add(a.path)
         const name = String(a.path).split('/').pop()
         if (have.has(name)) continue
-        rows.push({ a, name, at: m.at || m.ts || 0 })
+        rows.push({ path: a.path, name, at: m.at || m.ts || 0 })
       }
     }
     rows.sort((x, y) => y.at - x.at)
-    const list = rows.slice(0, 100)
+    const list = rows.slice(0, 96)
     if (!list.length) {
       try { localStorage.setItem('ms.phoneMirror', JSON.stringify([...new Set([...mirror, ...have])].slice(-500))) } catch {}
       setPhoneBusy(false)
       flash('Все медиа уже на телефоне ✓')
       return
     }
-    let ok = 0, skip = 0, fails = 0
-    for (let i = 0; i < list.length; i++) {
-      flash(`Копирую на телефон ${i + 1}/${list.length}…`)
-      try {
-        const done = await mirrorToPhone(list[i].a, dbRef.current.sk)
-        if (done) { ok++; fails = 0 } else { skip++; fails++ }
-      } catch { skip++; fails++ }
-      if (fails >= 3) { flash('Телефон перестал отвечать — продолжи позже'); break }
+    let ok = 0, skip = 0
+    for (let i = 0; i < list.length; i += 8) {
+      const chunk = list.slice(i, i + 8)
+      flash(`Копирую на телефон ${Math.min(list.length, i + chunk.length)}/${list.length}…`)
+      const r = await mirrorToPhone(chunk.map((x) => ({ path: x.path, name: x.name })))
+      ok += r.saved.length
+      skip += r.failed.length
+      if (!r.saved.length && r.failed.length) { flash('Телефон не отвечает — продолжи позже'); break }
     }
     setPhoneBusy(false)
     flash(`Скопировано на телефон: ${ok}${skip ? ' · не удалось: ' + skip : ''}`)
