@@ -140,7 +140,7 @@ public class ScheduleWidget extends AppWidgetProvider {
                     int e = sp.getInt("row" + i + "_end", -1);
                     if (e >= 0 && nowMin >= e) had = true;
                 }
-                status = (had ? "Перемена" : "До первой пары") + " · " + fmt(s - nowMin) + " до пары";
+                status = (had ? "Перемена · до пары " : "До первой пары · ") + fmt(s - nowMin);
             } else {
                 status = "Пары на сегодня закончились";
             }

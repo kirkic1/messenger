@@ -81,6 +81,12 @@ const short = (p) => (p ? p.slice(0, 6) + '…' + p.slice(-4) : '')
 // Service/control messages that never render as chat bubbles.
 const isControl = (m) => !!(m.re || m.del || m.ed || (m.pin !== undefined) || m.ty || m.rd || m.gav || m.chess || m.ttt || m.words || (m.av && !m.x && !m.a) || (!m.x && !(m.a && m.a.length) && !m.st && !m.av && !m.gav))
 const mmss = (s) => Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0')
+// Russian plural for counters: pluralWord(1,'победа','победы','побед') -> 'победа'.
+const pluralWord = (n, one, few, many) => {
+  const a = Math.abs(Number(n) || 0) % 100
+  const b = a % 10
+  return a > 10 && a < 20 ? many : b === 1 ? one : b >= 2 && b <= 4 ? few : many
+}
 
 const fmtListTime = (ts) => {
   if (!ts) return ''
@@ -772,6 +778,22 @@ function Schedule({ group, onPick }) {
   const [vkChanges, setVkChanges] = useState([])
   const [now, setNow] = useState(Date.now())
   useEffect(() => { const iv = setInterval(() => setNow(Date.now()), 30000); return () => clearInterval(iv) }, [])
+  // Opening the schedule should land on today, not on Monday. Scroll once per
+  // group/week so a later manual scroll is not undone.
+  const scrolledFor = useRef('')
+  const todayKey = new Date().toLocaleDateString('en-CA')
+  useEffect(() => {
+    if (!data || !data.length) return
+    const key = String((group && group.id) || '') + '|' + week
+    if (scrolledFor.current === key) return
+    scrolledFor.current = key
+    if (week !== 'current') return
+    if (!data.some((d) => String(d.date || '').slice(0, 10) === todayKey)) return
+    const t = setTimeout(() => {
+      try { document.getElementById('sched-day-' + todayKey)?.scrollIntoView({ block: 'start' }) } catch {}
+    }, 90)
+    return () => clearTimeout(t)
+  }, [data, week, group && group.id, todayKey])
 
   async function openDoc(doc) {
     if (!doc) return
@@ -960,7 +982,7 @@ function Schedule({ group, onPick }) {
     if (cur) return { kind: 'now', text: `Сейчас идёт: ${cur.l.title || 'пара'}${cur.l.cabinet ? ' · каб. ' + cur.l.cabinet : ''} · до конца ${fmtLeft(cur.e - nowMin)}` }
     if (next) {
       const hadEarlier = lessons.some((l) => { const e = toMin(l.endTime); return e != null && nowMin >= e })
-      return { kind: 'break', text: `${hadEarlier ? 'Перемена' : 'До первой пары'} · ${fmtLeft(next.s - nowMin)} до пары` }
+      return { kind: 'break', text: hadEarlier ? `Перемена · до пары ${fmtLeft(next.s - nowMin)}` : `До первой пары · ${fmtLeft(next.s - nowMin)}` }
     }
     if (lessons.length) return { kind: 'done', text: 'Пары на сегодня закончились' }
     return null
@@ -1033,7 +1055,7 @@ function Schedule({ group, onPick }) {
         const today = d.toDateString() === new Date().toDateString()
         const lessons = [...(day.lessons || [])].sort((a, b) => (a.order || 0) - (b.order || 0))
         return (
-          <div key={d.toISOString().slice(0, 10)} className={'sched-day' + (today ? ' today' : '')}>
+          <div key={d.toISOString().slice(0, 10)} id={'sched-day-' + String(day.date || '').slice(0, 10)} className={'sched-day' + (today ? ' today' : '')}>
             <div className="sched-day-title">
               <b>{d.toLocaleDateString('ru-RU', { weekday: 'long' })}</b>
               <span>{today ? 'сегодня' : d.toLocaleDateString('ru-RU', { day: 'numeric', month: 'long' })}</span>
@@ -1172,7 +1194,8 @@ function Weather() {
   const cur = st.current
   const [desc, ico] = WMO(cur.weather_code)
   const hourly = st.hourly || { time: [], temperature_2m: [], weather_code: [], precipitation_probability: [] }
-  let ci = hourly.time.indexOf(cur.time)
+  let ci = hourly.time.indexOf(String(cur.time || '').slice(0, 13) + ':00')
+  if (ci < 0) ci = hourly.time.findIndex((t) => t >= String(cur.time || ''))
   if (ci < 0) ci = 0
   const hours = hourly.time.slice(ci, ci + 12).map((t, i) => ({
     t, temp: hourly.temperature_2m[ci + i], code: hourly.weather_code[ci + i], pop: hourly.precipitation_probability[ci + i]
@@ -1242,7 +1265,7 @@ function Weather() {
               const [, ic] = WMO(h.code)
               return (
                 <div key={i} className="wx-hour">
-                  <span className="wx-hour-h">{i === 0 ? 'сейчас' : h.t.slice(11, 16)}</span>
+                  <span className={'wx-hour-h' + (i === 0 ? ' now' : '')}>{i === 0 ? 'сейчас' : h.t.slice(11, 16)}</span>
                   <span className="wx-hour-ico">{ic}</span>
                   <span className="wx-hour-t">{conv(h.temp)}°</span>
                   {h.pop ? <span className="wx-hour-pop">{h.pop}%</span> : null}
@@ -6263,9 +6286,9 @@ export default function App() {
 
               {gameKind === 'chess' && (gameStats.w + gameStats.l + gameStats.d) > 0 && (
                 <div className="game-stats">
-                  <div><b>{gameStats.w}</b><span className="muted small">побед</span></div>
-                  <div><b>{gameStats.l}</b><span className="muted small">поражений</span></div>
-                  <div><b>{gameStats.d}</b><span className="muted small">ничьих</span></div>
+                  <div><b>{gameStats.w}</b><span className="muted small">{pluralWord(gameStats.w, 'победа', 'победы', 'побед')}</span></div>
+                  <div><b>{gameStats.l}</b><span className="muted small">{pluralWord(gameStats.l, 'поражение', 'поражения', 'поражений')}</span></div>
+                  <div><b>{gameStats.d}</b><span className="muted small">{pluralWord(gameStats.d, 'ничья', 'ничьи', 'ничьих')}</span></div>
                 </div>
               )}
 
