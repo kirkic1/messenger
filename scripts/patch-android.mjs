@@ -118,15 +118,11 @@ try {
     m = m.replace('<application', '    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n\n    <application')
   }
 
-  if (!m.includes('ScheduleWidgetService')) {
-    const svc = `    <service
+  const svc = `    <service
       android:name=".ScheduleWidgetService"
       android:permission="android.permission.BIND_REMOTEVIEWS"
       android:exported="false" />
 `
-    m = m.replace('</application>', svc + '  </application>')
-  }
-
   const receiver = `    <receiver android:name=".ScheduleWidget" android:exported="false">
       <intent-filter>
         <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
@@ -139,15 +135,25 @@ try {
       <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_info" />
     </receiver>
 `
-  if (!m.includes('ScheduleWidget')) {
-    m = m.replace('</application>', receiver + '  </application>')
-    console.log('ScheduleWidget added to manifest')
-  } else if (!m.includes('android.intent.action.BOOT_COMPLETED')) {
-    // Older generated manifest: replace the short receiver block.
-    m = m.replace(/<receiver android:name="\.ScheduleWidget"[\s\S]*?<\/receiver>/, receiver.trimEnd())
-    console.log('ScheduleWidget receiver refreshed')
-  }
+  // Always drop and re-add both blocks. Checking for the substring
+  // "ScheduleWidget" was not enough: the service name already contains it,
+  // so on a fresh Capacitor manifest the receiver block was never inserted
+  // and the APK shipped with no widget provider at all.
+  const hadService = /<service\s+android:name="\.ScheduleWidgetService"[\s\S]*?\/>/.test(m)
+  const hadReceiver = /<receiver\s+android:name="\.ScheduleWidget"[\s\S]*?<\/receiver>/.test(m)
+  m = m.replace(/\s*<service\s+android:name="\.ScheduleWidgetService"[\s\S]*?\/>/, '')
+  m = m.replace(/\s*<receiver\s+android:name="\.ScheduleWidget"[\s\S]*?<\/receiver>/, '')
+  m = m.replace('</application>', svc + receiver + '  </application>')
   writeFileSync(manifestPath, m)
+  console.log(`ScheduleWidget provider registered (service ${hadService ? 'refreshed' : 'added'}, receiver ${hadReceiver ? 'refreshed' : 'added'})`)
+
+  const check = readFileSync(manifestPath, 'utf8')
+  if (!check.includes('<receiver android:name=".ScheduleWidget"')
+    || !check.includes('android.appwidget.action.APPWIDGET_UPDATE')
+    || !check.includes('<service\n      android:name=".ScheduleWidgetService"')) {
+    console.log('ERROR: widget receiver/service missing from AndroidManifest.xml')
+    process.exitCode = 1
+  }
 } catch (e) {
   console.log('widget manifest patch failed:', e.message)
 }
