@@ -277,7 +277,8 @@ public class ScheduleWidget extends AppWidgetProvider {
             c.setReadTimeout(9000);
             c.setRequestProperty("Accept", "application/json");
             c.setRequestProperty("User-Agent", "CornGram-Widget");
-            if (c.getResponseCode() < 200 || c.getResponseCode() >= 300) return "";
+            int code = c.getResponseCode();
+            if (code < 200 || code >= 300) return "";
             JSONArray arr = new JSONArray(readBody(c));
             String prefix = "";
             for (int i = 0; i < arr.length(); i++) {
@@ -397,6 +398,24 @@ public class ScheduleWidget extends AppWidgetProvider {
         return true;
     }
 
+    private static int markerCode(SharedPreferences sp) {
+        int count = Math.max(0, sp.getInt("rowCount", 0));
+        if (!dayKey(new Date()).equals(sp.getString("dateKey", ""))) return -1;
+        Calendar cal = Calendar.getInstance();
+        int nowMin = cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE);
+        int cur = -1;
+        int next = -1;
+        for (int i = 0; i < count; i++) {
+            int s = sp.getInt("row" + i + "_start", -1);
+            int e = sp.getInt("row" + i + "_end", -1);
+            if (s < 0) continue;
+            if (e < 0) e = s + 90;
+            if (nowMin >= s && nowMin < e) cur = i;
+            else if (nowMin < s && next < 0) next = i;
+        }
+        return (cur + 1) * 100 + (next + 1);
+    }
+
     @Override
     public void onReceive(Context ctx, Intent intent) {
         super.onReceive(ctx, intent);
@@ -404,8 +423,16 @@ public class ScheduleWidget extends AppWidgetProvider {
         if (TICK.equals(a)) {
             SharedPreferences sp = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
             boolean staleDay = !dayKey(new Date()).equals(sp.getString("dateKey", ""));
-            if (staleDay) updateAll(ctx);
-            else updateStatusAll(ctx);
+            int marker = markerCode(sp);
+            // The list paints "сейчас"/"далее" on its rows; rebind it only when
+            // that marker actually moves (a pair starts or ends), so scrolling
+            // stays put the rest of the time.
+            if (staleDay || marker != sp.getInt("marker", -1)) {
+                sp.edit().putInt("marker", marker).apply();
+                updateAll(ctx);
+            } else {
+                updateStatusAll(ctx);
+            }
             maybeRefresh(ctx, false);
             scheduleNext(ctx);
         } else if (REFRESH.equals(a)) {
