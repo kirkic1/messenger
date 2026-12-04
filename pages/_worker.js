@@ -1079,6 +1079,48 @@ export default {
       return json({ ok: true })
     }
 
+    // Distribute the Termux scripts (local server + worker agent).
+    if (request.method === 'GET' && (url.pathname === '/phone-server.mjs' || url.pathname === '/phone-agent.mjs')) {
+      if (env.ASSETS) {
+        const ar = await env.ASSETS.fetch(new Request(new URL(url.pathname, url.origin)))
+        if (ar.status !== 404) return new Response(ar.body, { status: 200, headers: { 'Content-Type': 'text/plain; charset=utf-8', 'Cache-Control': 'no-store' } })
+      }
+      return json({ error: 'not found' }, 404)
+    }
+
+    // Phone storage agent (reverse tunnel through the worker — works in RU).
+    if (url.pathname.indexOf('/phone/') === 0 && request.method === 'POST') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let b = null
+      try { b = await request.json() } catch {}
+      const token = String((b && b.token) || '')
+      if (!/^[a-f0-9]{16,}$/.test(token)) return json({ error: 'bad token' }, 400)
+      const ns = token.slice(0, 16)
+      const jkey = 'pj:' + ns
+      if (url.pathname === '/phone/job') {
+        const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
+        const list = (await env.PUSH_KV.get(jkey, 'json').catch(() => null)) || []
+        list.push({ id, op: String(b.op || ''), key: String(b.key || ''), data: b.data, at: Date.now() })
+        await env.PUSH_KV.put(jkey, JSON.stringify(list.slice(-50)), { expirationTtl: 3600 })
+        return json({ ok: true, id })
+      }
+      if (url.pathname === '/phone/poll') {
+        const list = (await env.PUSH_KV.get(jkey, 'json').catch(() => null)) || []
+        return json({ jobs: list })
+      }
+      if (url.pathname === '/phone/done') {
+        const list = ((await env.PUSH_KV.get(jkey, 'json').catch(() => null)) || []).filter((j) => j && j.id !== b.id)
+        await env.PUSH_KV.put(jkey, JSON.stringify(list), { expirationTtl: 3600 })
+        if (b.res !== undefined) await env.PUSH_KV.put('pr:' + ns + ':' + String(b.id || ''), JSON.stringify(b.res), { expirationTtl: 900 })
+        return json({ ok: true })
+      }
+      if (url.pathname === '/phone/res') {
+        const r = await env.PUSH_KV.get('pr:' + ns + ':' + String(b.id || ''), 'json').catch(() => null)
+        return json({ res: r || null })
+      }
+      return json({ error: 'not found' }, 404)
+    }
+
     // Static files deployed alongside the worker (APK + version) — serve via ASSETS.
     if (request.method === 'GET' && (url.pathname === '/version.txt' || url.pathname === '/messenger.apk')) {
       if (env.ASSETS) {

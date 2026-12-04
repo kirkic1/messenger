@@ -147,6 +147,7 @@ const normalize = (d) => {
     wallpaperId: d.wallpaperId || 'default',
     transcribe: d.transcribe !== false,
     scheduleGroup: d.scheduleGroup || null,
+    phoneServer: d.phoneServer || null,
     translateTo: d.translateTo || 'ru',
     lastSeen: d.lastSeen || {}
   }
@@ -2074,6 +2075,83 @@ export default function App() {
   }, [activeId])
 
   // Check for a new build and offer an in-app update.
+  const [phoneBusy, setPhoneBusy] = useState(false)
+  const [backups, setBackups] = useState(null)
+  const phoneToken = () => String((db.phoneServer && db.phoneServer.token) || '')
+  const setPhone = (patch) => setDb((s) => ({ ...s, phoneServer: { token: '', ...(s.phoneServer || {}), ...patch } }))
+  const toB64 = (u8) => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s) }
+  const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
+  async function phoneJob(op, key, data) {
+    const token = phoneToken()
+    if (!token) return { error: 'no token' }
+    const r = await fetch(WORKER + '/phone/job', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, op, key, data }) })
+    const d = await r.json()
+    if (!d || !d.id) return { error: 'no id' }
+    for (let i = 0; i < 60; i++) {
+      await new Promise((res) => setTimeout(res, 700))
+      const rr = await fetch(WORKER + '/phone/res', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, id: d.id }) })
+      const rd = await rr.json()
+      if (rd && rd.res) return rd.res
+    }
+    return { error: 'timeout' }
+  }
+  async function backupKey() {
+    const enc = new TextEncoder()
+    const material = await crypto.subtle.importKey('raw', enc.encode('corn:' + (dbRef.current.sk || '')), 'PBKDF2', false, ['deriveKey'])
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt: enc.encode('corn-backup-v1'), iterations: 120000, hash: 'SHA-256' }, material, { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+  }
+  async function encryptBackup(obj) {
+    const key = await backupKey()
+    const iv = crypto.getRandomValues(new Uint8Array(12))
+    const ct = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, new TextEncoder().encode(JSON.stringify(obj)))
+    const out = new Uint8Array(iv.length + ct.byteLength)
+    out.set(iv, 0); out.set(new Uint8Array(ct), iv.length)
+    return out
+  }
+  async function decryptBackup(buf) {
+    const key = await backupKey()
+    const iv = buf.slice(0, 12), ct = buf.slice(12)
+    const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, ct)
+    return JSON.parse(new TextDecoder().decode(pt))
+  }
+  async function checkPhone() {
+    if (!phoneToken()) { flash('Укажи токен телефона'); return }
+    setPhoneBusy(true)
+    const res = await phoneJob('health')
+    flash(res && res.ok ? 'Телефон на связи ✓' : 'Телефон не отвечает (агент запущен?)')
+    setPhoneBusy(false)
+  }
+  async function makeBackup() {
+    if (!phoneToken()) { flash('Укажи токен телефона'); return }
+    setPhoneBusy(true)
+    try {
+      const enc = await encryptBackup({ v: 1, at: Date.now(), db: dbRef.current })
+      const key = 'backup-' + Date.now() + '.bin'
+      const res = await phoneJob('put', key, toB64(enc))
+      if (!res || res.error) throw new Error(res && res.error)
+      flash('Бэкап переписок создан ✓')
+    } catch { flash('Не удалось создать бэкап (телефон офлайн?)') }
+    setPhoneBusy(false)
+  }
+  async function openBackups() {
+    if (!phoneToken()) { flash('Укажи токен телефона'); return }
+    setBackups(null)
+    const res = await phoneJob('list')
+    setBackups(res && res.items ? res.items.filter((x) => x.key && x.key.indexOf('backup-') === 0).sort((a, b) => (b.at || 0) - (a.at || 0)) : [])
+  }
+  async function restoreBackup(key) {
+    setPhoneBusy(true)
+    try {
+      const res = await phoneJob('get', key)
+      if (!res || res.error || !res.data) throw new Error('bad')
+      const obj = await decryptBackup(fromB64(res.data))
+      if (!obj || !obj.db) throw new Error('bad')
+      setDb(normalize(obj.db))
+      flash('Восстановлено из бэкапа ✓')
+    } catch { flash('Не удалось восстановить') }
+    setPhoneBusy(false)
+  }
+
   async function checkUpdate(force) {
     try {
       const res = await fetch(WORKER + '/latest', { cache: 'no-store' })
@@ -6756,6 +6834,24 @@ export default function App() {
                   <button className="settings-row" onClick={() => checkUpdate(true)}>
                     <span>Проверить обновление</span><span className="settings-arrow"><Icon name="arrow-down" size={16} /></span>
                   </button>
+                </div>
+                <div className="settings-group">
+                  <div className="settings-title">Телефон-сервер (бэкап)</div>
+                  <p className="muted small">Вставь токен из Termux и запусти там агента. Работает через наш сервер — туннели не нужны.</p>
+                  <input className="field" placeholder="Токен телефона" value={(db.phoneServer && db.phoneServer.token) || ''} onChange={(e) => setPhone({ token: e.target.value })} />
+                  <button className="settings-row" onClick={checkPhone}><span>Проверить связь</span><span className="settings-value">{phoneBusy ? '…' : 'тест'}</span></button>
+                  <button className="settings-row" onClick={makeBackup}><span>Сделать бэкап переписок</span><span className="settings-arrow"><Icon name="arrow-down" size={16} style={{ transform: 'rotate(180deg)' }} /></span></button>
+                  <button className="settings-row" onClick={openBackups}><span>Восстановить из бэкапа</span><span className="settings-value">выбрать</span></button>
+                  {backups && (
+                    backups.length === 0
+                      ? <p className="muted small">Бэкапов пока нет.</p>
+                      : backups.map((b) => (
+                        <button key={b.key} className="settings-row" onClick={() => restoreBackup(b.key)}>
+                          <span>{new Date(b.at || Date.now()).toLocaleString('ru-RU')}</span>
+                          <span className="settings-value">{Math.max(1, Math.round((b.size || 0) / 1024))} КБ · восстановить</span>
+                        </button>
+                      ))
+                  )}
                 </div>
                 {pub === CREATOR && (
                   <div className="settings-group">
