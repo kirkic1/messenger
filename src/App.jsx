@@ -4904,11 +4904,11 @@ export default function App() {
     await Promise.all(files.map(async (f) => {
       if (f.type.startsWith('image/')) return addPending('photo', f)
       if (f.type.startsWith('video/')) {
-        if (f.size > 300 * 1024 * 1024) return flash('Видео больше 300 МБ')
+        if (f.size > 2048 * 1024 * 1024) return flash('Видео больше 2 ГБ')
         setVideoEdit({ file: f, url: URL.createObjectURL(f), name: f.name, mime: f.type, size: f.size })
         return
       }
-      if (f.size > 300 * 1024 * 1024) return flash('Файл больше 300 МБ')
+      if (f.size > 2048 * 1024 * 1024) return flash('Файл больше 2 ГБ')
       return addPending('file', f)
     }))
   }
@@ -4918,7 +4918,7 @@ export default function App() {
     e.target.value = ''
     setAttachOpen(false)
     await Promise.all(files.map((f) => {
-      if (f.size > 300 * 1024 * 1024) return flash('Файл больше 300 МБ')
+      if (f.size > 2048 * 1024 * 1024) return flash('Файл больше 2 ГБ')
       return addPending('file', f)
     }))
   }
