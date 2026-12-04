@@ -1088,37 +1088,25 @@ export default {
       return json({ error: 'not found' }, 404)
     }
 
-    // Phone storage agent (reverse tunnel through the worker — works in RU).
-    if (url.pathname.indexOf('/phone/') === 0 && request.method === 'POST') {
+    // Phone agent (reverse tunnel): the agent polls with a shared secret.
+    if ((url.pathname === '/phone/poll' || url.pathname === '/phone/done') && request.method === 'POST') {
       if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
       let b = null
       try { b = await request.json() } catch {}
-      const token = String((b && b.token) || '')
-      if (!/^[a-f0-9]{16,}$/.test(token)) return json({ error: 'bad token' }, 400)
-      const ns = token.slice(0, 16)
-      const jkey = 'pj:' + ns
-      if (url.pathname === '/phone/job') {
-        const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
-        const list = (await env.PUSH_KV.get(jkey, 'json').catch(() => null)) || []
-        list.push({ id, op: String(b.op || ''), key: String(b.key || ''), data: b.data, at: Date.now() })
-        await env.PUSH_KV.put(jkey, JSON.stringify(list.slice(-50)), { expirationTtl: 3600 })
-        return json({ ok: true, id })
-      }
+      if (String((b && b.token) || '') !== '7d7ae6ce469fea50078e06e72f94e65d75c9445db5df1db2') return json({ error: 'bad token' }, 401)
       if (url.pathname === '/phone/poll') {
-        const list = (await env.PUSH_KV.get(jkey, 'json').catch(() => null)) || []
-        return json({ jobs: list })
+        const l = await env.PUSH_KV.list({ prefix: 'pj:' }).catch(() => ({ keys: [] }))
+        const jobs = []
+        for (const k of (l.keys || []).slice(0, 50)) {
+          const j = await env.PUSH_KV.get(k.name, 'json').catch(() => null)
+          if (j && j.id && j.op) jobs.push(j)
+          else await env.PUSH_KV.delete(k.name).catch(() => {})
+        }
+        return json({ jobs })
       }
-      if (url.pathname === '/phone/done') {
-        const list = ((await env.PUSH_KV.get(jkey, 'json').catch(() => null)) || []).filter((j) => j && j.id !== b.id)
-        await env.PUSH_KV.put(jkey, JSON.stringify(list), { expirationTtl: 3600 })
-        if (b.res !== undefined) await env.PUSH_KV.put('pr:' + ns + ':' + String(b.id || ''), JSON.stringify(b.res), { expirationTtl: 900 })
-        return json({ ok: true })
-      }
-      if (url.pathname === '/phone/res') {
-        const r = await env.PUSH_KV.get('pr:' + ns + ':' + String(b.id || ''), 'json').catch(() => null)
-        return json({ res: r || null })
-      }
-      return json({ error: 'not found' }, 404)
+      await env.PUSH_KV.delete('pj:' + String(b.id || '')).catch(() => {})
+      if (b.res !== undefined) await env.PUSH_KV.put('pr:' + String(b.owner || 'x') + ':' + String(b.id || ''), JSON.stringify(b.res), { expirationTtl: 1800 })
+      return json({ ok: true })
     }
 
     // Static files deployed alongside the worker (APK + version) — serve via ASSETS.
@@ -1136,6 +1124,20 @@ export default {
 
     const pub = checkAuth(request, url)
     if (!pub) return json({ error: 'unauthorized' }, 401)
+
+    // Phone storage for the signed-in user (queued to the phone agent).
+    if ((url.pathname === '/phone/job' || url.pathname === '/phone/res') && request.method === 'POST') {
+      if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let b = null
+      try { b = await request.json() } catch {}
+      if (url.pathname === '/phone/job') {
+        const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7)
+        await env.PUSH_KV.put('pj:' + id, JSON.stringify({ id, owner: pub, op: String(b.op || ''), key: String(b.key || ''), data: b.data, at: Date.now() }), { expirationTtl: 3600 })
+        return json({ ok: true, id })
+      }
+      const r = await env.PUSH_KV.get('pr:' + pub + ':' + String(b.id || ''), 'json').catch(() => null)
+      return json({ res: r || null })
+    }
 
     // Call signaling relay (reliable fallback when Nostr relays are flaky).
     if (request.method === 'POST' && url.pathname === '/call/send') {

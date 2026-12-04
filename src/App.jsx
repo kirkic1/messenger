@@ -2077,19 +2077,17 @@ export default function App() {
   // Check for a new build and offer an in-app update.
   const [phoneBusy, setPhoneBusy] = useState(false)
   const [backups, setBackups] = useState(null)
-  const phoneToken = () => String((db.phoneServer && db.phoneServer.token) || '')
-  const setPhone = (patch) => setDb((s) => ({ ...s, phoneServer: { token: '', ...(s.phoneServer || {}), ...patch } }))
   const toB64 = (u8) => { let s = ''; for (const b of u8) s += String.fromCharCode(b); return btoa(s) }
   const fromB64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0))
   async function phoneJob(op, key, data) {
-    const token = phoneToken()
-    if (!token) return { error: 'no token' }
-    const r = await fetch(WORKER + '/phone/job', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, op, key, data }) })
+    const t1 = WORKER + '/phone/job'
+    const r = await fetch(t1, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(t1, 'POST', dbRef.current.sk) }, body: JSON.stringify({ op, key, data }) })
     const d = await r.json()
     if (!d || !d.id) return { error: 'no id' }
+    const t2 = WORKER + '/phone/res'
     for (let i = 0; i < 60; i++) {
       await new Promise((res) => setTimeout(res, 700))
-      const rr = await fetch(WORKER + '/phone/res', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, id: d.id }) })
+      const rr = await fetch(t2, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(t2, 'POST', dbRef.current.sk) }, body: JSON.stringify({ id: d.id }) })
       const rd = await rr.json()
       if (rd && rd.res) return rd.res
     }
@@ -2115,14 +2113,12 @@ export default function App() {
     return JSON.parse(new TextDecoder().decode(pt))
   }
   async function checkPhone() {
-    if (!phoneToken()) { flash('Укажи токен телефона'); return }
     setPhoneBusy(true)
     const res = await phoneJob('health')
     flash(res && res.ok ? 'Телефон на связи ✓' : 'Телефон не отвечает (агент запущен?)')
     setPhoneBusy(false)
   }
   async function makeBackup() {
-    if (!phoneToken()) { flash('Укажи токен телефона'); return }
     setPhoneBusy(true)
     try {
       const enc = await encryptBackup({ v: 1, at: Date.now(), db: dbRef.current })
@@ -2134,7 +2130,6 @@ export default function App() {
     setPhoneBusy(false)
   }
   async function openBackups() {
-    if (!phoneToken()) { flash('Укажи токен телефона'); return }
     setBackups(null)
     const res = await phoneJob('list')
     setBackups(res && res.items ? res.items.filter((x) => x.key && x.key.indexOf('backup-') === 0).sort((a, b) => (b.at || 0) - (a.at || 0)) : [])
@@ -6836,9 +6831,8 @@ export default function App() {
                   </button>
                 </div>
                 <div className="settings-group">
-                  <div className="settings-title">Телефон-сервер (бэкап)</div>
-                  <p className="muted small">Вставь токен из Termux и запусти там агента. Работает через наш сервер — туннели не нужны.</p>
-                  <input className="field" placeholder="Токен телефона" value={(db.phoneServer && db.phoneServer.token) || ''} onChange={(e) => setPhone({ token: e.target.value })} />
+                  <div className="settings-title">Хранилище на телефоне</div>
+                  <p className="muted small">Резервные копии переписок хранятся на телефоне-сервере (зашифрованы). Вводить ничего не нужно.</p>
                   <button className="settings-row" onClick={checkPhone}><span>Проверить связь</span><span className="settings-value">{phoneBusy ? '…' : 'тест'}</span></button>
                   <button className="settings-row" onClick={makeBackup}><span>Сделать бэкап переписок</span><span className="settings-arrow"><Icon name="arrow-down" size={16} style={{ transform: 'rotate(180deg)' }} /></span></button>
                   <button className="settings-row" onClick={openBackups}><span>Восстановить из бэкапа</span><span className="settings-value">выбрать</span></button>
