@@ -1907,7 +1907,7 @@ export default {
           try {
             const msg = {
               token: t,
-              data: { title: 'Проверка', body: 'Уведомления работают', chatId: 'test', tag: 'test', type: 'message', video: '' },
+              data: { title: 'Проверка', body: 'Уведомления работают', chatId: 'test', tag: 'test', type: 'message', video: '', force: '1' },
               android: { priority: 'high' }
             }
             if (!rich) {

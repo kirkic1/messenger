@@ -23,7 +23,10 @@ public class CornMessagingService extends FirebaseMessagingService {
             String type = d.get("type");
             String chatId = d.get("chatId") == null ? "" : d.get("chatId");
             // The in-app banner already handled it while the app is on screen.
-            if (MainActivity.appVisible) return;
+            // Explicit test pushes must still be visible so the user can check
+            // the shade without closing CornGram.
+            boolean force = "1".equals(d.get("force"));
+            if (MainActivity.appVisible && !force) return;
 
             if ("call".equals(type)) {
                 String name = d.get("name");
