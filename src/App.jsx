@@ -37,8 +37,12 @@ const CHANGELOG = [
   {
     v: '1.0.254', d: '6 декабря 2026',
     items: [
-      'Темы оформления: Ночь, День, AMOLED, Тинт, Закат, Океан, Лес, Неон, Системная',
+      'Настройки как в Telegram: отдельные экраны по категориям вместо одной длинной страницы',
+      '25 тем оформления: Ночь, День, AMOLED, Тинт, Закат, Океан, Лес, Неон, Киберпанк, Ретро, Космос, Стекло, Пастель и другие',
+      'Авто-тема: день и ночь переключаются по заданному времени',
+      'Конструктор своих тем: фон, цвет текста, свечение, живой предпросмотр',
       'Свой цвет акцента, размер текста и форма пузырей сообщений',
+      'Геометрия сообщений: скругление, ширина и расстояние между пузырями',
       'Новые обои чата: градиенты, узоры и загрузка собственного фото',
       'Свечение фона можно выключить, рядом — сброс оформления',
       'Старый дизайн «Ночь» остаётся по умолчанию'
@@ -220,6 +224,18 @@ const THEME_BY_ID = Object.fromEntries(THEMES.map((t) => [t.id, t]))
 const FONT_SCALES = [['small', 'Мелкий'], ['normal', 'Обычный'], ['large', 'Крупный']]
 const BUBBLE_STYLES = [['classic', 'Классический'], ['flat', 'Плоский'], ['round', 'Крупные']]
 const BUBBLE_RADIUS = { classic: 16, flat: 7, round: 21 }
+
+// Settings categories shown on the main settings screen. Each opens its own
+// sub-screen; existing groups are tagged with data-section to match these ids.
+const SETTINGS_SECTIONS = [
+  { id: 'account', name: 'Аккаунт', icon: 'user', sub: 'Имя, почта, вход' },
+  { id: 'appearance', name: 'Внешний вид', icon: 'palette', sub: 'Темы, обои, шрифт' },
+  { id: 'notifications', name: 'Уведомления', icon: 'bell', sub: 'Звук и шторка' },
+  { id: 'chats', name: 'Чаты и сообщения', icon: 'chat', sub: 'Расшифровка и перевод' },
+  { id: 'security', name: 'Приватность и безопасность', icon: 'shield', sub: 'Код, пароль, сеансы' },
+  { id: 'data', name: 'Данные и медиа', icon: 'cloud', sub: 'Кеш и бэкапы' },
+  { id: 'more', name: 'Дополнительно', icon: 'settings', sub: 'Обновления и создатель' }
+]
 
 const lightenHex = (hex, p = 0.2) => {
   const h = String(hex || '').replace('#', '')
@@ -2184,6 +2200,13 @@ export default function App() {
     } catch {}
   }
   const [themeDraft, setThemeDraft] = useState(null)
+  const openSettingsPage = (id) => {
+    setSettingsPage(id)
+    requestAnimationFrame(() => {
+      const el = document.querySelector('.sheet')
+      if (el) el.scrollTop = 0
+    })
+  }
   const openThemeEditor = (theme) => {
     const acc = /^#[0-9a-f]{6}$/i.test(db.accent || '')
       ? { a: db.accent, b: lightenHex(db.accent, 0.22) }
@@ -2226,6 +2249,8 @@ export default function App() {
   }
   const [activeId, setActiveId] = useState(null)
   const [modal, setModal] = useState(null)
+  // Settings are split into Telegram-style sub-screens; null means the main list.
+  const [settingsPage, setSettingsPage] = useState(null)
   const [draft, setDraft] = useState('')
   const [toast, setToast] = useState('')
   const [online, setOnline] = useState(false)
@@ -7113,7 +7138,7 @@ export default function App() {
           <header className="top">
             <div className="brand"><span className="dot" data-on={online ? '1' : ''} /> CornGram</div>
             <div className="top-actions">
-              <button className="icon" onClick={() => setModal('settings')} title="Настройки"><Icon name="settings" size={21} /></button>
+              <button className="icon" onClick={() => { setSettingsPage(null); setModal('settings') }} title="Настройки"><Icon name="settings" size={21} /></button>
               <button className="avatar-btn" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}><Avatar av={db.avatar} name={db.name} size={38} sk={db.sk} /></button>
             </div>
           </header>
@@ -7854,14 +7879,41 @@ export default function App() {
 
             {modal === 'settings' && (
               <>
-                <h3>Настройки</h3>
-                <div className="settings-group">
+                <div className="sheet-head-row">
+                  {settingsPage ? (
+                    <button className="icon sheet-back" onClick={() => openSettingsPage(null)} title="Назад"><Icon name="back" size={20} /></button>
+                  ) : null}
+                  <h3>{settingsPage ? ((SETTINGS_SECTIONS.find((x) => x.id === settingsPage) || {}).name || 'Настройки') : 'Настройки'}</h3>
+                </div>
+                <div className="settings-pages" data-page={settingsPage || 'main'}>
+                  {!settingsPage && (
+                    <>
+                      <button className="settings-profile" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>
+                        <Avatar av={db.avatar} name={db.name} size={52} sk={db.sk} />
+                        <span className="sp-meta">
+                          <b>{db.name || 'Без имени'}</b>
+                          <span className="muted small">{db.username ? '@' + db.username : (db.login || 'аккаунт')}</span>
+                        </span>
+                        <Icon name="chevron-down" size={18} style={{ transform: 'rotate(-90deg)' }} />
+                      </button>
+                      <div className="settings-nav">
+                        {SETTINGS_SECTIONS.map((sct) => (
+                          <button key={sct.id} className="settings-nav-row" onClick={() => openSettingsPage(sct.id)}>
+                            <span className="sn-icon"><Icon name={sct.icon} size={20} /></span>
+                            <span className="sn-meta"><b>{sct.name}</b><span className="muted small">{sct.sub}</span></span>
+                            <span className="sn-arrow"><Icon name="chevron-down" size={18} style={{ transform: 'rotate(-90deg)' }} /></span>
+                          </button>
+                        ))}
+                      </div>
+                    </>
+                  )}
+                <div className="settings-group" data-section="account">
                   <div className="settings-title">Профиль</div>
                   <button className="settings-row" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>
                     <span>Имя, аватар, @username</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
                 </div>
-                <div className="settings-group">
+                <div className="settings-group" data-section="account">
                   <div className="settings-title">Аккаунт</div>
                   <div className="settings-row"><span>Логин</span><span className="settings-value">{db.login || 'не задан'}</span></div>
                   <div className="settings-row"><span>Почта</span><span className="settings-value">{db.email || 'не задана'}</span></div>
@@ -7871,20 +7923,14 @@ export default function App() {
                   <button className="settings-row" onClick={db.tg ? unlinkTelegram : linkTelegram}>
                     <span>Telegram для кодов</span><span className="settings-value">{db.tg ? 'привязан' : 'привязать'}</span>
                   </button>
-                  <button className="settings-row" onClick={toggleOtp}>
-                    <span>Код при входе</span><span className="settings-value">{db.otp ? 'вкл' : 'выкл'}</span>
-                  </button>
-                  <button className="settings-row" onClick={testEmail}>
-                    <span>Отправить тестовый код</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
-                  </button>
-                  <button className="settings-row" onClick={() => testPush('message')}>
-                    <span>Отправить тестовый пуш</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
-                  </button>
-                  <button className="settings-row" onClick={() => testPush('call')}>
-                    <span>Проверить звонок в шторке</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
-                  </button>
                   <button className="settings-row" onClick={() => { copy('https://ms-proxy.kirkic1.workers.dev/'); flash('Ссылка на приложение скопирована — отправь её другу'); }}>
                     <span>Пригласить в CornGram</span><span className="settings-value">ссылка</span>
+                  </button>
+                </div>
+                <div className="settings-group" data-section="security">
+                  <div className="settings-title">Вход и безопасность</div>
+                  <button className="settings-row" onClick={toggleOtp}>
+                    <span>Код при входе</span><span className="settings-value">{db.otp ? 'вкл' : 'выкл'}</span>
                   </button>
                   {!db.login ? (
                     <button className="settings-row" onClick={() => { setLoginInput(''); setPassInput(''); setModal('bind') }}>
@@ -7895,14 +7941,17 @@ export default function App() {
                       <span>Сменить пароль</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                     </button>
                   )}
+                  <button className="settings-row" onClick={testEmail}>
+                    <span>Отправить тестовый код</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
+                  </button>
                 </div>
-                <div className="settings-group">
+                <div className="settings-group" data-section="security">
                   <div className="settings-title">Устройства</div>
                   <button className="settings-row" onClick={() => { setSessions([]); setModal('sessions'); loadSessions() }}>
                     <span>Активные сеансы</span><span className="settings-value">смотреть</span>
                   </button>
                 </div>
-                <div className="settings-group">
+                <div className="settings-group" data-section="appearance">
                   <div className="settings-title">Оформление</div>
                   <div className="theme-grid">
                     {THEMES.map((t) => (
@@ -7990,7 +8039,7 @@ export default function App() {
                     <span>Сбросить оформление</span><span className="settings-value">по умолчанию</span>
                   </button>
                 </div>
-                <div className="settings-group">
+                <div className="settings-group" data-section="notifications">
                   <div className="settings-title">Звук и уведомления</div>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, sound: s.sound === false }))}>
                     <span>Звук</span><span className="settings-value">{db.sound === false ? 'выкл' : 'вкл'}</span>
@@ -7998,19 +8047,25 @@ export default function App() {
                   <button className="settings-row" onClick={enableNotifications}>
                     <span>Системные уведомления</span><span className="settings-value">{notifGranted ? 'вкл' : 'включить'}</span>
                   </button>
-                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, transcribe: s.transcribe === false }))}>
-                    <span>Расшифровка голосовых</span><span className="settings-value">{db.transcribe === false ? 'выкл' : 'вкл'}</span>
-                  </button>
                   {Capacitor.isNativePlatform() && (
                     <button className="settings-row" onClick={toggleSchedNotif}>
                       <span>Расписание в шторке</span><span className="settings-value">{schedNotif ? 'вкл' : 'выкл'}</span>
                     </button>
                   )}
+                  <button className="settings-row" onClick={() => testPush('message')}>
+                    <span>Отправить тестовый пуш</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
+                  </button>
+                  <button className="settings-row" onClick={() => testPush('call')}>
+                    <span>Проверить звонок в шторке</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
+                  </button>
                 </div>
-                <div className="settings-group">
-                  <div className="settings-title">Перевод сообщений</div>
+                <div className="settings-group" data-section="chats">
+                  <div className="settings-title">Чаты и сообщения</div>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, transcribe: s.transcribe === false }))}>
+                    <span>Расшифровка голосовых</span><span className="settings-value">{db.transcribe === false ? 'выкл' : 'вкл'}</span>
+                  </button>
                   <div className="settings-row">
-                    <span>Переводить на</span><span className="settings-value">{(TRANS_LANGS.find((l) => l[0] === (db.translateTo || 'ru')) || TRANS_LANGS[0])[1]}</span>
+                    <span>Переводить сообщения на</span><span className="settings-value">{(TRANS_LANGS.find((l) => l[0] === (db.translateTo || 'ru')) || TRANS_LANGS[0])[1]}</span>
                   </div>
                   <div className="lang-chips">
                     {TRANS_LANGS.map(([code, name]) => (
@@ -8018,22 +8073,13 @@ export default function App() {
                     ))}
                   </div>
                 </div>
-                <div className="settings-group">
+                <div className="settings-group" data-section="data">
                   <div className="settings-title">Данные</div>
                   <button className="settings-row" onClick={clearMediaCache}>
                     <span>Очистить кеш медиа</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
-                  <div className="settings-row">
-                    <span>Версия</span><span className="settings-value">{typeof __BUILD_TIME__ !== 'undefined' ? new Date(__BUILD_TIME__).toLocaleString('ru-RU') : '—'}{(typeof __BUILD_SHA__ !== 'undefined' && __BUILD_SHA__) ? ' · ' + __BUILD_SHA__.slice(0, 7) : ''}</span>
-                  </div>
-                  <button className="settings-row" onClick={() => checkUpdate(true)}>
-                    <span>Проверить обновление</span><span className="settings-arrow"><Icon name="arrow-down" size={16} /></span>
-                  </button>
-                  <button className="settings-row" onClick={openChangelog}>
-                    <span>Журнал обновлений</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
-                  </button>
                 </div>
-                <div className="settings-group">
+                <div className="settings-group" data-section="data">
                   <div className="settings-title">Хранилище на телефоне</div>
                   <p className="muted small">Резервные копии и медиа (фото, голосовые, файлы до 12 МБ) хранятся на телефоне-сервере в зашифрованном виде. Вводить ничего не нужно.</p>
                   <button className="settings-row" onClick={checkPhone}><span>Проверить связь</span><span className="settings-value">{phoneBusy ? '…' : 'тест'}</span></button>
@@ -8054,14 +8100,27 @@ export default function App() {
                       ))
                   )}
                 </div>
+                <div className="settings-group" data-section="more">
+                  <div className="settings-title">Приложение</div>
+                  <div className="settings-row">
+                    <span>Версия</span><span className="settings-value">{typeof __BUILD_TIME__ !== 'undefined' ? new Date(__BUILD_TIME__).toLocaleString('ru-RU') : '—'}{(typeof __BUILD_SHA__ !== 'undefined' && __BUILD_SHA__) ? ' · ' + __BUILD_SHA__.slice(0, 7) : ''}</span>
+                  </div>
+                  <button className="settings-row" onClick={() => checkUpdate(true)}>
+                    <span>Проверить обновление</span><span className="settings-arrow"><Icon name="arrow-down" size={16} /></span>
+                  </button>
+                  <button className="settings-row" onClick={openChangelog}>
+                    <span>Журнал обновлений</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
+                  </button>
+                </div>
                 {pub === CREATOR && (
-                  <div className="settings-group">
+                  <div className="settings-group" data-section="more">
                     <div className="settings-title">Создатель</div>
                     <button className="settings-row" onClick={() => { setRatingEdits({}); setModal('creatorRatings') }}>
                       <span>Рейтинг шахмат</span><span className="settings-value">изменить</span>
                     </button>
                   </div>
                 )}
+                </div>
               </>
             )}
 
@@ -8117,8 +8176,15 @@ export default function App() {
                 <label className="te-field">
                   <span>{label}</span>
                   <span className="te-color">
-                    <input type="color" value={themeDraft[key] || '#000000'} onChange={(e) => setThemeDraft((d) => ({ ...d, [key]: e.target.value }))} />
-                    <code>{themeDraft[key]}</code>
+                    <input type="color" value={/^#[0-9a-f]{6}$/i.test(themeDraft[key] || '') ? themeDraft[key] : '#000000'} onChange={(e) => setThemeDraft((d) => ({ ...d, [key]: e.target.value }))} />
+                    <input
+                      className="te-hex"
+                      value={themeDraft[key] || ''}
+                      maxLength={7}
+                      spellCheck={false}
+                      onChange={(e) => setThemeDraft((d) => ({ ...d, [key]: e.target.value.startsWith('#') ? e.target.value : '#' + e.target.value }))}
+                      onBlur={() => setThemeDraft((d) => ({ ...d, [key]: /^#[0-9a-f]{6}$/i.test(d[key] || '') ? d[key].toLowerCase() : '#000000' }))}
+                    />
                   </span>
                 </label>
               )
