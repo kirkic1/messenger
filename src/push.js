@@ -113,7 +113,15 @@ export async function sendPush(skHex, to, payload) {
     await fetch(target, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: authHeader(target, 'POST', skHex) },
-      body: JSON.stringify({ to, title: payload.title || '', body: payload.body || '', chatId: payload.chatId || '', tag: payload.tag || '' })
+      body: JSON.stringify({
+        to,
+        title: payload.title || '',
+        body: payload.body || '',
+        chatId: payload.chatId || '',
+        tag: payload.tag || '',
+        type: payload.type || (payload.tag === 'call' ? 'call' : 'message'),
+        video: payload.video ? '1' : ''
+      })
     })
   } catch {}
 }

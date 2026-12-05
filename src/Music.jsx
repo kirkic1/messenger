@@ -3,6 +3,9 @@ import Hls from 'hls.js'
 import Icon from './Icons'
 import { WORKER } from './push'
 import { saveDownload, listDownloads, getDownloadBlob, removeDownload } from './musicStore'
+import { Capacitor, registerPlugin } from '@capacitor/core'
+
+const Notif = registerPlugin('Notif')
 
 const fmt = (s) => {
   s = Math.max(0, Math.floor(s || 0))
@@ -153,6 +156,52 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
       a.removeEventListener('pause', onPause)
       a.removeEventListener('error', onErr)
     }
+  }, [])
+
+  // Mirror the player into the Android shade. The WebView keeps playing, the
+  // service only shows controls and forwards taps back as msAction events.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    if (!cur) { try { Notif.mediaStop().catch(() => {}) } catch {} ; return }
+    const a = audioRef.current
+    try {
+      Notif.mediaUpdate({
+        title: cur.title || cur.name || '',
+        artist: cur.author || cur.artist || '',
+        playing,
+        position: Math.round((a?.currentTime || 0) * 1000),
+        duration: Math.round((a?.duration || dur || 0) * 1000)
+      }).catch(() => {})
+    } catch {}
+  }, [cur && cur.id, playing, dur])
+
+  useEffect(() => {
+    const onAction = (e) => {
+      try {
+        const raw = e && e.detail !== undefined ? e.detail : e && e.data
+        const d = typeof raw === 'string' ? JSON.parse(raw) : (raw || {})
+        const a = audioRef.current
+        if (!a) return
+        if (d.action === 'media_play_pause') {
+          if (a.paused) a.play().catch(() => {}); else a.pause()
+        } else if (d.action === 'media_next') goNext()
+        else if (d.action === 'media_prev') goPrev()
+        else if (d.action === 'media_stop') {
+          a.pause()
+          try { Notif.mediaStop().catch(() => {}) } catch {}
+        } else if (d.action === 'media_seek') {
+          const s = Number(d.text)
+          if (isFinite(s) && s >= 0) a.currentTime = s / 1000
+        }
+      } catch {}
+    }
+    window.addEventListener('msAction', onAction)
+    return () => window.removeEventListener('msAction', onAction)
+  }, [])
+
+  useEffect(() => () => {
+    if (!Capacitor.isNativePlatform()) return
+    try { Notif.mediaStop().catch(() => {}) } catch {}
   }, [])
 
   async function getLocalUrl(id) {

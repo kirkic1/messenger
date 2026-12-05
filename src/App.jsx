@@ -18,6 +18,7 @@ import { App as CapApp } from '@capacitor/app'
 const Perms = registerPlugin('Perms')
 const NativeGallery = registerPlugin('Gallery')
 const HomeWidget = registerPlugin('Widget')
+const Notif = registerPlugin('Notif')
 
 const STICKERS = ['😀', '😂', '🥰', '😎', '🤔', '😴', '🤯', '😭', '😡', '🥳', '🔥', '❤️', '👍', '👎', '🎉', '🐱', '🐶', '🦊', '🐻', '🍕', '☕', '⚽', '🎮', '💯', '🤝', '🙏', '💪', '✨', '💩', '🤡']
 
@@ -465,13 +466,15 @@ function nameHue(name) {  const s = String(name || '?')
 
 function Avatar({ av, name, size = 48, sk }) {
   const [url, setUrl] = useState('')
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (!av?.path || !sk) { setUrl(''); return }
     let dead = false
     mediaUrl(av, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => {})
     return () => { dead = true }
-  }, [av?.path, sk])
-  if (url) return <img className="ava-img" style={{ width: size, height: size }} src={url} alt="" />
+  }, [av?.path, sk, attempt])
+  if (url) return <img className="ava-img" style={{ width: size, height: size }} src={url} alt=""
+    onError={() => { setUrl(''); if (attempt < 1) setTimeout(() => setAttempt((n) => n + 1), 400) }} />
   const hue = nameHue(name)
   return (
     <div
@@ -2026,6 +2029,7 @@ export default function App() {
   const remoteStreamRef = useRef(null)
   const callRef = useRef(null)
   const incomingRef = useRef(null)
+  const pendingAcceptRef = useRef('')
   const backRef = useRef(null)
   const callIdRef = useRef('')
   const endedCallsRef = useRef(new Map())
@@ -2067,6 +2071,7 @@ export default function App() {
   const pub = db.sk ? getPublicKey(hexToBytes(db.sk)) : null
   const active = db.chats.find((c) => c.id === activeId) || null
   const chatsKey = db.chats.map((c) => c.id).join('|')
+  const mutedIds = (db.chats || []).filter((c) => c.muted).map((c) => c.id).join(',')
   callRef.current = call
   incomingRef.current = incoming
 
@@ -3134,6 +3139,9 @@ export default function App() {
 
   function showNotify(chatId, payload) {
     try {
+      // On Android the Firebase service draws the rich notification (with
+      // inline reply). The WebView cannot show system notifications anyway.
+      if (Capacitor.isNativePlatform()) return
       if (activeRef.current === chatId && document.visibilityState === 'visible') return
       if (!('Notification' in window) || Notification.permission !== 'granted') return
       const chat = dbRef.current.chats.find((c) => c.id === chatId)
@@ -3648,6 +3656,57 @@ export default function App() {
     cleanupCall()
   }
 
+  // Actions that come from the shade notification, possibly before the chat is
+  // open. They must work with a chatId instead of the active chat.
+  function acceptByChat(chatId) {
+    const inc = incoming
+    if (inc && (!chatId || dmId(inc.peer) === chatId)) { acceptCall(); return }
+    if (chatId) {
+      pendingAcceptRef.current = chatId
+      openChat(chatId)
+      setNetTick((t) => t + 1)
+    }
+  }
+
+  function declineByChat(chatId) {
+    const inc = incoming
+    if (inc && (!chatId || dmId(inc.peer) === chatId)) { declineCall(); return }
+    if (call && (!chatId || dmId(call.peer) === chatId)) { endCall(); return }
+    const chat = chatId ? dbRef.current.chats.find((c) => c.id === chatId) : null
+    if (chat && chat.peer) sendSignal(chat.peer, { t: 'decline', cid: callIdRef.current || '' })
+    cleanupCall()
+  }
+
+  function markChatRead(chatId) {
+    if (!chatId) return
+    setDb((s) => ({ ...s, unread: { ...(s.unread || {}), [chatId]: 0 } }))
+    try { if (Capacitor.isNativePlatform()) Notif.cancelMessage({ chatId }).catch(() => {}) } catch {}
+    const chat = dbRef.current.chats.find((c) => c.id === chatId)
+    if (!chat || !dbRef.current.sk) return
+    const now = Date.now()
+    const list = Object.values(dbRef.current.msgs)
+      .filter((m) => m.chatId === chatId && !isControl(m))
+      .sort((a, b) => (a.at || 0) - (b.at || 0))
+    const last = list[list.length - 1]
+    sendRaw({ n: dbRef.current.name || 'Без имени', u: dbRef.current.username || '', ts: now, i: randomId(6), rd: now, rdm: last ? last.id : '' }, chat)
+  }
+
+  async function sendToChat(chatId, text) {
+    const t = String(text || '').trim()
+    const chat = dbRef.current.chats.find((c) => c.id === chatId)
+    if (!t || !chat || !dbRef.current.sk) return
+    await sendRaw({
+      n: dbRef.current.name || 'Без имени',
+      u: dbRef.current.username || '',
+      x: t,
+      ts: Date.now(),
+      i: randomId(6),
+      ...(dbRef.current.avatar ? { av: dbRef.current.avatar } : {}),
+      ...(chat.type !== 'dm' && chat.avatar ? { gav: chat.avatar } : {})
+    }, chat)
+    flash('Отправлено')
+  }
+
   function toggleMute() {
     const stream = localStreamRef.current
     if (!stream) return
@@ -3751,6 +3810,10 @@ export default function App() {
     toggleVideo: () => toggleVideo(),
     toggleMute: () => toggleMute(),
     send: (t) => send(t, []),
+    sendToChat: (chatId, t) => sendToChat(chatId, t),
+    markRead: (chatId) => markChatRead(chatId),
+    accept: (chatId) => acceptByChat(chatId),
+    decline: (chatId) => declineByChat(chatId),
     openChat: (id) => openChat(id),
     voiceStart: () => startRec(),
     voiceStop: () => stopRec()
@@ -3762,11 +3825,16 @@ export default function App() {
         const raw = e && e.detail !== undefined ? e.detail : e && e.data
         const d = typeof raw === 'string' ? JSON.parse(raw) : (raw || {})
         const a = actionsRef.current
-        if (d.action === 'accept_call') a.acceptCall()
+        if (d.action === 'accept_call') a.accept(d.chatId)
         else if (d.action === 'end_call') a.endCall()
+        else if (d.action === 'decline_call') a.decline(d.chatId)
         else if (d.action === 'toggle_video') a.toggleVideo()
         else if (d.action === 'toggle_mute') a.toggleMute()
-        else if (d.action === 'send' && d.text) a.send(d.text)
+        else if (d.action === 'send' && d.text) {
+          if (d.chatId) { a.sendToChat(d.chatId, d.text); a.markRead(d.chatId) }
+          else a.send(d.text)
+        }
+        else if (d.action === 'mark_read' && d.chatId) a.markRead(d.chatId)
         else if (d.action === 'open_chat' && d.chatId) a.openChat(d.chatId)
         else if (d.action === 'voice_start') a.voiceStart()
         else if (d.action === 'voice_stop') a.voiceStop()
@@ -3775,6 +3843,35 @@ export default function App() {
     window.addEventListener('msAction', onAction)
     return () => window.removeEventListener('msAction', onAction)
   }, [])
+
+  // Tell the native side that the page mounted and whether it is on screen.
+  // Without this the Firebase service would show a shade notification on top
+  // of the in-app banner, and inline-reply actions would be lost.
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    try { Notif.ready().catch(() => {}) } catch {}
+    const sync = () => {
+      try { Notif.setVisible({ visible: document.visibilityState === 'visible' }).catch(() => {}) } catch {}
+    }
+    sync()
+    document.addEventListener('visibilitychange', sync)
+    return () => document.removeEventListener('visibilitychange', sync)
+  }, [])
+
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    try { Notif.setMuted({ ids: mutedIds ? mutedIds.split(',') : [], all: db.notify === false }).catch(() => {}) } catch {}
+  }, [mutedIds, db.notify])
+
+  // Accept an incoming call from the shade notification once its offer arrives.
+  useEffect(() => {
+    const want = pendingAcceptRef.current
+    if (!want || !incoming) return
+    if (dmId(incoming.peer) !== want) return
+    pendingAcceptRef.current = ''
+    const t = setTimeout(() => { try { acceptCall() } catch {} }, 350)
+    return () => clearTimeout(t)
+  }, [incoming])
 
   function flash(msg) { setToast(msg) }
 
@@ -4438,11 +4535,20 @@ export default function App() {
     flash('Чат добавлен')
   }
 
-  function startDm(peer, name) {
+  function startDm(peer, name, av) {
     if (!peer || peer === pub) return flash('Это ты')
     const chatId = dmId(peer)
-    const chat = { id: chatId, type: 'dm', peer, name: name || short(peer), ts: Date.now() }
-    setDb((s) => (s.chats.some((c) => c.id === chatId) ? s : { ...s, chats: [chat, ...s.chats] }))
+    setDb((s) => {
+      const avatars = av ? { ...(s.avatars || {}), [peer]: av } : (s.avatars || {})
+      if (s.chats.some((c) => c.id === chatId)) {
+        const chats = s.chats.map((c) => (c.id === chatId
+          ? { ...c, avatar: c.avatar || av || null, name: c.name || name || short(peer) }
+          : c))
+        return { ...s, avatars, chats }
+      }
+      const chat = { id: chatId, type: 'dm', peer, name: name || short(peer), avatar: av || null, ts: Date.now() }
+      return { ...s, avatars, chats: [chat, ...s.chats] }
+    })
     setActiveId(chatId)
     setView('chat')
     setModal(null)
@@ -4450,6 +4556,7 @@ export default function App() {
 
   function openChat(id) {
     if (!id) return
+    try { if (Capacitor.isNativePlatform()) Notif.cancelMessage({ chatId: id }).catch(() => {}) } catch {}
     if (!dbRef.current.chats.some((c) => c.id === id)) { pendingOpenRef.current = id; setView('list'); setModal(null); return }
     sfx('open')
     setActiveId(id)
@@ -5429,7 +5536,7 @@ export default function App() {
       } catch {
         setBusy('')
         flash('Не удалось скачать — открываю страницу загрузки')
-        openExternal('https://ms-storage.pages.dev/download')
+        openExternal(WORKER + '/download')
         return
       }
     }
@@ -5711,7 +5818,8 @@ export default function App() {
 
   function openUser(pubkey, name) {
     const info = peerInfo.get(pubkey) || {}
-    setProfileUser({ pub: pubkey, name: info.name || name || short(pubkey), username: info.username || '' })
+    const av = (dbRef.current.avatars || {})[pubkey] || info.av || null
+    setProfileUser({ pub: pubkey, name: info.name || name || short(pubkey), username: info.username || '', av })
     setModal('user')
   }
 
@@ -6112,10 +6220,64 @@ export default function App() {
     for (const x of msgsList) {
       if (!x.pub || x.pub === pub) continue
       const prev = m.get(x.pub) || {}
-      m.set(x.pub, { name: x.n || prev.name || short(x.pub), username: x.u || prev.username || '' })
+      m.set(x.pub, { name: x.n || prev.name || short(x.pub), username: x.u || prev.username || '', av: x.av || prev.av || null })
     }
     return m
   }, [msgsList, pub])
+
+  // Avatars for people who set one before this chat existed. Older builds only
+  // learned an avatar from a live message, so an existing chat could show
+  // initials forever. Ask the public directory (kind 1, #t msuser:name) once
+  // per peer and keep the newest avatar.
+  const avatarTriedRef = useRef(new Set())
+  useEffect(() => {
+    if (!pub || !db.sk) return
+    const avatars = dbRef.current.avatars || {}
+    const byUser = new Map()
+    for (const x of Object.values(dbRef.current.msgs)) {
+      if (!x.pub || x.pub === pub || !x.u) continue
+      if ((avatars[x.pub] || {}).path) continue
+      const u = String(x.u).toLowerCase()
+      if (!/^[a-z0-9_]{3,20}$/.test(u)) continue
+      if (avatarTriedRef.current.has(x.pub) || byUser.has(u)) continue
+      byUser.set(u, x.pub)
+      if (byUser.size >= 20) break
+    }
+    if (!byUser.size) return
+    const newest = new Map()
+    let sub = null
+    try {
+      sub = pool.subscribeMany(activeRelays(), {
+        kinds: [1],
+        '#t': [...byUser.keys()].map((u) => 'msuser:' + u),
+        limit: 300
+      }, {
+        onevent: (e) => {
+          try {
+            const c = JSON.parse(e.content || '{}')
+            const av = c.av
+            if (!av || !av.path) return
+            const p = byUser.get(String(c.u || '').toLowerCase())
+            if (!p || p !== e.pubkey) return
+            if ((newest.get(p) || 0) > e.created_at) return
+            newest.set(p, e.created_at)
+            avatarTriedRef.current.add(p)
+            setDb((s) => {
+              const cur = (s.avatars || {})[p]
+              if (cur && cur.path === av.path) return s
+              return {
+                ...s,
+                avatars: { ...(s.avatars || {}), [p]: av },
+                chats: s.chats.map((ch) => (ch.type === 'dm' && ch.peer === p ? { ...ch, avatar: av } : ch))
+              }
+            })
+          } catch {}
+        }
+      })
+    } catch {}
+    const t = setTimeout(() => { try { if (sub) sub.close() } catch {} }, 7000)
+    return () => { clearTimeout(t); try { if (sub) sub.close() } catch {} }
+  }, [chatsKey, pub, db.sk])
 
   const games = useMemo(() => Object.values(db.games || {}), [db.games])
   const listGames = games.filter((g) => (g.type || 'chess') === gameKind)
@@ -6194,7 +6356,7 @@ export default function App() {
         onTouchMove={() => clearTimeout(lpRef.current)}
         onClick={() => { if (suppressClickRef.current) { suppressClickRef.current = false; return } openChat(c.id) }}
       >
-        <Avatar av={isDm(c) ? db.avatars[c.peer] : (c.avatar || db.avatars[avPubByChat.get(c.id)])} name={c.name} sk={db.sk} />
+        <Avatar av={isDm(c) ? (db.avatars[c.peer] || c.avatar) : (c.avatar || db.avatars[avPubByChat.get(c.id)])} name={c.name} sk={db.sk} />
         <div className="chat-meta">
           <div className="chat-name">
             {c.pinned ? <Icon name="pin" size={13} className="pin-mini" /> : null}{c.name}
@@ -6500,14 +6662,18 @@ export default function App() {
             )
           ) : tab === 'weather' ? (
             <Weather />
-          ) : (
+          ) : null}
+
+          {/* Keep the player mounted on every tab: unmounting it stopped the
+              <audio> element and the music died when switching tabs. */}
+          <div style={{ display: tab === 'music' ? 'contents' : 'none' }}>
             <Music
               playlists={db.music}
               onPlaylists={(v) => setDb((s) => ({ ...s, music: typeof v === 'function' ? v(s.music || []) : v }))}
               likes={db.musicLikes}
               onLikes={(v) => setDb((s) => ({ ...s, musicLikes: typeof v === 'function' ? v(s.musicLikes || []) : v }))}
             />
-          )}
+          </div>
 
           <nav className="tabbar">
             <button className={tab === 'chats' ? 'on' : ''} onClick={() => setTab('chats')}><Icon name="chat" size={22} /> Чаты</button>
@@ -6524,7 +6690,7 @@ export default function App() {
           <header className="top">
             <button className="icon" aria-label="Назад" onClick={() => { sfx('close'); persistDraft(draft); setView('list'); setActiveId(null); setDraft(''); setPending([]); setReplyTo(null); setEditing(null) }}><Icon name="back" size={22} /></button>
             <div className="chat-title" onClick={() => { if (isDm(active)) openUser(active.peer, active.name); else { setChatName(active.name); setModal(active.type === 'saved' ? 'chatsaved' : 'chat') } }}>
-              <Avatar av={isDm(active) ? db.avatars[active.peer] : active.avatar} name={active.name} size={34} sk={db.sk} />
+              <Avatar av={isDm(active) ? (db.avatars[active.peer] || active.avatar) : active.avatar} name={active.name} size={34} sk={db.sk} />
               <div className="chat-title-text">
                 <div className="chat-title-name">{active.name}</div>
                 <div className="muted small">
@@ -6906,7 +7072,7 @@ export default function App() {
                       {searchResult.name}
                       <div className="muted small">@{searchResult.username}</div>
                     </div>
-                    <button className="btn tiny" onClick={() => startDm(searchResult.pub, searchResult.name)}>Написать</button>
+                    <button className="btn tiny" onClick={() => startDm(searchResult.pub, searchResult.name, searchResult.av)}>Написать</button>
                   </div>
                 )}
                 <p className="muted small">Поиск идёт несколько секунд: запрос уходит на несколько серверов.</p>
@@ -6916,15 +7082,15 @@ export default function App() {
             {modal === 'user' && profileUser && (
               <>
                 <div className="profile-row">
-                  <Avatar av={db.avatars[profileUser.pub]} name={profileUser.name} size={72} sk={db.sk} />
+                  <Avatar av={db.avatars[profileUser.pub] || profileUser.av} name={profileUser.name} size={72} sk={db.sk} />
                   <div>
                     <div className="profile-name">{profileUser.name}</div>
                     <div className="muted small">{profileUser.username ? '@' + profileUser.username : short(profileUser.pub)}</div>
                   </div>
                 </div>
-                <button className="btn wide" onClick={() => { startDm(profileUser.pub, profileUser.name); setModal(null) }}>Написать</button>
-                <button className="btn ghost wide" onClick={() => { startDm(profileUser.pub, profileUser.name); startCall(false, profileUser.pub, profileUser.name); setModal(null) }}>Позвонить</button>
-                <button className="btn ghost wide" onClick={() => { startDm(profileUser.pub, profileUser.name); startCall(true, profileUser.pub, profileUser.name); setModal(null) }}>Видеозвонок</button>
+                <button className="btn wide" onClick={() => { startDm(profileUser.pub, profileUser.name, profileUser.av); setModal(null) }}>Написать</button>
+                <button className="btn ghost wide" onClick={() => { startDm(profileUser.pub, profileUser.name, profileUser.av); startCall(false, profileUser.pub, profileUser.name); setModal(null) }}>Позвонить</button>
+                <button className="btn ghost wide" onClick={() => { startDm(profileUser.pub, profileUser.name, profileUser.av); startCall(true, profileUser.pub, profileUser.name); setModal(null) }}>Видеозвонок</button>
                 <button className="btn ghost wide" onClick={() => { toggleBlock(profileUser.pub) }}>{(db.blocked || []).includes(profileUser.pub) ? '🔓 Разблокировать' : '🚫 Заблокировать'}</button>
               </>
             )}
@@ -6947,7 +7113,7 @@ export default function App() {
                 <div className="members">
                   {db.chats.filter((c) => c.id !== activeId).map((c) => (
                     <button key={c.id} className="member-row fwd-row" onClick={() => { forwardMsg(c); setModal(null) }}>
-                      <Avatar av={isDm(c) ? db.avatars[c.peer] : null} name={c.name} size={34} sk={db.sk} />
+                      <Avatar av={isDm(c) ? (db.avatars[c.peer] || c.avatar) : null} name={c.name} size={34} sk={db.sk} />
                       <span className="member-name">{c.name}</span>
                     </button>
                   ))}

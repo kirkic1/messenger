@@ -847,7 +847,7 @@ export default {
       const APP_URL = 'https://ms-web.kirkic1.workers.dev'
       // Two mirrors on purpose: workers.dev and pages.dev are blocked by
       // different Russian ISPs, so at least one link always opens.
-      const DOWNLOAD_URL = 'https://ms-storage.pages.dev/download'
+      const DOWNLOAD_URL = 'https://ms-proxy.kirkic1.workers.dev/download'
       const DOWNLOAD_MIRROR = 'https://ms-proxy.kirkic1.workers.dev/download'
       const menu = {
         keyboard: [
@@ -1696,7 +1696,9 @@ export default {
           title: String(body.title || '').slice(0, 80),
           body: String(body.body || '').slice(0, 160),
           chatId: String(body.chatId || ''),
-          tag: String(body.tag || '')
+          tag: String(body.tag || ''),
+          type: String(body.type || (body.tag === 'call' ? 'call' : 'message')),
+          video: String(body.video || '')
         },
         options: { ttl: 3600, urgency: 'high' }
       }
@@ -1737,9 +1739,17 @@ export default {
                   body: JSON.stringify({
                     message: {
                       token,
+                      // Keep a normal notification payload so builds without
+                      // the native service still show a system notification.
+                      // Extra data fields are used by the rich service later.
                       notification: { title: message.data.title, body: message.data.body },
-                      data: { chatId: String(message.data.chatId || '') },
-                      android: { priority: 'high', notification: { sound: 'default' } }
+                      data: {
+                        chatId: message.data.chatId,
+                        tag: message.data.tag,
+                        type: message.data.type,
+                        video: message.data.video
+                      },
+                      android: { priority: 'high', ttl: '3600s', notification: { sound: 'default' } }
                     }
                   })
                 })
