@@ -110,7 +110,7 @@ public final class CornNotifs {
 
         // Schedule stays in the shade all day. Silent, low priority, public on
         // the lock screen: you can read it without unlocking the phone.
-        NotificationChannel sched = new NotificationChannel(CH_SCHED, "Расписание", NotificationManager.IMPORTANCE_DEFAULT);
+        NotificationChannel sched = new NotificationChannel(CH_SCHED, "Расписание", NotificationManager.IMPORTANCE_LOW);
         sched.setDescription("Расписание на сегодня в шторке");
         sched.setShowBadge(false);
         sched.setSound(null, null);
@@ -316,7 +316,7 @@ public final class CornNotifs {
                     String time = s.split(" · ")[0];
                     text = (curIdx >= 0 ? "Сейчас" : "Далее") + (time.isEmpty() ? "" : " " + time + ":") + " " + t;
                 } else {
-                    text = "На сегодня пар нет";
+                    text = "Пары на сегодня закончились";
                 }
                 big = sb.toString();
             }

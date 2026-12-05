@@ -450,6 +450,18 @@ export default {
       return new Response(request.method === 'HEAD' ? null : r.body, { status: r.status, headers: h })
     }
 
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/changelog.json') {
+      const r = await readAsset(env, url.origin, '/changelog.json', request.method)
+      if (r) {
+        const h = new Headers(r.headers)
+        h.set('Content-Type', 'application/json; charset=utf-8')
+        h.set('Access-Control-Allow-Origin', '*')
+        h.set('Cache-Control', 'public, max-age=300')
+        return new Response(request.method === 'HEAD' ? null : r.body, { status: r.status, headers: h })
+      }
+      return json({ items: [] })
+    }
+
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/latest') {
       // Bundled release metadata first — no external network on the hot path.
       const avr = await readAsset(env, url.origin, '/version.txt')

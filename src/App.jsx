@@ -31,6 +31,58 @@ const lsSetJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) }
 const SCHED_NOTIF_KEY = 'ms.schedNotif'
 const schedNotifEnabled = () => { try { return localStorage.getItem(SCHED_NOTIF_KEY) === '1' } catch { return false } }
 
+// Release notes shown in Settings → Журнал обновлений. The app also tries to
+// load /changelog.json, so future releases can update this without a rebuild.
+const CHANGELOG = [
+  {
+    v: '1.0.253', d: '6 декабря 2026',
+    items: [
+      'Журнал обновлений в настройках',
+      'Мелкие исправления интерфейса и стабильности'
+    ]
+  },
+  {
+    v: '1.0.252', d: '6 декабря 2026',
+    items: [
+      'Расписание в шторке: тихая плашка на заблокированном экране, по умолчанию выключена',
+      'Работа без VPN: повтор отправки сообщений и ходов игр, защита от зависания фото',
+      'ИИ повторяет запрос при обрыве сети',
+      'Звонки: STUN-серверы, доступные в РФ без VPN'
+    ]
+  },
+  {
+    v: '1.0.251', d: '5 декабря 2026',
+    items: [
+      'Обновление APK: проверка размера и целостности файла, повтор загрузки',
+      'Нижняя плашка больше не перекрывает поле ввода, плеер и навигацию',
+      'Настоящая иконка CornGram на странице скачивания',
+      'Обложка трека в уведомлении плеера'
+    ]
+  },
+  {
+    v: '1.0.250', d: 'декабрь 2026',
+    items: [
+      'Расширенные уведомления: ответ и «прочитано» из шторки, входящий звонок с кнопками',
+      'Аватарки видны в поиске по @username и в личном чате',
+      'Тест пуша и звонка в настройках'
+    ]
+  },
+  {
+    v: '1.0.249', d: 'декабрь 2026',
+    items: [
+      'Игры: двусторонняя сверка ходов при открытии и возврате в приложение',
+      'Периодическая сверка ходов, чтобы партия не теряла состояние'
+    ]
+  },
+  {
+    v: '1.0.248', d: 'декабрь 2026',
+    items: [
+      'Исправления аватарок и ссылок',
+      'Устойчивость уведомлений при холодном старте'
+    ]
+  }
+]
+
 // Builds the text of the persistent shade notification. Kept outside React so
 // both the schedule tab and the startup effect use exactly the same wording.
 function buildScheduleNotif(groupName, data, vkChanges) {
@@ -64,7 +116,7 @@ function buildScheduleNotif(groupName, data, vkChanges) {
     ? 'На сегодня пар нет'
     : pick
       ? `${cur ? 'Сейчас' : 'Далее'} ${timeOnly}${timeOnly ? ': ' : ''}${pick.t}`.replace(/\s+/g, ' ').trim()
-      : 'На сегодня пар нет'
+      : 'Пары на сегодня закончились'
 
   const dateLabel = d.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })
   let big = dateLabel.charAt(0).toUpperCase() + dateLabel.slice(1)
@@ -925,13 +977,20 @@ function Schedule({ group, onPick }) {
     const key = 'sched.v1.' + group.id + '.' + week
     const cached = lsGetJSON(key)
     let dead = false
+    let timer = null
+    const ctrl = new AbortController()
     if (cached && Array.isArray(cached.data)) { setData(cached.data); setLoading(false); setErr('') }
     else { setLoading(true); setErr(''); setData(null) }
-    fetch(`${SCHED_API}/groups/${group.id}/schedules?week=${week}`)
+    // The public schedule API sometimes stops answering entirely. Without a
+    // timeout the tab would spin forever, so give up after 12 s and show the
+    // cached week (or a clear error when there is no cache).
+    timer = setTimeout(() => ctrl.abort(), 12000)
+    fetch(`${SCHED_API}/groups/${group.id}/schedules?week=${week}`, { signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : Promise.reject(new Error('http ' + r.status))))
-      .then((d) => { if (!dead) { const arr = Array.isArray(d) ? d : []; setData(arr); setLoading(false); lsSetJSON(key, { at: Date.now(), data: arr }) } })
-      .catch(() => { if (!dead && !(cached && cached.data)) { setErr('Не удалось загрузить расписание'); setLoading(false) } })
-    return () => { dead = true }
+      .then((d) => { if (!dead) { const arr = Array.isArray(d) ? d : []; setData(arr); setLoading(false); setErr(''); lsSetJSON(key, { at: Date.now(), data: arr }) } })
+      .catch(() => { if (!dead && !(cached && cached.data)) { setErr('Расписание сейчас недоступно. Попробуй позже.'); setLoading(false) } })
+      .finally(() => clearTimeout(timer))
+    return () => { dead = true; clearTimeout(timer); ctrl.abort() }
   }, [group && group.id, week])
 
   const normGroup = (s) => String(s || '').toUpperCase().replace(/[^A-ZА-Я0-9]/g, '')
@@ -1942,6 +2001,20 @@ export default function App() {
   const [view, setView] = useState('list')
   const [tab, setTab] = useState('chats')
   const [updateInfo, setUpdateInfo] = useState(null)
+  const [changelog, setChangelog] = useState(null)
+  async function openChangelog() {
+    setModal('changelog')
+    if (changelog) return
+    try {
+      const ctrl = new AbortController()
+      const timer = setTimeout(() => ctrl.abort(), 8000)
+      const r = await fetch(WORKER + '/changelog.json?cb=' + Date.now(), { signal: ctrl.signal })
+      clearTimeout(timer)
+      if (!r.ok) return
+      const d = await r.json()
+      if (d && Array.isArray(d.items) && d.items.length) setChangelog(d.items)
+    } catch {}
+  }
   const [activeId, setActiveId] = useState(null)
   const [modal, setModal] = useState(null)
   const [draft, setDraft] = useState('')
@@ -2084,14 +2157,21 @@ export default function App() {
   }, [schedNotif, schedTick, db.scheduleGroup && db.scheduleGroup.id])
   async function toggleSchedNotif() {
     const next = !schedNotif
-    setSchedNotif(next)
+    // Ask for the notification permission first: enabling the card while the
+    // system hides all notifications would look like a broken switch.
     if (next && Capacitor.isNativePlatform()) {
       try {
-        const cur = await Perms.notifications()
-        if (!cur || !cur.granted) await Perms.requestNotifications()
-        setSchedTick((t) => t + 1)
+        let cur = await Perms.notifications()
+        if (!cur || !cur.granted) cur = await Perms.requestNotifications()
+        if (!cur || !cur.granted) {
+          flash('Разреши уведомления в настройках Android')
+          try { await Perms.openNotificationSettings() } catch {}
+          return
+        }
       } catch {}
     }
+    setSchedNotif(next)
+    if (next) setSchedTick((t) => t + 1)
   }
   const [chessId, setChessId] = useState(null)
   const [gameKind, setGameKind] = useState('chess')
@@ -7576,6 +7656,9 @@ export default function App() {
                   <button className="settings-row" onClick={() => checkUpdate(true)}>
                     <span>Проверить обновление</span><span className="settings-arrow"><Icon name="arrow-down" size={16} /></span>
                   </button>
+                  <button className="settings-row" onClick={openChangelog}>
+                    <span>Журнал обновлений</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
+                  </button>
                 </div>
                 <div className="settings-group">
                   <div className="settings-title">Хранилище на телефоне</div>
@@ -7719,6 +7802,23 @@ export default function App() {
                 <textarea className="field mono" rows={3} placeholder="https://.../#j=..." value={joinInput} onChange={(e) => setJoinInput(e.target.value)} />
                 <button className="btn wide" onClick={joinByLink}>Войти в чат</button>
                 <button className="btn ghost wide" onClick={() => navigator.clipboard.readText().then((t) => setJoinInput(t)).catch(() => flash('Нет доступа к буферу'))}>Вставить из буфера</button>
+              </>
+            )}
+
+            {modal === 'changelog' && (
+              <>
+                <h3>Журнал обновлений</h3>
+                <p className="muted small">Что менялось в последних версиях CornGram.</p>
+                <div className="log-list">
+                  {(changelog || CHANGELOG).map((rel) => (
+                    <div className="log-release" key={rel.v}>
+                      <div className="log-head"><span className="log-ver">{rel.v}</span><span className="log-date">{rel.d}</span></div>
+                      <ul className="log-items">
+                        {(rel.items || []).map((it, i) => <li key={i}>{it}</li>)}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
               </>
             )}
 

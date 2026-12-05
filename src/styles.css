@@ -805,6 +805,15 @@ input, textarea { outline: none; }
 .swatch { width: 28px; height: 28px; border-radius: 50%; border: 2px solid transparent; transition: transform .18s var(--spring), border-color .2s; }
 .swatch.active { border-color: #fff; transform: scale(1.12); }
 .swatch:active { transform: scale(.9); }
+
+/* changelog */
+.log-list { display: flex; flex-direction: column; gap: 12px; max-height: 58vh; overflow-y: auto; padding-right: 2px; }
+.log-release { background: var(--panel2); border-radius: var(--r-sm); padding: 12px 14px; }
+.log-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 8px; }
+.log-ver { font-weight: 700; font-size: 14.5px; color: var(--accent); }
+.log-date { font-size: 12px; color: var(--muted); }
+.log-items { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; }
+.log-items li { font-size: 13.5px; line-height: 1.35; color: var(--text); }
 .profile-row { display: flex; align-items: center; gap: 14px; padding: 6px 2px 14px; }
 .profile-name { font-weight: 700; font-size: 18px; }
 .banner { background: var(--panel2); border-radius: var(--r); padding: 14px; margin-bottom: 12px; }
