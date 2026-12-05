@@ -1881,12 +1881,20 @@ export default {
 
     if (request.method === 'POST' && url.pathname === '/push/test') {
       if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
+      let kind = ''
+      try { const b = await request.json(); kind = b && b.kind ? String(b.kind) : '' } catch {}
+      const isCall = kind === 'call'
       const web = await env.PUSH_KV.get('sub:' + pub, 'json')
       const fcm = await env.PUSH_KV.get('fcm:' + pub, 'json')
       const webList = Array.isArray(web) ? web : []
       const fcmList = Array.isArray(fcm) ? fcm : []
       const out = { web: webList.length, fcm: fcmList.length, webStatus: [], fcmStatus: [] }
-      const message = { data: { title: 'Проверка', body: 'Уведомления работают', chatId: 'test', tag: 'test' }, options: { ttl: 60, urgency: 'high' } }
+      const testTitle = isCall ? 'Входящий звонок' : 'Проверка'
+      const testBody = isCall ? 'Тестовый звонок' : 'Уведомления работают'
+      const data = isCall
+        ? { title: testTitle, body: testBody, chatId: '', tag: 'test-call', type: 'call', name: testBody, video: '0', force: '1' }
+        : { title: testTitle, body: testBody, chatId: 'test', tag: 'test', type: 'message', video: '', force: '1' }
+      const message = { data: { title: testTitle, body: testBody, chatId: isCall ? '' : 'test', tag: isCall ? 'test-call' : 'test' }, options: { ttl: 60, urgency: 'high' } }
       if (webList.length && env.VAPID_PUBLIC && env.VAPID_PRIVATE) {
         const vapid = { subject: env.VAPID_SUBJECT, publicKey: env.VAPID_PUBLIC, privateKey: env.VAPID_PRIVATE }
         for (const s of webList) {
@@ -1897,21 +1905,24 @@ export default {
           } catch { out.webStatus.push('err') }
         }
       }
+      const richOff = (await env.PUSH_KV.get('fcmoff')) === '1'
+      out.rich = !richOff && (await env.PUSH_KV.get('fcmr:' + pub)) === '1'
+      out.richOff = richOff
       if (fcmList.length && env.FCM_SERVICE_ACCOUNT) {
         const access = await getFcmAccessToken(env)
         let projectId = ''
         try { projectId = JSON.parse(env.FCM_SERVICE_ACCOUNT).project_id } catch {}
         if (!access) out.fcmStatus.push('no-access')
-        const rich = (await env.PUSH_KV.get('fcmoff')) !== '1' && (await env.PUSH_KV.get('fcmr:' + pub)) === '1'
+        const rich = out.rich
         for (const t of fcmList) {
           try {
             const msg = {
               token: t,
-              data: { title: 'Проверка', body: 'Уведомления работают', chatId: 'test', tag: 'test', type: 'message', video: '', force: '1' },
+              data,
               android: { priority: 'high' }
             }
             if (!rich) {
-              msg.notification = { title: 'Проверка', body: 'Уведомления работают' }
+              msg.notification = { title: testTitle, body: testBody }
               msg.android.notification = { sound: 'default' }
             }
             const r = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {

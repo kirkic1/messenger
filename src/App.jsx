@@ -4379,14 +4379,22 @@ export default function App() {
     } catch { flash('Ошибка') }
   }
 
-  async function testPush() {
+  async function testPush(kind) {
     try {
       const target = WORKER + '/push/test'
-      const res = await fetch(target, { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) } })
+      const res = await fetch(target, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', db.sk) },
+        body: JSON.stringify({ kind: kind === 'call' ? 'call' : 'message' })
+      })
       const d = await res.json()
+      const richText = d.rich
+        ? 'включены'
+        : (d.richOff ? 'отключены на сервере (fcmoff)' : 'ещё не включены — нужна свежая сборка и один запуск')
       setDiag([
         'Веб-подписок: ' + (d.web || 0) + (d.webStatus?.length ? ' (' + d.webStatus.join(',') + ')' : ''),
         'Android (FCM): ' + (d.fcm || 0),
+        'Расширенные уведомления: ' + richText,
         'FCM-ответ: ' + ((d.fcmStatus || []).join(' | ').slice(0, 120) || '—'),
         'Токен на этом устройстве: ' + (localStorage.getItem('ms.fcmToken') ? 'есть' : 'нет'),
         'Разрешение (веб): ' + (typeof Notification !== 'undefined' ? Notification.permission : 'нет')
@@ -7348,8 +7356,11 @@ export default function App() {
                   <button className="settings-row" onClick={testEmail}>
                     <span>Отправить тестовый код</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
-                  <button className="settings-row" onClick={testPush}>
+                  <button className="settings-row" onClick={() => testPush('message')}>
                     <span>Отправить тестовый пуш</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
+                  </button>
+                  <button className="settings-row" onClick={() => testPush('call')}>
+                    <span>Проверить звонок в шторке</span><span className="settings-arrow"><Icon name="chevron-down" size={16} style={{ transform: 'rotate(-90deg)' }} /></span>
                   </button>
                   <button className="settings-row" onClick={() => { copy('https://ms-proxy.kirkic1.workers.dev/'); flash('Ссылка на приложение скопирована — отправь её другу'); }}>
                     <span>Пригласить в CornGram</span><span className="settings-value">ссылка</span>

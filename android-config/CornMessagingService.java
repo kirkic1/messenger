@@ -26,7 +26,9 @@ public class CornMessagingService extends FirebaseMessagingService {
             // Explicit test pushes must still be visible so the user can check
             // the shade without closing CornGram.
             boolean force = "1".equals(d.get("force"));
-            if (MainActivity.appVisible && !force) return;
+            // Only skip while the page is actually mounted: during a cold start
+            // the activity exists but the WebView cannot show its banner yet.
+            if (MainActivity.appVisible && MainActivity.pageReady && !force) return;
 
             if ("call".equals(type)) {
                 String name = d.get("name");
