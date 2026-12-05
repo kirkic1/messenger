@@ -302,11 +302,20 @@ try {
   let g = readFileSync(gradlePath, 'utf8')
   if (!g.includes('androidx.media:media')) {
     g = g.replace(/dependencies\s*\{/, 'dependencies {\n    implementation "androidx.media:media:1.7.0"')
-    writeFileSync(gradlePath, g)
     console.log('androidx.media dependency added')
   } else {
     console.log('androidx.media already present')
   }
+  // The push plugin keeps firebase-messaging as an internal (implementation)
+  // dependency, so the app cannot see FirebaseMessagingService at compile time.
+  // CornMessagingService needs it directly.
+  if (!g.includes('com.google.firebase:firebase-messaging')) {
+    g = g.replace(/dependencies\s*\{/, 'dependencies {\n    implementation "com.google.firebase:firebase-messaging:25.0.1"')
+    console.log('firebase-messaging dependency added')
+  } else {
+    console.log('firebase-messaging already present')
+  }
+  writeFileSync(gradlePath, g)
 } catch (e) {
   console.log('gradle patch failed:', e.message)
   process.exitCode = 1
