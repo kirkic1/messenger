@@ -35,7 +35,7 @@ export async function registerFcmToken(skHex, token) {
     const res = await fetch(target, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: authHeader(target, 'POST', skHex) },
-      body: JSON.stringify({ token, platform: 'android' })
+      body: JSON.stringify({ token, platform: 'android', rich: true })
     })
     return res.ok
   } catch {

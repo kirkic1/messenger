@@ -7,6 +7,13 @@ copyFileSync('android-config/GalleryPlugin.java', dir + '/GalleryPlugin.java')
 copyFileSync('android-config/WidgetPlugin.java', dir + '/WidgetPlugin.java')
 copyFileSync('android-config/ScheduleWidget.java', dir + '/ScheduleWidget.java')
 copyFileSync('android-config/ScheduleWidgetService.java', dir + '/ScheduleWidgetService.java')
+// Rich shade notifications: Firebase receiver, notification builder, inline
+// reply/read/call actions and the media-player notification bridge.
+copyFileSync('android-config/CornNotifs.java', dir + '/CornNotifs.java')
+copyFileSync('android-config/CornMessagingService.java', dir + '/CornMessagingService.java')
+copyFileSync('android-config/NotifActionReceiver.java', dir + '/NotifActionReceiver.java')
+copyFileSync('android-config/NotifPlugin.java', dir + '/NotifPlugin.java')
+copyFileSync('android-config/MediaService.java', dir + '/MediaService.java')
 
 // Home-screen widget resources.
 mkdirSync('android/app/src/main/res/layout', { recursive: true })
@@ -15,7 +22,7 @@ copyFileSync('android-config/widget_item.xml', 'android/app/src/main/res/layout/
 mkdirSync('android/app/src/main/res/xml', { recursive: true })
 copyFileSync('android-config/widget_info.xml', 'android/app/src/main/res/xml/widget_info.xml')
 mkdirSync('android/app/src/main/res/drawable', { recursive: true })
-for (const d of ['widget_bg.xml', 'widget_badge.xml', 'widget_dot.xml', 'widget_changes_bg.xml', 'widget_status_bg.xml', 'widget_prog.xml']) {
+for (const d of ['widget_bg.xml', 'widget_badge.xml', 'widget_dot.xml', 'widget_changes_bg.xml', 'widget_status_bg.xml', 'widget_prog.xml', 'ic_stat_corn.xml', 'ic_stat_reply.xml', 'ic_stat_done.xml', 'ic_stat_call.xml', 'ic_stat_end.xml']) {
   copyFileSync('android-config/' + d, 'android/app/src/main/res/drawable/' + d)
 }
 
@@ -28,15 +35,38 @@ import com.getcapacitor.BridgeActivity;
 
 import org.json.JSONObject;
 
+import java.util.ArrayDeque;
+
 public class MainActivity extends BridgeActivity {
+
+    // Native notifications need to know whether the page is on screen and ready
+    // to receive actions (mark-read / inline reply) without opening the app.
+    public static volatile boolean appVisible = false;
+    public static volatile boolean pageReady = false;
+    private static MainActivity instance;
+    private static final ArrayDeque<String> pending = new ArrayDeque<>();
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        instance = this;
         registerPlugin(PermsPlugin.class);
         registerPlugin(GalleryPlugin.class);
         registerPlugin(WidgetPlugin.class);
+        registerPlugin(NotifPlugin.class);
         super.onCreate(savedInstanceState);
         handleIntent(getIntent());
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        appVisible = true;
+    }
+
+    @Override
+    public void onPause() {
+        appVisible = false;
+        super.onPause();
     }
 
     @Override
@@ -44,6 +74,13 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleIntent(intent);
+    }
+
+    @Override
+    public void onDestroy() {
+        if (instance == this) instance = null;
+        pageReady = false;
+        super.onDestroy();
     }
 
     private void handleIntent(Intent intent) {
@@ -59,13 +96,51 @@ public class MainActivity extends BridgeActivity {
             if (chatId != null) payload.put("chatId", chatId);
         } catch (Exception ignored) {
         }
+        deliver(payload.toString());
+    }
+
+    // Queue an action until the page has mounted its msAction listener.
+    static void deliver(String json) {
+        MainActivity a = instance;
+        if (a == null || !pageReady) {
+            synchronized (pending) {
+                if (pending.size() >= 20) pending.removeFirst();
+                pending.addLast(json);
+            }
+            return;
+        }
+        a.eval(json);
+    }
+
+    static boolean dispatchToPage(String json) {
+        MainActivity a = instance;
+        if (a == null || !pageReady) return false;
+        a.eval(json);
+        return true;
+    }
+
+    static void flushPending() {
+        MainActivity a = instance;
+        if (a == null) return;
+        while (true) {
+            String json;
+            synchronized (pending) {
+                json = pending.pollFirst();
+            }
+            if (json == null) break;
+            a.eval(json);
+        }
+    }
+
+    private void eval(String json) {
         try {
-            getBridge().eval("window.dispatchEvent(new CustomEvent('msAction', { detail: " + payload.toString() + " }))", null);
+            getBridge().eval("window.dispatchEvent(new CustomEvent('msAction', { detail: " + json + " }))", null);
         } catch (Exception ignored) {
         }
     }
 }
 `
+
 writeFileSync(dir + '/MainActivity.java', mainActivity)
 console.log('MainActivity written')
 
@@ -169,5 +244,72 @@ try {
   rmSync('android/app/src/main/res/mipmap-anydpi-v26', { recursive: true, force: true })
   console.log('adaptive icon folder removed')
 } catch {}
+
+// Rich shade notifications + media player notification. The Capacitor push
+// plugin registers its own Firebase service, which ignores our rich layout, so
+// it is removed and replaced by CornMessagingService.
+try {
+  const manifestPath = 'android/app/src/main/AndroidManifest.xml'
+  let m = readFileSync(manifestPath, 'utf8')
+  if (!m.includes('xmlns:tools')) {
+    m = m.replace('<manifest ', '<manifest xmlns:tools="http://schemas.android.com/tools" ')
+  }
+  for (const perm of ['POST_NOTIFICATIONS', 'FOREGROUND_SERVICE', 'FOREGROUND_SERVICE_MEDIA_PLAYBACK', 'USE_FULL_SCREEN_INTENT']) {
+    if (!m.includes('android.permission.' + perm)) {
+      m = m.replace('<application', '    <uses-permission android:name="android.permission.' + perm + '" />\n\n    <application')
+    }
+  }
+  m = m.replace(/\s*<service\s+android:name="\.CornMessagingService"[\s\S]*?<\/service>/, '')
+  m = m.replace(/\s*<service\s+android:name="\.MediaService"[\s\S]*?\/>/, '')
+  m = m.replace(/\s*<receiver\s+android:name="\.NotifActionReceiver"[\s\S]*?\/>/, '')
+  const notif = `    <service
+      android:name=".CornMessagingService"
+      android:exported="false">
+      <intent-filter>
+        <action android:name="com.google.firebase.MESSAGING_EVENT" />
+      </intent-filter>
+    </service>
+    <service
+      android:name=".MediaService"
+      android:exported="false"
+      android:foregroundServiceType="mediaPlayback" />
+    <receiver android:name=".NotifActionReceiver" android:exported="false" />
+`
+  const removeDefault = `    <service
+      android:name="com.capacitorjs.plugins.pushnotifications.MessagingService"
+      android:exported="false"
+      tools:node="remove" />
+`
+  if (!/MessagingService[\s\S]{0,200}tools:node="remove"/.test(m)) {
+    m = m.replace('</application>', removeDefault + '  </application>')
+  }
+  m = m.replace('</application>', notif + '  </application>')
+  writeFileSync(manifestPath, m)
+  const check = readFileSync(manifestPath, 'utf8')
+  if (!check.includes('.CornMessagingService') || !check.includes('.MediaService') || !check.includes('.NotifActionReceiver')) {
+    console.log('ERROR: notification components missing from AndroidManifest.xml')
+    process.exitCode = 1
+  } else {
+    console.log('Rich notifications registered in manifest')
+  }
+} catch (e) {
+  console.log('notification manifest patch failed:', e.message)
+  process.exitCode = 1
+}
+
+try {
+  const gradlePath = 'android/app/build.gradle'
+  let g = readFileSync(gradlePath, 'utf8')
+  if (!g.includes('androidx.media:media')) {
+    g = g.replace(/dependencies\s*\{/, 'dependencies {\n    implementation "androidx.media:media:1.7.0"')
+    writeFileSync(gradlePath, g)
+    console.log('androidx.media dependency added')
+  } else {
+    console.log('androidx.media already present')
+  }
+} catch (e) {
+  console.log('gradle patch failed:', e.message)
+  process.exitCode = 1
+}
 
 if (!existsSync(dir + '/MainActivity.java')) console.log('ERROR: MainActivity missing')

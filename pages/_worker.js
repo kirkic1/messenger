@@ -1722,36 +1722,40 @@ export default {
       // FCM (Android app)
       if (env.FCM_SERVICE_ACCOUNT) {
         const tokens = []
+        const richOff = (await env.PUSH_KV.get('fcmoff')) === '1'
         for (const p of to) {
           const t = await env.PUSH_KV.get('fcm:' + p, 'json')
-          if (Array.isArray(t)) tokens.push(...t)
+          if (!Array.isArray(t)) continue
+          const rich = !richOff && (await env.PUSH_KV.get('fcmr:' + p)) === '1'
+          for (const token of t) tokens.push({ token, rich })
         }
         if (tokens.length) {
           const access = await getFcmAccessToken(env)
           let projectId = ''
           try { projectId = JSON.parse(env.FCM_SERVICE_ACCOUNT).project_id } catch {}
           if (access && projectId) {
-            for (const token of tokens) {
+            for (const item of tokens) {
               try {
+                const data = {
+                  title: message.data.title,
+                  body: message.data.body,
+                  chatId: message.data.chatId,
+                  tag: message.data.tag,
+                  type: message.data.type,
+                  video: message.data.video
+                }
+                const msg = { token: item.token, data, android: { priority: 'high', ttl: '3600s' } }
+                // Rich builds draw the notification natively (reply, read, call
+                // buttons). Older builds get a ready notification from FCM
+                // itself, so they keep working even if the app is killed.
+                if (!item.rich) {
+                  msg.notification = { title: message.data.title, body: message.data.body }
+                  msg.android.notification = { sound: 'default' }
+                }
                 const res = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
                   method: 'POST',
                   headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
-                  body: JSON.stringify({
-                    message: {
-                      token,
-                      // Keep a normal notification payload so builds without
-                      // the native service still show a system notification.
-                      // Extra data fields are used by the rich service later.
-                      notification: { title: message.data.title, body: message.data.body },
-                      data: {
-                        chatId: message.data.chatId,
-                        tag: message.data.tag,
-                        type: message.data.type,
-                        video: message.data.video
-                      },
-                      android: { priority: 'high', ttl: '3600s', notification: { sound: 'default' } }
-                    }
-                  })
+                  body: JSON.stringify({ message: msg })
                 })
                 if (res.ok) sent++
               } catch {}
@@ -1773,6 +1777,12 @@ export default {
       const list = Array.isArray(prev) ? prev.filter((t) => t !== token) : []
       list.push(token)
       await env.PUSH_KV.put(key, JSON.stringify(list.slice(-5)))
+      // This build can draw rich shade notifications itself (inline reply,
+      // mark-read, call actions). Until it registers, keep sending a normal
+      // notification payload so older builds still get notifications.
+      if (body && body.rich === true) {
+        await env.PUSH_KV.put('fcmr:' + pub, '1', { expirationTtl: 90 * 24 * 3600 }).catch(() => {})
+      }
       return json({ ok: true })
     }
 
@@ -1892,19 +1902,22 @@ export default {
         let projectId = ''
         try { projectId = JSON.parse(env.FCM_SERVICE_ACCOUNT).project_id } catch {}
         if (!access) out.fcmStatus.push('no-access')
+        const rich = (await env.PUSH_KV.get('fcmoff')) !== '1' && (await env.PUSH_KV.get('fcmr:' + pub)) === '1'
         for (const t of fcmList) {
           try {
+            const msg = {
+              token: t,
+              data: { title: 'Проверка', body: 'Уведомления работают', chatId: 'test', tag: 'test', type: 'message', video: '' },
+              android: { priority: 'high' }
+            }
+            if (!rich) {
+              msg.notification = { title: 'Проверка', body: 'Уведомления работают' }
+              msg.android.notification = { sound: 'default' }
+            }
             const r = await fetch(`https://fcm.googleapis.com/v1/projects/${projectId}/messages:send`, {
               method: 'POST',
               headers: { Authorization: 'Bearer ' + access, 'Content-Type': 'application/json' },
-              body: JSON.stringify({
-                message: {
-                  token: t,
-                  notification: { title: 'Проверка', body: 'Уведомления работают' },
-                  data: { chatId: 'test' },
-                  android: { priority: 'high', notification: { sound: 'default' } }
-                }
-              })
+              body: JSON.stringify({ message: msg })
             })
             const txt = await r.text()
             out.fcmStatus.push(r.status + ' ' + txt.slice(0, 90))
