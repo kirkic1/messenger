@@ -1,12 +1,106 @@
 // Thin proxy: clients connect to *.workers.dev (reachable in RU),
 // this worker forwards API calls to the Cloudflare Pages Function
 // and serves a small download page at / and /download.
+import { verifyEvent } from 'nostr-tools'
+
 const UPSTREAM = 'ms-storage.pages.dev'
 // Shared with the phone agent and the Pages function. Internal only.
 const PQ_SECRET = '7d7ae6ce469fea50078e06e72f94e65d75c9445db5df1db2'
 const BIG_RESULT = 800000
 
 const json = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*' } })
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+  'Access-Control-Max-Age': '86400'
+}
+
+// NIP-98: the client signs the exact URL it calls. Verified here so the
+// high-frequency queues no longer make the extra hop through Pages.
+function nipAuth(request, url) {
+  const h = request.headers.get('Authorization') || ''
+  if (!h.startsWith('Nostr ')) return null
+  try {
+    const ev = JSON.parse(atob(h.slice(6)))
+    if (ev.kind !== 27235) return null
+    if (!Number.isFinite(ev.created_at) || Math.abs(Date.now() / 1000 - ev.created_at) > 300) return null
+    const u = ev.tags.find((t) => t[0] === 'u')?.[1]
+    const m = ev.tags.find((t) => t[0] === 'method')?.[1]
+    if (!u || !m) return null
+    if (m.toUpperCase() !== request.method) return null
+    if (u !== url.origin + url.pathname) return null
+    if (!verifyEvent(ev)) return null
+    return ev.pubkey
+  } catch {
+    return null
+  }
+}
+
+// Messages and call signals are polled every few seconds by every device.
+// Serving them here (instead of ms-proxy -> Pages -> ms-proxy) halves the
+// request count; holding the request for a while cuts it roughly fourfold
+// while keeping delivery instant: as soon as a row appears, it is returned.
+async function fastQueue(env, request, url) {
+  const p = url.pathname
+  if (!['/msg/poll', '/msg/send', '/call/poll', '/call/send'].includes(p)) return null
+  if (!env.DB) return json({ error: 'db not configured' }, 500)
+  const pub = nipAuth(request, url)
+  if (!pub) return json({ error: 'unauthorized' }, 401)
+  const b = await request.json().catch(() => null)
+  if (!b) return json({ error: 'bad request' }, 400)
+  await rtSchema(env)
+  const now = Date.now()
+
+  if (p === '/msg/send') {
+    const to = String(b.to || '')
+    if (!hex64(to) || !b.ev || !b.ev.id) return json({ error: 'bad data' }, 400)
+    const body = JSON.stringify(b.ev)
+    if (body.length > 120000) return json({ error: 'too big' }, 413)
+    const last = await env.DB.prepare('SELECT MAX(qts) AS m FROM msgq WHERE owner = ?').bind(to).first()
+    const qts = Math.max(now, Number((last && last.m) || 0) + 1)
+    await env.DB.prepare('INSERT OR IGNORE INTO msgq (owner, id, body, qts, exp) VALUES (?, ?, ?, ?, ?)')
+      .bind(to, String(b.ev.id), body, qts, now + 24 * 3600000).run()
+    return json({ ok: true, qts })
+  }
+
+  if (p === '/call/send') {
+    const to = String(b.to || '')
+    if (!hex64(to) || !b.sig) return json({ error: 'bad data' }, 400)
+    const item = {
+      from: pub,
+      n: String(b.n || '').slice(0, 40),
+      i: String(b.i || '').slice(0, 16),
+      sig: b.sig,
+      ts: now,
+      qts: now
+    }
+    const last = await env.DB.prepare('SELECT MAX(qts) AS m FROM callq WHERE owner = ?').bind(to).first()
+    const qts = Math.max(now, Number((last && last.m) || 0) + 1)
+    item.qts = qts
+    await env.DB.prepare('INSERT OR REPLACE INTO callq (owner, sig, body, qts, exp) VALUES (?, ?, ?, ?, ?)')
+      .bind(to, String(item.sig), JSON.stringify(item), qts, now + 120000).run()
+    return json({ ok: true, qts })
+  }
+
+  const since = Math.max(0, Number(b.since) || 0)
+  const deadline = now + 18000
+  const table = p === '/msg/poll' ? 'msgq' : 'callq'
+  const limit = p === '/msg/poll' ? 500 : 60
+  for (;;) {
+    const rows = (await env.DB.prepare(
+      'SELECT body, qts FROM ' + table + ' WHERE owner = ? AND qts > ? AND exp > ? ORDER BY qts LIMIT ' + limit
+    ).bind(pub, since, Date.now()).all()).results || []
+    if (rows.length) {
+      const items = []
+      for (const r of rows) { try { const ev = JSON.parse(r.body); if (ev) { ev.qts = Number(r.qts); items.push(ev) } } catch {} }
+      return json({ items, serverNow: Date.now() })
+    }
+    if (Date.now() >= deadline) return json({ items: [], serverNow: Date.now() })
+    await new Promise((r) => setTimeout(r, 1500))
+  }
+}
 
 // Phone queue in D1. The Pages function authenticates NIP-98 and calls
 // /pq/enqueue + /pq/res with x-pq; the agent uses /phone/poll + /phone/done.
@@ -288,6 +382,9 @@ run()
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
+    if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
+    const fq = await fastQueue(env, request, url)
+    if (fq) return fq
     const handled = await phoneQueue(env, request, url)
     if (handled) return handled
     const rt = await rtStore(env, request, url)

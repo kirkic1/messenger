@@ -46,6 +46,34 @@ async function fetchScBlob(sc) {
   return new Blob(parts, { type: 'audio/mp4' })
 }
 
+// Deezer has no CORS headers, but it supports JSONP. Used only when our worker
+// is unavailable (for example the free daily quota is spent), so search still
+// returns something instead of "ничего не найдено".
+function deezerSearch(term) {
+  return new Promise((resolve, reject) => {
+    const cb = 'dz' + Date.now().toString(36) + Math.floor(Math.random() * 1e4)
+    const s = document.createElement('script')
+    const to = setTimeout(() => { cleanup(); reject(new Error('timeout')) }, 9000)
+    function cleanup() { clearTimeout(to); try { delete window[cb] } catch {}; try { s.remove() } catch {} }
+    window[cb] = (d) => {
+      cleanup()
+      const list = ((d && d.data) || []).filter((t) => t && t.preview).map((t) => ({
+        id: 'dz' + t.id,
+        url: t.preview,
+        title: t.title || '',
+        artist: (t.artist && t.artist.name) || '',
+        dur: 30000,
+        thumb: (t.album && (t.album.cover_medium || t.album.cover)) || '',
+        preview: true
+      }))
+      resolve(list)
+    }
+    s.onerror = () => { cleanup(); reject(new Error('net')) }
+    s.src = 'https://api.deezer.com/search?output=jsonp&limit=25&q=' + encodeURIComponent(term) + '&callback=' + cb
+    document.head.appendChild(s)
+  })
+}
+
 export default function Music({ playlists, onPlaylists, likes, onLikes }) {
   const [q, setQ] = useState('')
   const [results, setResults] = useState(null)
@@ -136,17 +164,44 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
     return url
   }
 
-  function attachStream(a, t) {
+  async function streamUrl(t) {
+    if (!t || !t.sc) return null
+    const key = 'ms.sc.' + t.sc
+    try {
+      const c = JSON.parse(localStorage.getItem(key) || 'null')
+      if (c && c.url && c.exp > Date.now() + 60000) return c.url
+    } catch {}
+    try {
+      const r = await fetch(WORKER + '/sc/url?id=' + encodeURIComponent(t.sc))
+      if (r.ok) {
+        const d = await r.json()
+        if (d.url) {
+          try { localStorage.setItem(key, JSON.stringify({ url: d.url, exp: d.exp || Date.now() + 40 * 60 * 1000 })) } catch {}
+          return d.url
+        }
+      }
+    } catch {}
+    // Fallback for an older worker build: it returns the manifest itself.
+    return WORKER + '/sc/stream?id=' + encodeURIComponent(t.sc)
+  }
+
+  async function attachStream(a, t) {
     if (t.sc) {
+      const src = await streamUrl(t)
       if (Hls.isSupported()) {
         const hls = new Hls({ enableWorker: true })
-        hls.loadSource(WORKER + '/sc/stream?id=' + t.sc)
+        hls.loadSource(src)
         hls.attachMedia(a)
         hls.on(Hls.Events.MANIFEST_PARSED, () => { a.play().catch(() => {}) })
-        hls.on(Hls.Events.ERROR, (e, data) => { if (data && data.fatal) goNext() })
+        hls.on(Hls.Events.ERROR, (e, data) => {
+          if (data && data.fatal) {
+            try { localStorage.removeItem('ms.sc.' + t.sc) } catch {}
+            goNext()
+          }
+        })
         return { hls }
       }
-      a.src = WORKER + '/sc/stream?id=' + t.sc
+      a.src = src
       a.play().catch(() => {})
       return {}
     }
@@ -160,19 +215,20 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
     const t = withUrl(cur)
     let hls = null
     let cancelled = false
-    try { a.pause() } catch {}
-    try { a.removeAttribute('src'); a.load() } catch {}
-    setPos(0); setDur(0)
-    if (!t) return
-    if (isDownloaded(t)) {
-      getLocalUrl(t.id).then((url) => {
-        if (cancelled) return
-        if (url) { a.src = url; a.play().catch(() => {}) }
-        else { hls = attachStream(a, t).hls || null }
-      })
-    } else {
-      hls = attachStream(a, t).hls || null
+    const run = async () => {
+      try { a.pause() } catch {}
+      try { a.removeAttribute('src'); a.load() } catch {}
+      setPos(0); setDur(0)
+      if (!t) return
+      let local = null
+      if (isDownloaded(t)) local = await getLocalUrl(t.id).catch(() => null)
+      if (cancelled) return
+      if (local) { a.src = local; a.play().catch(() => {}); return }
+      const s = await attachStream(a, t)
+      if (cancelled) { if (s && s.hls) { try { s.hls.destroy() } catch {} } return }
+      hls = (s && s.hls) || null
     }
+    run()
     return () => { cancelled = true; if (hls) { try { hls.destroy() } catch {} } }
   }, [idx, queue])
 
@@ -232,17 +288,33 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
     const term = q.trim()
     if (!term) return
     setBusy(true); setResults(null); setSearchErr(''); setShowLikes(false); setShowDl(false); setOpenPl(null); setArtist(null)
+    let workerErr = ''
     try {
       const r = await fetch(WORKER + '/sc/search?term=' + encodeURIComponent(term))
-      if (!r.ok) {
-        setResults([])
-        setSearchErr(r.status === 429 ? 'Поиск временно перегружен — попробуй через минуту' : 'Поиск недоступен (код ' + r.status + ')')
-      } else {
+      if (r.ok) {
         const d = await r.json()
         setResults((d.results || []).map((t) => ({ ...t, thumb: t.art || t.thumb })))
-        if (!(d.results || []).length) setSearchErr('')
+        setBusy(false)
+        return
       }
-    } catch { setResults([]); setSearchErr('Нет связи с сервисом поиска — проверь интернет') }
+      workerErr = r.status === 429 ? 'Поиск временно перегружен' : 'Поиск недоступен (код ' + r.status + ')'
+    } catch {
+      workerErr = 'Нет связи с сервисом поиска'
+    }
+    // Fallback that does not touch our worker quota at all: Deezer previews.
+    try {
+      const dz = await deezerSearch(term)
+      if (dz.length) {
+        setResults(dz)
+        setSearchErr(workerErr + ' — включил 30-секундные превью Deezer')
+      } else {
+        setResults([])
+        setSearchErr(workerErr + ' — попробуй ещё раз через минуту')
+      }
+    } catch {
+      setResults([])
+      setSearchErr(workerErr + ' — проверь интернет и попробуй ещё раз')
+    }
     setBusy(false)
   }
   function goHome() { setOpenPl(null); setShowLikes(false); setShowDl(false); setResults(null); setArtist(null); setArtistTracks(null); setBusy(false); setSearchErr('') }
@@ -385,9 +457,11 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
         ) : results ? (
           <div className="music-section">
             {busy ? <p className="muted small">Ищу…</p>
-              : searchErr ? <p className="muted small">{searchErr}</p>
-              : results.length === 0 ? <p className="muted small">Ничего не найдено.</p>
-              : results.map((t, i) => TrackRow(t, i, results))}
+              : results.length === 0 ? <p className="muted small">{searchErr || 'Ничего не найдено.'}</p>
+              : <>
+                  {searchErr ? <p className="muted small">{searchErr}</p> : null}
+                  {results.map((t, i) => TrackRow(t, i, results))}
+                </>}
           </div>
         ) : (
           <div className="music-section">

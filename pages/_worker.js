@@ -662,7 +662,27 @@ export default {
       return jsonNS(out)
     }
 
-    // SoundCloud HLS manifest, rewritten to go through our worker.
+    // Direct HLS URL for one track. The client caches it for ~45 minutes, so a
+    // whole listening session costs one worker request, not hundreds.
+    if (request.method === 'GET' && url.pathname === '/sc/url') {
+      const id = String(url.searchParams.get('id') || '').replace(/[^0-9]/g, '').slice(0, 20)
+      if (!id) return json({ error: 'bad id' }, 400)
+      const cid = await scClientId(env)
+      if (!cid) return json({ error: 'no cid' }, 502)
+      try {
+        const td = await (await fetch('https://api-v2.soundcloud.com/tracks/' + id + '?client_id=' + cid, { headers: { 'User-Agent': 'Mozilla/5.0' } })).json()
+        const tr = (td.media && td.media.transcodings) || []
+        const hls = tr.find((x) => x.format && x.format.protocol === 'hls' && /mp4/.test(x.format.mime_type)) || tr.find((x) => x.format && x.format.protocol === 'hls') || tr[0]
+        if (!hls) return json({ error: 'no stream' }, 502)
+        const rd = await (await fetch(hls.url + '?client_id=' + cid, { headers: { 'User-Agent': 'Mozilla/5.0' } })).json()
+        if (!rd.url) return json({ error: 'no url' }, 502)
+        return json({ url: rd.url, exp: Date.now() + 45 * 60 * 1000 })
+      } catch { return json({ error: 'fail' }, 502) }
+    }
+
+    // SoundCloud HLS manifest. Segment URLs stay absolute: hls.js then talks to
+    // the CDN directly, which keeps streaming off our Workers quota entirely.
+    // (Also keeps old app versions fast: they used to fetch every segment here.)
     if (request.method === 'GET' && url.pathname === '/sc/stream') {
       const id = String(url.searchParams.get('id') || '').replace(/[^0-9]/g, '').slice(0, 20)
       if (!id) return json({ error: 'bad id' }, 400)
@@ -676,15 +696,8 @@ export default {
         const rd = await (await fetch(hls.url + '?client_id=' + cid, { headers: { 'User-Agent': 'Mozilla/5.0' } })).json()
         if (!rd.url) return json({ error: 'no url' }, 502)
         const mp = await fetch(rd.url, { headers: { 'User-Agent': 'Mozilla/5.0' } })
-        const text = await mp.text()
-        const origin = publicOrigin(request, url)
-        const rewritten = text.split('\n').map((line) => {
-          const t = line.trim()
-          if (!t) return line
-          if (t[0] === '#') return t.replace(/URI="([^"]+)"/g, (mm, u) => 'URI="' + origin + '/sc/seg?u=' + encodeURIComponent(u) + '"')
-          return origin + '/sc/seg?u=' + encodeURIComponent(t)
-        }).join('\n')
-        return new Response(rewritten, { headers: { 'Content-Type': 'application/vnd.apple.mpegurl', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' } })
+        if (!mp.ok) return json({ error: 'manifest' }, 502)
+        return new Response(await mp.text(), { headers: { 'Content-Type': 'application/vnd.apple.mpegurl', 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' } })
       } catch { return json({ error: 'fail' }, 502) }
     }
 
