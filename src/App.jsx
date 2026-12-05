@@ -2997,10 +2997,14 @@ export default function App() {
     if (!g || g.status !== 'active') return
     let timer = null
     const sendSync = () => {
+      // Read the position at send time, not at effect time: otherwise the
+      // periodic resync would send the board as it was when the game opened.
+      const gg = (dbRef.current.games || {})[chessId] || g
+      if (!gg || gg.status !== 'active') return
       try {
-        if (g.type === 'ttt') sendGame(g.peer, 'ttt', { t: 'sync', id: g.id, board: g.board || [], turn: g.turn, status: g.status, result: g.result || null }, g.peerName)
-        else if (g.type === 'words') sendGame(g.peer, 'words', { t: 'sync', id: g.id, chain: g.chain || [], turn: g.turn, status: g.status }, g.peerName)
-        else sendChess(g.peer, { t: 'sync', id: g.id, moves: g.moves || [], fen: g.fen, status: g.status, result: g.result || null, reason: g.reason || null }, g.peerName)
+        if (gg.type === 'ttt') sendGame(gg.peer, 'ttt', { t: 'sync', id: gg.id, board: gg.board || [], turn: gg.turn, status: gg.status, result: gg.result || null }, gg.peerName)
+        else if (gg.type === 'words') sendGame(gg.peer, 'words', { t: 'sync', id: gg.id, chain: gg.chain || [], turn: gg.turn, status: gg.status }, gg.peerName)
+        else sendChess(gg.peer, { t: 'sync', id: gg.id, moves: gg.moves || [], fen: gg.fen, status: gg.status, result: gg.result || null, reason: gg.reason || null }, gg.peerName)
       } catch {}
     }
     const schedule = () => {
@@ -3008,10 +3012,16 @@ export default function App() {
       timer = setTimeout(() => { timer = null; sendSync() }, 700)
     }
     if (gameSyncRef.current !== chessId) { gameSyncRef.current = chessId; schedule() }
+    // Both players may sit in the game while a move is lost on the relay.
+    // A quiet sync every 45 s heals that without any visible chat messages.
+    const iv = setInterval(() => {
+      if (document.visibilityState === 'visible') schedule()
+    }, 45000)
     const onVis = () => { if (document.visibilityState === 'visible') schedule() }
     document.addEventListener('visibilitychange', onVis)
     return () => {
       if (timer) clearTimeout(timer)
+      clearInterval(iv)
       document.removeEventListener('visibilitychange', onVis)
     }
   }, [chessId, (db.games || {})[chessId]?.status, pub])
