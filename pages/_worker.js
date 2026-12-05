@@ -197,10 +197,56 @@ async function getFcmAccessToken(env) {
   }
 }
 
+// Public download page. The storage domain used to answer with a bare
+// {"error":"unauthorized"} on its root, which looked like the update site was
+// dead. Keep this page self-contained and always pointing at this origin.
+const PAGE = `<!doctype html><html lang="ru"><head><meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0e0f12">
+<title>Скачать CornGram</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;min-height:100dvh;color:#e8ecf4;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:radial-gradient(120% 90% at 8% -10%,#223056 0%,rgba(34,48,86,0) 58%),radial-gradient(120% 90% at 100% 108%,#2c1d49 0%,rgba(44,29,73,0) 58%),linear-gradient(165deg,#141b30 0%,#0e1224 55%,#171226 100%);display:flex;align-items:center;justify-content:center;padding:24px}
+.card{width:100%;max-width:460px;background:rgba(18,22,42,.9);border:1px solid rgba(255,255,255,.08);border-radius:24px;padding:30px 24px 26px;box-shadow:0 24px 60px rgba(0,0,0,.5);text-align:center}
+.logo{width:96px;height:96px;border-radius:24px;box-shadow:0 12px 30px rgba(245,166,35,.35);background:#171e2e}
+h1{margin:16px 0 4px;font-size:26px}
+.sub{color:#9aa3b5;margin:0 0 22px}
+.btn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:16px;border-radius:16px;font-size:17px;font-weight:700;text-decoration:none;border:none;cursor:pointer;background:linear-gradient(135deg,#f5a623,#ffca3a);color:#2a1a00;box-shadow:0 12px 30px rgba(245,166,35,.4)}
+.btn:active{transform:scale(.98)}
+.btn.ghost{background:rgba(255,255,255,.08);color:#e8ecf4;box-shadow:none;margin-top:10px;font-weight:600}
+ol{text-align:left;color:#c3cad8;margin:22px 0 6px;padding-left:20px;font-size:14.5px}
+ol li{margin:7px 0}
+.note{color:#7f8a9e;font-size:12.5px;margin-top:16px}
+.feat{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin:18px 0 4px}
+.feat span{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.08);border-radius:999px;padding:6px 12px;font-size:12.5px;color:#c3cad8}
+</style></head><body><div class="card">
+<img class="logo" src="/icon-192.png" alt="CornGram" onerror="this.style.display='none'">
+<h1>CornGram</h1>
+<p class="sub">Приватный мессенджер для своих. Работает без VPN.</p>
+<a class="btn" href="/apk" download>📥 Скачать для Android</a>
+<a class="btn ghost" href="https://ms-web.kirkic1.workers.dev">🌐 Открыть в браузере</a>
+<div class="feat"><span>сообщения</span><span>звонки</span><span>кружки</span><span>голосовые</span><span>фото и видео</span><span>шифрование</span></div>
+<ol>
+<li>Нажми «Скачать для Android» — скачается файл <b>messenger.apk</b>.</li>
+<li>Открой его и разреши установку из этого источника, если телефон спросит.</li>
+<li>Запусти CornGram и войди по логину и паролю.</li>
+</ol>
+<p class="note">Android может предупредить об установке «неизвестного приложения» — это нормально. Сообщения шифруются на устройстве.</p>
+</div></body></html>`
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url)
     if (request.method === 'OPTIONS') return new Response(null, { headers: CORS })
+
+    // Public landing/download page. This also makes the update site usable when
+    // opened directly on the pages.dev domain.
+    if ((request.method === 'GET' || request.method === 'HEAD') &&
+        (url.pathname === '/' || url.pathname === '/download' || url.pathname === '/download.html')) {
+      return new Response(request.method === 'HEAD' ? null : PAGE, {
+        headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'public, max-age=300' }
+      })
+    }
 
     if (request.method === 'POST' && url.pathname === '/auth/get') {
       if (!env.PUSH_KV) return json({ error: 'kv not configured' }, 500)
@@ -360,14 +406,14 @@ export default {
     }
 
     // Public status (maintenance banner) — no auth.
-    if (request.method === 'GET' && url.pathname === '/status') {
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/status') {
       const m = env.PUSH_KV ? await env.PUSH_KV.get('maint', 'json').catch(() => null) : null
       return jsonNS({ maint: !!(m && m.on), msg: (m && m.msg) || '' })
     }
 
     // Public update endpoints: serve the latest APK through Cloudflare so it is
     // reachable from anywhere (GitHub can be slow/blocked for some Russian ISPs).
-    if (request.method === 'GET' && url.pathname === '/latest') {
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/latest') {
       let sha = ''
       let size = 0
       let lastMod = ''
@@ -401,7 +447,7 @@ export default {
       }
     }
 
-    if (request.method === 'GET' && url.pathname === '/apk') {
+    if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/apk') {
       // Always take the APK from the GitHub release (single source of truth).
       // The edge cache is keyed by build sha AND exact byte size, so a stale or
       // half-updated release can never be served again for a new build.
@@ -416,6 +462,16 @@ export default {
         const hr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk?cb=' + cb, { method: 'HEAD', redirect: 'follow' })
         if (hr.ok) size = Number(hr.headers.get('content-length') || 0)
       } catch {}
+      if (request.method === 'HEAD') {
+        return new Response(null, {
+          headers: {
+            ...CORS,
+            'Content-Type': 'application/vnd.android.package-archive',
+            'Content-Length': String(size || 0),
+            'Cache-Control': 'no-store'
+          }
+        })
+      }
       const cacheKey = new Request(url.origin + '/apk-cache/' + (sha || 'latest') + '-' + (size || 0))
       try { const cached = await caches.default.match(cacheKey); if (cached) return cached } catch {}
       let buf = null
@@ -789,7 +845,10 @@ export default {
       try { update = await request.json() } catch {}
 
       const APP_URL = 'https://ms-web.kirkic1.workers.dev'
-      const DOWNLOAD_URL = 'https://ms-proxy.kirkic1.workers.dev/'
+      // Two mirrors on purpose: workers.dev and pages.dev are blocked by
+      // different Russian ISPs, so at least one link always opens.
+      const DOWNLOAD_URL = 'https://ms-storage.pages.dev/download'
+      const DOWNLOAD_MIRROR = 'https://ms-proxy.kirkic1.workers.dev/download'
       const menu = {
         keyboard: [
           [{ text: '📱 Открыть CornGram' }],
@@ -1004,7 +1063,7 @@ export default {
           else if (k === 'wish') { const a = ['Пусть всё получится!', 'Ты справишься 💪', 'Хорошего дня и вкусного кофе', 'Пусть удача будет рядом', 'Сегодня твой день 🌽']; t = '🍀 ' + a[Math.floor(Math.random() * a.length)] }
           await send({ text: t, reply_markup: { inline_keyboard: [[{ text: '🎉 Ещё', callback_data: 'adm:f:' + k }], [{ text: '⬅️ Назад', callback_data: 'adm:fun' }], backHome] } })
         } else if (data === 'adm:link') {
-          await editOrSend({ text: '🔗 Ссылка на приложение:\n' + DOWNLOAD_URL, reply_markup: { inline_keyboard: [[{ text: '📥 Открыть страницу', url: DOWNLOAD_URL }], backHome] } })
+          await editOrSend({ text: '🔗 Ссылка на приложение:\n' + DOWNLOAD_URL + '\nЗеркало: ' + DOWNLOAD_MIRROR, reply_markup: { inline_keyboard: [[{ text: '📥 Открыть страницу', url: DOWNLOAD_URL }], [{ text: '📥 Зеркало', url: DOWNLOAD_MIRROR }], backHome] } })
         } else if (data === 'adm:help') {
           await editOrSend({ text: '❓ Команды создателя:\n/admin <пароль> — открыть меню\n/panel — открыть меню\n/cancel — отмена\n\nКнопки: статистика, аккаунты (блок/удаление/код/лимиты), поиск, активность, рассылка, обслуживание, приколы.', reply_markup: { inline_keyboard: [backHome] } })
         } else if (data === 'adm:noop') {
@@ -1117,7 +1176,7 @@ export default {
         } else if (text.includes('Открыть CornGram')) {
           await send({
             text: 'CornGram — приватный мессенджер для своих. Работает без VPN.',
-            reply_markup: { inline_keyboard: [[{ text: '📥 Скачать приложение', url: DOWNLOAD_URL }], [{ text: '🌐 Открыть в браузере', url: APP_URL }]] }
+            reply_markup: { inline_keyboard: [[{ text: '📥 Скачать приложение', url: DOWNLOAD_URL }], [{ text: '📥 Зеркало', url: DOWNLOAD_MIRROR }], [{ text: '🌐 Открыть в браузере', url: APP_URL }]] }
           })
         } else if (text.includes('Как привязать')) {
           await send({

@@ -130,6 +130,22 @@ public class PermsPlugin extends Plugin {
         return androidx.core.app.NotificationManagerCompat.from(ctx).areNotificationsEnabled();
     }
 
+    // Opens a link in the system browser. window.open is unreliable in the
+    // Capacitor WebView, which made buttons like "check connection" look dead.
+    @PluginMethod
+    public void openUrl(PluginCall call) {
+        final String url = call.getString("url");
+        if (url == null || url.isEmpty()) { call.reject("no url"); return; }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(i);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("open: " + e.getMessage());
+        }
+    }
+
     // Downloads an APK and opens the system installer. Used for in-app updates.
     @PluginMethod
     public void install(PluginCall call) {

@@ -2295,6 +2295,7 @@ export default function App() {
   }
   async function checkPhone() {
     setPhoneBusy(true)
+    flash('Проверяю телефон…')
     const res = await phoneJob('health', undefined, undefined, 20)
     if (res && res.ok) {
       try { localStorage.setItem('ms.phoneSeen', String(Date.now())) } catch {}
@@ -2389,6 +2390,43 @@ export default function App() {
     flash(`Скопировано на телефон: ${ok}${skip ? ' · не удалось: ' + skip : ''}`)
   }
 
+  function openExternal(u) {
+    try {
+      if (Capacitor.isNativePlatform()) {
+        Perms.openUrl({ url: u }).catch(() => { try { window.open(u, '_blank') } catch {} })
+        return
+      }
+    } catch {}
+    try { window.open(u, '_blank') } catch {}
+  }
+
+  // Explicit connection check that works inside the Android WebView too.
+  // (window.open('/diag') was silently blocked there, so the button did nothing.)
+  async function checkServerLink() {
+    flash('Проверяю сервер…')
+    try {
+      const c = new AbortController()
+      const t = setTimeout(() => c.abort(), 10000)
+      const r = await fetch(WORKER + '/status', { cache: 'no-store', signal: c.signal })
+      clearTimeout(t)
+      if (!r.ok) throw new Error(String(r.status))
+      const d = await r.json().catch(() => ({}))
+      flash('Сервер на связи ✓' + (d && d.maint ? ' · идут работы' : ''))
+    } catch { flash('Сервер не отвечает. Проверь интернет.') }
+  }
+
+  // The update is downloaded and the installer opened automatically, once per
+  // published build. A sha is remembered so it cannot loop on every launch.
+  function maybeAutoUpdate(info) {
+    try {
+      if (!Capacitor.isNativePlatform()) return
+      const sha = String((info && (info.sha || info.version)) || '')
+      if (!sha || localStorage.getItem('ms.autoUpdateSha') === sha) return
+      localStorage.setItem('ms.autoUpdateSha', sha)
+      setTimeout(() => { updateApp() }, 5000)
+    } catch {}
+  }
+
   async function checkUpdate(force) {
     try {
       const res = await fetch(WORKER + '/latest', { cache: 'no-store' })
@@ -2398,13 +2436,13 @@ export default function App() {
       const v = String((d && d.version) || '')
       const sha = String((d && d.sha) || '')
       if (mySha && /^[0-9a-f]{7,40}$/.test(sha)) {
-        if (sha.slice(0, 12) !== mySha.slice(0, 12)) { setUpdateInfo(d); if (force) flash('Доступно обновление') }
+        if (sha.slice(0, 12) !== mySha.slice(0, 12)) { setUpdateInfo(d); maybeAutoUpdate(d); if (force) flash('Доступно обновление') }
         else { setUpdateInfo(null); if (force) flash('Установлена последняя версия') }
         return
       }
       const vt = Date.parse(v)
       const bt = Date.parse(typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : '') || 0
-      if (vt && bt && vt > bt + 60000) { setUpdateInfo(d); if (force) flash('Доступно обновление') }
+      if (vt && bt && vt > bt + 60000) { setUpdateInfo(d); maybeAutoUpdate(d); if (force) flash('Доступно обновление') }
       else { setUpdateInfo(null); if (force) flash('Установлена последняя версия') }
     } catch { if (force) flash('Не удалось проверить обновление') }
   }
@@ -5383,19 +5421,19 @@ export default function App() {
       try {
         await Promise.race([
           Perms.install({ url }),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 120000))
+          new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), 180000))
         ])
         setBusy('')
         flash('Открываю установщик — разреши установку')
         return
       } catch {
         setBusy('')
-        flash('Открываю загрузку в браузере')
-        try { window.open(url, '_blank') } catch {}
+        flash('Не удалось скачать — открываю страницу загрузки')
+        openExternal('https://ms-storage.pages.dev/download')
         return
       }
     }
-    try { window.open(url, '_blank') } catch {}
+    openExternal(url)
   }
 
   async function clearMediaCache() {
@@ -6238,7 +6276,7 @@ export default function App() {
             </button>
             <button className="link" onClick={() => setAuthMode('login')}>У меня есть ключ доступа</button>
             {accountMode === 'login' && <button className="link" onClick={() => setAuthMode('recover')}>Забыли пароль?</button>}
-            {accountMode === 'login' && <button className="link" onClick={() => { try { window.open(WORKER + '/diag', '_blank') } catch {} }}>Проверить связь с сервером</button>}
+            {accountMode === 'login' && <button className="link" onClick={checkServerLink}>Проверить связь с сервером</button>}
             <p className="muted small">Один аккаунт на всех устройствах: логин и пароль восстанавливают ключ и чаты. Пароль не хранится — восстановить его нельзя.</p>
             <p className="muted small">Аккаунт создаётся один раз: нажми «Создать новый аккаунт», заполни имя и @username.</p>
           </>
