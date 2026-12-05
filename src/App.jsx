@@ -2987,6 +2987,25 @@ export default function App() {
     return () => { dead = true; clearTimeout(t) }
   }, [chessId, (db.games || {})[chessId]?.moves?.length, (db.games || {})[chessId]?.status])
 
+  // Opening a game asks the opponent for its latest state once. A single lost
+  // move used to leave both players waiting forever; this repairs the game.
+  const gameSyncRef = useRef('')
+  useEffect(() => {
+    if (!chessId || !pub) return
+    const g = (db.games || {})[chessId]
+    if (!g || g.status !== 'active') return
+    if (gameSyncRef.current === chessId) return
+    gameSyncRef.current = chessId
+    const t = setTimeout(() => {
+      try {
+        if (g.type === 'ttt') sendGame(g.peer, 'ttt', { t: 'sync', id: g.id }, g.peerName)
+        else if (g.type === 'words') sendGame(g.peer, 'words', { t: 'sync', id: g.id }, g.peerName)
+        else sendChess(g.peer, { t: 'sync', id: g.id }, g.peerName)
+      } catch {}
+    }, 700)
+    return () => clearTimeout(t)
+  }, [chessId, (db.games || {})[chessId]?.status, pub])
+
   // Chess: Elo rating update, applied exactly once per finished game.
   useEffect(() => {
     const games = db.games || {}
@@ -4629,6 +4648,12 @@ export default function App() {
       msgs[ev.id] = { ...payload, id: ev.id, pub, chatId: chat.id, at: Date.now(), sent: false }
       return { ...s, msgs }
     })
+    // Game moves are hidden from the message list, but they must survive an app
+    // kill. Put them in the retry outbox before the first network attempt: a
+    // single lost move used to freeze the game for both players.
+    if (!ephemeral && skipStore) setDb((s) => (
+      (s.outbox || []).some((e) => e.id === ev.id) ? s : { ...s, outbox: [...(s.outbox || []), ev] }
+    ))
 
     const markSent = () => setDb((s) => {
       if (!s.msgs[ev.id]) return s
@@ -5027,6 +5052,26 @@ export default function App() {
       return
     }
     if (!cur) return
+    // Resync handshake: after a lost move both sides used to wait forever.
+    // Opening a game asks the opponent for its latest position.
+    if (msg.t === 'sync') {
+      if (cur.status !== 'invited') {
+        sendChess(peer, { t: 'state', id: cur.id, moves: cur.moves || [], fen: cur.fen, status: cur.status, result: cur.result || null, reason: cur.reason || null }, name)
+      }
+      return
+    }
+    if (msg.t === 'state') {
+      if (cur.status === 'finished') return
+      const moves = Array.isArray(msg.moves) ? msg.moves : []
+      const chess = new Chess()
+      try { for (const m of moves) chess.move({ from: m.from, to: m.to, ...(m.promotion ? { promotion: m.promotion } : {}) }) } catch { return }
+      const info = endInfo(chess)
+      const status = msg.status === 'finished' || info.status === 'finished' ? 'finished' : 'active'
+      if (moves.length < (cur.moves || []).length) return
+      if (moves.length === (cur.moves || []).length && status !== 'finished') return
+      upsertGame(msg.id, { moves, fen: chess.fen(), status, result: msg.result || info.result, reason: msg.reason || info.reason, oppRating, drawOffer: false, seen: false })
+      return
+    }
     if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); if (!quiet) flash(name + ' принял игру'); return }
     if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); if (!quiet) flash(name + ' отклонил игру'); return }
     if (msg.t === 'move') {
@@ -5117,6 +5162,21 @@ export default function App() {
       return
     }
     if (!cur) return
+    if (msg.t === 'sync') {
+      if (cur.status !== 'invited') sendGame(peer, 'ttt', { t: 'state', id: cur.id, board: cur.board, turn: cur.turn, status: cur.status, result: cur.result || null }, name)
+      return
+    }
+    if (msg.t === 'state') {
+      if (cur.status === 'finished') return
+      const board = Array.isArray(msg.board) ? msg.board.slice(0, 9) : []
+      const filled = board.filter(Boolean).length
+      if (filled < (cur.board || []).filter(Boolean).length) return
+      if (filled === (cur.board || []).filter(Boolean).length && msg.status !== 'finished') return
+      const w = tttWinner(board)
+      const status = msg.status === 'finished' || w ? 'finished' : 'active'
+      upsertGame(msg.id, { board, turn: msg.turn || cur.turn, status, result: msg.result || (w && w.mark) || null, seen: false })
+      return
+    }
     if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); if (!quiet) flash(name + ' принял игру'); return }
     if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); if (!quiet) flash(name + ' отклонил игру'); return }
     if (msg.t === 'move') {
@@ -5170,6 +5230,18 @@ export default function App() {
       return
     }
     if (!cur) return
+    if (msg.t === 'sync') {
+      if (cur.status !== 'invited') sendGame(peer, 'words', { t: 'state', id: cur.id, chain: cur.chain || [], turn: cur.turn, status: cur.status }, name)
+      return
+    }
+    if (msg.t === 'state') {
+      if (cur.status === 'finished') return
+      const chain = Array.isArray(msg.chain) ? msg.chain : []
+      if (chain.length < (cur.chain || []).length) return
+      if (chain.length === (cur.chain || []).length && msg.status !== 'finished') return
+      upsertGame(msg.id, { chain, turn: msg.turn || cur.turn, status: msg.status === 'finished' ? 'finished' : 'active', seen: false })
+      return
+    }
     if (msg.t === 'accept') { upsertGame(msg.id, { status: 'active', seen: false }); if (!quiet) flash(name + ' принял игру'); return }
     if (msg.t === 'decline') { upsertGame(msg.id, { status: 'finished', result: 'declined', seen: false }); if (!quiet) flash(name + ' отклонил игру'); return }
     if (msg.t === 'word') {
