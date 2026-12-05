@@ -35,6 +35,21 @@ const schedNotifEnabled = () => { try { return localStorage.getItem(SCHED_NOTIF_
 // load /changelog.json, so future releases can update this without a rebuild.
 const CHANGELOG = [
   {
+    v: '1.0.256', d: '6 декабря 2026',
+    items: [
+      'Редактор тем: ввод цвета в HEX, RGB и HSL, градиентный фон с наклоном',
+      'Экспорт темы в буфер и импорт темы из JSON',
+      'Авто-тема по закату: восход и закат считаются по геолокации, без неё — по Тюмени',
+      'Четыре шрифта и три толщины текста сообщений',
+      'Свой emoji-статус рядом с именем в профиле',
+      'Превью сообщений в списке чатов можно выключить',
+      'Эффект при отправке: по эмодзи, без эффекта, кукуруза, праздник, сердечки, звёзды',
+      'Обои для отдельного чата, живые (анимированные) обои',
+      'Больше реакций в меню сообщения — 10 эмодзи',
+      'Экспорт и импорт всего оформления одним JSON'
+    ]
+  },
+  {
     v: '1.0.254', d: '6 декабря 2026',
     items: [
       'Настройки как в Telegram: отдельные экраны по категориям вместо одной длинной страницы',
@@ -222,6 +237,10 @@ const THEMES = [
 const THEME_BY_ID = Object.fromEntries(THEMES.map((t) => [t.id, t]))
 
 const FONT_SCALES = [['small', 'Мелкий'], ['normal', 'Обычный'], ['large', 'Крупный']]
+const FONT_FAMILIES = [['system', 'Системный'], ['rounded', 'Скруглённый'], ['serif', 'С засечками'], ['mono', 'Моно']]
+const MSG_WEIGHTS = [['normal', 'Обычная'], ['medium', 'Средняя'], ['bold', 'Жирная']]
+const SEND_EFFECTS = [['auto', 'По эмодзи'], ['none', 'Без эффекта'], ['corn', 'Кукуруза'], ['party', 'Праздник'], ['love', 'Сердечки'], ['stars', 'Звёзды']]
+const EMOJI_STATUSES = ['', '😀', '🔥', '🌽', '❤️', '💯', '🎮', '🎧', '📚', '😎']
 const BUBBLE_STYLES = [['classic', 'Классический'], ['flat', 'Плоский'], ['round', 'Крупные']]
 const BUBBLE_RADIUS = { classic: 16, flat: 7, round: 21 }
 
@@ -265,6 +284,88 @@ const rgbaHex = (hex, a) => {
   const c = hexToRgbArr(hex)
   return c ? `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${a})` : hex
 }
+const rgbToHex = (r, g, b) => '#' + [r, g, b].map((v) => Math.max(0, Math.min(255, Math.round(Number(v) || 0))).toString(16).padStart(2, '0')).join('')
+const hexToHsl = (hex) => {
+  const c = hexToRgbArr(hex)
+  if (!c) return null
+  const [r0, g0, b0] = c.map((v) => v / 255)
+  const max = Math.max(r0, g0, b0)
+  const min = Math.min(r0, g0, b0)
+  const l = (max + min) / 2
+  const d = max - min
+  let h = 0
+  let s = 0
+  if (d) {
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
+    if (max === r0) h = (g0 - b0) / d + (g0 < b0 ? 6 : 0)
+    else if (max === g0) h = (b0 - r0) / d + 2
+    else h = (r0 - g0) / d + 4
+    h *= 60
+  }
+  return { h: Math.round(h), s: Math.round(s * 100), l: Math.round(l * 100) }
+}
+const hslToHex = (h, s, l) => {
+  const H = ((Number(h) || 0) % 360 + 360) % 360 / 360
+  const S = Math.max(0, Math.min(100, Number(s) || 0)) / 100
+  const L = Math.max(0, Math.min(100, Number(l) || 0)) / 100
+  const q = L < 0.5 ? L * (1 + S) : L + S - L * S
+  const p = 2 * L - q
+  const f = (t) => {
+    let x = t
+    if (x < 0) x += 1
+    if (x > 1) x -= 1
+    if (x < 1 / 6) return p + (q - p) * 6 * x
+    if (x < 1 / 2) return q
+    if (x < 2 / 3) return p + (q - p) * (2 / 3 - x) * 6
+    return p
+  }
+  return rgbToHex(f(H + 1 / 3) * 255, f(H) * 255, f(H - 1 / 3) * 255)
+}
+
+// Sunrise/sunset for auto-theme. Compact version of the SunCalc formulas; bad
+// latitude (polar day/night) or invalid coordinates return null.
+const RAD = Math.PI / 180
+const DAY_MS = 86400000
+const J1970 = 2440588
+const J2000 = 2451545
+const OBLIQUITY = RAD * 23.4397
+const solarFromJulian = (j) => (j + 0.5 - J1970) * DAY_MS
+const solarToDays = (ms) => ms / DAY_MS - 0.5 + J1970 - J2000
+const solarDeclination = (L) => Math.asin(Math.sin(OBLIQUITY) * Math.sin(L))
+const solarMeanAnomaly = (d) => RAD * (357.5291 + 0.98560028 * d)
+const solarEcliptic = (M) => {
+  const C = RAD * (1.9148 * Math.sin(M) + 0.02 * Math.sin(2 * M) + 0.0003 * Math.sin(3 * M))
+  return M + C + RAD * 102.9372 + Math.PI
+}
+const solarTransit = (ds, M, L) => J2000 + ds + 0.0053 * Math.sin(M) - 0.0069 * Math.sin(2 * L)
+const solarJ = (h, lw, phi, dec, n, M, L) => {
+  const w = Math.acos((Math.sin(h) - Math.sin(phi) * Math.sin(dec)) / (Math.cos(phi) * Math.cos(dec)))
+  if (!Number.isFinite(w)) return null
+  const a = 0.0009 + (w + lw) / (2 * Math.PI) + n
+  return solarTransit(a, M, L)
+}
+const sunTimes = (date, lat, lon) => {
+  const la = Number(lat)
+  const lo = Number(lon)
+  if (!Number.isFinite(la) || !Number.isFinite(lo) || Math.abs(la) > 66) return null
+  const lw = RAD * -lo
+  const phi = RAD * la
+  const d = solarToDays(date.valueOf())
+  const n = Math.round(d - 0.0009 - lw / (2 * Math.PI))
+  const ds = 0.0009 + lw / (2 * Math.PI) + n
+  const M = solarMeanAnomaly(ds)
+  const L = solarEcliptic(M)
+  const dec = solarDeclination(L)
+  const noon = solarTransit(ds, M, L)
+  const setJ = solarJ(-0.833 * RAD, lw, phi, dec, n, M, L)
+  if (setJ == null) return null
+  const riseJ = noon - (setJ - noon)
+  const toMin = (j) => {
+    const dt = new Date(solarFromJulian(j))
+    return dt.getHours() * 60 + dt.getMinutes()
+  }
+  return { sunrise: toMin(riseJ), sunset: toMin(setJ), noon: toMin(noon) }
+}
 
 // Colours that generated themes override. Kept in one place so switching back to
 // a CSS-drawn theme can cleanly remove every inline value.
@@ -278,12 +379,17 @@ const THEME_VARS = [
 function themePalette(t) {
   const light = t.mode === 'light'
   const bg = t.bg || '#0e1621'
+  const bg2 = t.gradient && hexToRgbArr(t.bg2) ? t.bg2 : null
   const ink = t.ink || '#eef4ff'
   const g1 = t.glow1 || '#3b82f6'
   const g2 = t.glow2 || '#8b5cf6'
-  const panel = mixHex(bg, '#ffffff', light ? 0.55 : 0.07)
-  const panel2 = mixHex(bg, '#ffffff', light ? 0.38 : 0.12)
-  const panel3 = mixHex(bg, '#ffffff', light ? 0.22 : 0.18)
+  const angle = Number.isFinite(Number(t.angle)) ? Number(t.angle) : 165
+  const baseBg = bg2
+    ? `linear-gradient(${angle}deg, ${bg} 0%, ${bg2} 100%)`
+    : `linear-gradient(${angle}deg, ${mixHex(bg, '#ffffff', light ? 0.10 : 0.06)} 0%, ${bg} 55%, ${mixHex(bg, '#000000', light ? 0 : 0.10)} 100%)`
+  const panel = mixHex(bg, bg2 || '#ffffff', light ? 0.55 : 0.07)
+  const panel2 = mixHex(bg, bg2 || '#ffffff', light ? 0.38 : 0.12)
+  const panel3 = mixHex(bg, bg2 || '#ffffff', light ? 0.22 : 0.18)
   const line = light ? mixHex(bg, '#000000', 0.10) : mixHex(bg, '#000000', 0.30)
   const pageBg = light ? mixHex(bg, '#ffffff', 0.35) : mixHex(bg, '#000000', 0.28)
   const topBg = rgbaHex(panel, 0.95)
@@ -295,14 +401,14 @@ function themePalette(t) {
     bg,
     vars: {
       '--bg': bg,
-      '--bg2': mixHex(bg, ink, 0.06),
+      '--bg2': bg2 || mixHex(bg, ink, 0.06),
       '--panel': panel,
       '--panel2': panel2,
       '--panel3': panel3,
       '--line': line,
       '--text': ink,
       '--muted': mixHex(ink, bg, 0.55),
-      '--bubble-in': mixHex(bg, '#ffffff', light ? 0.55 : 0.10),
+      '--bubble-in': mixHex(bg, bg2 || '#ffffff', light ? 0.55 : 0.10),
       '--page-bg': pageBg,
       '--app-border': mixHex(bg, ink, 0.14),
       '--top-bg': topBg,
@@ -316,8 +422,8 @@ function themePalette(t) {
       '--danger': '#ef5350',
       '--warn': '#f0a52b',
       '--app-bg': t.noGlow
-        ? `linear-gradient(165deg, ${mixHex(bg, '#ffffff', light ? 0.04 : 0.03)} 0%, ${bg} 55%, ${mixHex(bg, '#000000', light ? 0 : 0.10)} 100%)`
-        : `radial-gradient(120% 90% at 8% -10%, ${rgbaHex(g1, light ? 0.28 : 0.46)} 0%, transparent 55%), radial-gradient(120% 90% at 100% 108%, ${rgbaHex(g2, light ? 0.24 : 0.40)} 0%, transparent 58%), linear-gradient(165deg, ${mixHex(bg, '#ffffff', light ? 0.10 : 0.06)} 0%, ${bg} 55%, ${mixHex(bg, '#000000', light ? 0 : 0.10)} 100%)`,
+        ? `linear-gradient(${angle}deg, ${mixHex(bg, bg2 || '#ffffff', light ? 0.04 : 0.03)} 0%, ${bg} 55%, ${(bg2 ? mixHex(bg2, '#000000', light ? 0 : 0.10) : mixHex(bg, '#000000', light ? 0 : 0.10))} 100%)`
+        : `radial-gradient(120% 90% at 8% -10%, ${rgbaHex(g1, light ? 0.28 : 0.46)} 0%, transparent 55%), radial-gradient(120% 90% at 100% 108%, ${rgbaHex(g2, light ? 0.24 : 0.40)} 0%, transparent 58%), ${baseBg}`,
       '--glow': `radial-gradient(34% 34% at 14% 12%, ${rgbaHex(g1, light ? 0.26 : 0.42)}, transparent 62%), radial-gradient(30% 30% at 88% 18%, ${rgbaHex(g2, light ? 0.24 : 0.40)}, transparent 62%), radial-gradient(38% 38% at 54% 92%, ${rgbaHex(g1, light ? 0.14 : 0.22)}, transparent 62%)`
     }
   }
@@ -424,6 +530,19 @@ const normalize = (d) => {
     msgRadius: typeof d.msgRadius === 'number' ? Math.min(30, Math.max(4, d.msgRadius)) : (BUBBLE_RADIUS[d.bubbleStyle] || 16),
     msgWidth: typeof d.msgWidth === 'number' ? Math.min(92, Math.max(55, d.msgWidth)) : 76,
     msgGap: typeof d.msgGap === 'number' ? Math.min(10, Math.max(0, d.msgGap)) : 3,
+    fontFamily: ['system', 'rounded', 'serif', 'mono'].includes(d.fontFamily) ? d.fontFamily : 'system',
+    msgWeight: ['normal', 'medium', 'bold'].includes(d.msgWeight) ? d.msgWeight : 'normal',
+    chatPreview: d.chatPreview !== false,
+    emojiStatus: typeof d.emojiStatus === 'string' ? d.emojiStatus.slice(0, 8) : '',
+    sendEffect: ['auto', 'none', 'corn', 'party', 'love', 'stars'].includes(d.sendEffect) ? d.sendEffect : 'auto',
+    wallpaperAnim: d.wallpaperAnim === true,
+    chatStyles: Object.fromEntries(
+      Object.entries(d.chatStyles || {}).filter(([, v]) => v && WALLPAPERS.some((w) => w.id === v.wallpaperId)).slice(0, 120)
+    ),
+    autoMode: d.autoMode === 'sunset' ? 'sunset' : 'time',
+    geo: d.geo && Number.isFinite(Number(d.geo.lat)) && Number.isFinite(Number(d.geo.lon))
+      ? { lat: Math.max(-65, Math.min(65, Number(d.geo.lat))), lon: Math.max(-180, Math.min(180, Number(d.geo.lon))) }
+      : null,
     customThemes: Array.isArray(d.customThemes)
       ? d.customThemes.filter((t) => t && t.id && t.name && hexToRgbArr(t.bg) && hexToRgbArr(t.ink)).slice(0, 60)
       : [],
@@ -2200,6 +2319,8 @@ export default function App() {
     } catch {}
   }
   const [themeDraft, setThemeDraft] = useState(null)
+  const [teColorMode, setTeColorMode] = useState('hex')
+  const [teImport, setTeImport] = useState('')
   const openSettingsPage = (id) => {
     setSettingsPage(id)
     requestAnimationFrame(() => {
@@ -2207,14 +2328,78 @@ export default function App() {
       if (el) el.scrollTop = 0
     })
   }
+  const [styleIO, setStyleIO] = useState('')
+  const enableSunset = () => {
+    setDb((s) => ({ ...s, autoMode: 'sunset' }))
+    if (typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition(
+        (p) => setDb((s) => ({ ...s, geo: { lat: p.coords.latitude, lon: p.coords.longitude } })),
+        () => flash('Геолокация недоступна — закат считаю по Тюмени'),
+        { timeout: 6000, maximumAge: 86400000 }
+      )
+    }
+  }
+  const LOOK_KEYS = ['theme', 'accent', 'fontScale', 'bubbleStyle', 'msgRadius', 'msgWidth', 'msgGap', 'glow', 'animations', 'wallpaper', 'wallpaperId', 'wallpaperCustom', 'wallpaperDim', 'wallpaperAnim', 'autoStart', 'autoEnd', 'autoMode', 'customThemes', 'fontFamily', 'msgWeight', 'emojiStatus', 'sendEffect', 'chatPreview', 'chatStyles']
+  const exportLook = () => {
+    const data = Object.fromEntries(LOOK_KEYS.map((k) => [k, db[k]]))
+    const json = JSON.stringify(data, null, 2)
+    setStyleIO(json)
+    copy(json)
+    flash('Оформление скопировано в буфер')
+  }
+  const importLook = () => {
+    try {
+      const raw = JSON.parse(styleIO)
+      const picked = Object.fromEntries(LOOK_KEYS.filter((k) => raw[k] !== undefined).map((k) => [k, raw[k]]))
+      setDb((s) => normalize({ ...s, ...picked }))
+      setStyleIO('')
+      setModal(null)
+      flash('Оформление загружено')
+    } catch { flash('Не получилось прочитать JSON') }
+  }
   const openThemeEditor = (theme) => {
     const acc = /^#[0-9a-f]{6}$/i.test(db.accent || '')
       ? { a: db.accent, b: lightenHex(db.accent, 0.22) }
       : (ACCENTS.find((x) => x.id === (db.accent || 'blue')) || ACCENTS[0])
     setThemeDraft(theme
       ? { ...theme }
-      : { id: 'th' + Date.now().toString(36), name: 'Моя тема', bg: '#0d1626', ink: '#eef4ff', glow1: acc.a, glow2: acc.b, mode: 'dark' })
+      : { id: 'th' + Date.now().toString(36), name: 'Моя тема', bg: '#0d1626', ink: '#eef4ff', glow1: acc.a, glow2: acc.b, mode: 'dark', gradient: false, bg2: '#1b2b52', angle: 165 })
+    setTeColorMode('hex')
+    setTeImport('')
     setModal('themeEditor')
+  }
+  const cleanTheme = (t) => {
+    if (!t || typeof t !== 'object') return null
+    const hex = (v, fb) => /^#[0-9a-f]{6}$/i.test(String(v || '')) ? String(v).toLowerCase() : fb
+    return {
+      id: String(t.id || 'th' + Date.now().toString(36)).replace(/[^a-z0-9_-]/gi, '').slice(0, 24) || 'th' + Date.now().toString(36),
+      name: String(t.name || 'Импортированная тема').trim().slice(0, 24) || 'Импортированная тема',
+      bg: hex(t.bg, '#0d1626'),
+      ink: hex(t.ink, '#eef4ff'),
+      glow1: hex(t.glow1, '#3b82f6'),
+      glow2: hex(t.glow2, '#8b5cf6'),
+      mode: t.mode === 'light' ? 'light' : 'dark',
+      gradient: t.gradient === true,
+      bg2: hex(t.bg2, '#1b2b52'),
+      angle: Math.min(360, Math.max(0, Number(t.angle) || 165))
+    }
+  }
+  const exportTheme = () => {
+    if (!themeDraft) return
+    const data = cleanTheme(themeDraft)
+    copy(JSON.stringify({ cornTheme: 1, ...data }, null, 2))
+    flash('Тема скопирована в буфер')
+  }
+  const importTheme = () => {
+    try {
+      const raw = JSON.parse(teImport)
+      const t = cleanTheme(raw && raw.cornTheme ? raw : raw)
+      if (!t) { flash('Не похоже на тему CornGram'); return }
+      t.id = 'th' + Date.now().toString(36)
+      setThemeDraft(t)
+      setTeImport('')
+      flash('Тема загружена в редактор')
+    } catch { flash('Не получилось прочитать JSON') }
   }
   const saveTheme = () => {
     if (!themeDraft) return
@@ -2505,6 +2690,9 @@ export default function App() {
 
   const pub = db.sk ? getPublicKey(hexToBytes(db.sk)) : null
   const active = db.chats.find((c) => c.id === activeId) || null
+  const chatWall = (activeId && (db.chatStyles || {})[activeId]) || null
+  const effectiveWallpaper = (chatWall && chatWall.wallpaperId) || db.wallpaperId || 'default'
+  const customWallpaper = effectiveWallpaper === 'custom' ? db.wallpaperCustom : ''
   const chatsKey = db.chats.map((c) => c.id).join('|')
   const mutedIds = (db.chats || []).filter((c) => c.muted).map((c) => c.id).join(',')
   callRef.current = call
@@ -2638,11 +2826,14 @@ export default function App() {
     const m = String(s || '').match(/^(\d{2}):(\d{2})$/)
     return m ? Number(m[1]) * 60 + Number(m[2]) : 0
   }
+  const autoSun = db.autoMode === 'sunset'
+    ? sunTimes(new Date(clockMin * 60000), (db.geo || { lat: 55.15 }).lat, (db.geo || { lon: 65.53 }).lon)
+    : null
   const autoLight = (() => {
     const now = new Date(clockMin * 60000)
     const cur = now.getHours() * 60 + now.getMinutes()
-    const start = minutesOfDay(db.autoStart || '07:00')
-    const end = minutesOfDay(db.autoEnd || '23:00')
+    const start = autoSun ? autoSun.sunrise : minutesOfDay(db.autoStart || '07:00')
+    const end = autoSun ? autoSun.sunset : minutesOfDay(db.autoEnd || '23:00')
     return start <= end ? (cur >= start && cur < end) : (cur >= start || cur < end)
   })()
 
@@ -2681,6 +2872,8 @@ export default function App() {
     else delete root.dataset.mode
     root.dataset.font = db.fontScale || 'normal'
     root.dataset.bubbles = db.bubbleStyle || 'classic'
+    root.dataset.fontfamily = db.fontFamily || 'system'
+    root.dataset.msgweight = db.msgWeight || 'normal'
     root.dataset.glow = db.glow === false ? 'off' : 'on'
     // Generated/custom themes paint every surface from their own palette;
     // switching back to a CSS theme must remove those inline values again.
@@ -2693,6 +2886,7 @@ export default function App() {
     root.style.setProperty('--msg-radius', (db.msgRadius || 16) + 'px')
     root.style.setProperty('--msg-width', (db.msgWidth || 76) + '%')
     root.style.setProperty('--msg-gap', (db.msgGap ?? 3) + 'px')
+    root.style.setProperty('--msg-weight', db.msgWeight === 'bold' ? '600' : db.msgWeight === 'medium' ? '500' : '400')
     // Derive translucent accent shades so selection/unread/focus states follow
     // whichever accent the person picked instead of staying default blue.
     const rgb = (hex) => {
@@ -2714,7 +2908,7 @@ export default function App() {
       }[resolvedTheme] || '#0e1621')
       meta.content = tc
     } catch {}
-  }, [tokenTheme, palette, resolvedTheme, db.accent, db.fontScale, db.bubbleStyle, db.glow, db.msgRadius, db.msgWidth, db.msgGap])
+  }, [tokenTheme, palette, resolvedTheme, db.accent, db.fontScale, db.bubbleStyle, db.fontFamily, db.msgWeight, db.glow, db.msgRadius, db.msgWidth, db.msgGap])
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 2500); return () => clearTimeout(t) }, [toast])
   useEffect(() => {
     const el = inputRef.current
@@ -5257,7 +5451,11 @@ export default function App() {
   async function send(textArg, attachments) {
     const text = (textArg ?? draft).trim()
     if ((!text && !attachments?.length) || !active || !db.sk) return
-    if (text) triggerFx(text)
+    if (text) {
+      const eff = dbRef.current.sendEffect || 'auto'
+      if (eff === 'auto') triggerFx(text)
+      else if (eff !== 'none') setFx({ t: eff, k: Date.now() })
+    }
     setDraft('')
     navigator.vibrate?.(8)
     const reply = replyTo ? { id: replyTo.id, n: replyTo.n || '', x: (replyTo.x || (replyTo.st ? 'стикер' : replyTo.a?.length ? 'вложение' : '')).slice(0, 120), k: replyTo.a?.[0]?.kind || '' } : null
@@ -7031,7 +7229,8 @@ export default function App() {
             {c.muted ? <span className="tag"><Icon name="bell-off" size={12} /></span> : null}
           </div>
           <div className="chat-preview">
-            {draftText ? <span className="draft">Черновик: {draftText}</span>
+            {db.chatPreview === false ? (u ? 'Новые сообщения' : '\u00A0')
+              : draftText ? <span className="draft">Черновик: {draftText}</span>
               : last ? <>{last.pub === pub ? 'Вы: ' : (!isDm(c) && last.n ? last.n + ': ' : '')}{last.x || (last.a?.length ? <><Icon name="attach" size={12} /> Вложение</> : last.st || '')}</>
                 : 'Нет сообщений'}
           </div>
@@ -7386,7 +7585,7 @@ export default function App() {
               <button className="link" onClick={() => toggleBlock(active.peer)}>Разблокировать</button>
             </div>
           )}
-          <main className={'messages wp-' + (db.wallpaperId || 'default')} style={db.wallpaper !== false && db.wallpaperId === 'custom' && db.wallpaperCustom ? { backgroundImage: `linear-gradient(rgba(0,0,0,${Math.min(60, db.wallpaperDim || 0) / 100}), rgba(0,0,0,${Math.min(60, db.wallpaperDim || 0) / 100})), url(${db.wallpaperCustom})`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined} ref={messagesRef} onScroll={() => { const el = messagesRef.current; if (!el) return; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 220); if (el.scrollTop < 80) loadOlder() }}>
+          <main className={'messages wp-' + effectiveWallpaper + (db.wallpaperAnim ? ' wp-anim' : '')} style={db.wallpaper !== false && effectiveWallpaper === 'custom' && customWallpaper ? { backgroundImage: `linear-gradient(rgba(0,0,0,${Math.min(60, db.wallpaperDim || 0) / 100}), rgba(0,0,0,${Math.min(60, db.wallpaperDim || 0) / 100})), url(${customWallpaper})`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined} ref={messagesRef} onScroll={() => { const el = messagesRef.current; if (!el) return; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 220); if (el.scrollTop < 80) loadOlder() }}>
             {loadingOlder && <div className="older">загрузка истории…</div>}
             {messages.length === 0 && (
               <div className="hint">
@@ -7891,7 +8090,7 @@ export default function App() {
                       <button className="settings-profile" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>
                         <Avatar av={db.avatar} name={db.name} size={52} sk={db.sk} />
                         <span className="sp-meta">
-                          <b>{db.name || 'Без имени'}</b>
+                          <b>{db.name || 'Без имени'}{db.emojiStatus ? ' ' + db.emojiStatus : ''}</b>
                           <span className="muted small">{db.username ? '@' + db.username : (db.login || 'аккаунт')}</span>
                         </span>
                         <Icon name="chevron-down" size={18} style={{ transform: 'rotate(-90deg)' }} />
@@ -7968,8 +8167,23 @@ export default function App() {
                   </div>
                   {db.theme === 'auto' ? (
                     <div className="auto-theme">
-                      <label className="auto-time">Светлая с <input type="time" value={db.autoStart || '07:00'} onChange={(e) => setDb((s) => ({ ...s, autoStart: e.target.value || '07:00' }))} /></label>
-                      <label className="auto-time">Тёмная с <input type="time" value={db.autoEnd || '23:00'} onChange={(e) => setDb((s) => ({ ...s, autoEnd: e.target.value || '23:00' }))} /></label>
+                      <div className="seg auto-mode">
+                        <button className={db.autoMode !== 'sunset' ? 'on' : ''} onClick={() => setDb((s) => ({ ...s, autoMode: 'time' }))}>По часам</button>
+                        <button className={db.autoMode === 'sunset' ? 'on' : ''} onClick={enableSunset}>По закату</button>
+                      </div>
+                      {db.autoMode === 'sunset' ? (
+                        <p className="muted small center">
+                          {autoSun
+                            ? `Светло с ${String(Math.floor(autoSun.sunrise / 60)).padStart(2, '0')}:${String(autoSun.sunrise % 60).padStart(2, '0')} до ${String(Math.floor(autoSun.sunset / 60)).padStart(2, '0')}:${String(autoSun.sunset % 60).padStart(2, '0')}`
+                            : 'Для этой широты закат не посчитать — тема останется тёмной'}
+                          {db.geo ? ' · по твоей геолокации' : ' · по Тюмени'}
+                        </p>
+                      ) : (
+                        <>
+                          <label className="auto-time">Светлая с <input type="time" value={db.autoStart || '07:00'} onChange={(e) => setDb((s) => ({ ...s, autoStart: e.target.value || '07:00' }))} /></label>
+                          <label className="auto-time">Тёмная с <input type="time" value={db.autoEnd || '23:00'} onChange={(e) => setDb((s) => ({ ...s, autoEnd: e.target.value || '23:00' }))} /></label>
+                        </>
+                      )}
                     </div>
                   ) : null}
                   <div className="settings-row">
@@ -8007,6 +8221,31 @@ export default function App() {
                     </div>
                   </div>
                   <div className="settings-row">
+                    <span>Шрифт</span>
+                    <div className="seg seg-wrap">
+                      {FONT_FAMILIES.map(([id, name]) => (
+                        <button key={id} className={(db.fontFamily || 'system') === id ? 'on' : ''} onClick={() => setDb((s) => ({ ...s, fontFamily: id }))}>{name}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="settings-row">
+                    <span>Толщина текста</span>
+                    <div className="seg">
+                      {MSG_WEIGHTS.map(([id, name]) => (
+                        <button key={id} className={(db.msgWeight || 'normal') === id ? 'on' : ''} onClick={() => setDb((s) => ({ ...s, msgWeight: id }))}>{name}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="settings-row">
+                    <span>Emoji-статус</span>
+                    <span className="settings-value">{db.emojiStatus || 'нет'}</span>
+                  </div>
+                  <div className="emoji-status-row">
+                    {EMOJI_STATUSES.map((e) => (
+                      <button key={e || 'off'} className={'emoji-status-btn' + ((db.emojiStatus || '') === e ? ' active' : '')} onClick={() => setDb((s) => ({ ...s, emojiStatus: e }))}>{e || 'нет'}</button>
+                    ))}
+                  </div>
+                  <div className="settings-row">
                     <span>Углы сообщений</span>
                     <div className="seg">
                       {BUBBLE_STYLES.map(([id, name]) => (
@@ -8029,13 +8268,20 @@ export default function App() {
                   <button className="settings-row" onClick={() => setModal('wallpaper')}>
                     <span>Обои чата</span><span className="settings-value">{db.wallpaperId === 'custom' ? 'своё фото' : ((WALLPAPERS.find((w) => w.id === (db.wallpaperId || 'default')) || WALLPAPERS[0]).name)}</span>
                   </button>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, wallpaperAnim: !s.wallpaperAnim }))}>
+                    <span>Живые обои</span><span className="settings-value">{db.wallpaperAnim ? 'вкл' : 'выкл'}</span>
+                  </button>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, glow: s.glow === false }))}>
                     <span>Свечение фона</span><span className="settings-value">{db.glow === false ? 'выкл' : 'вкл'}</span>
                   </button>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, animations: s.animations === false }))}>
                     <span>Анимации</span><span className="settings-value">{db.animations === false ? 'выкл' : 'вкл'}</span>
                   </button>
-                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, theme: 'dark', accent: 'blue', fontScale: 'normal', bubbleStyle: 'classic', msgRadius: 16, msgWidth: 76, msgGap: 3, glow: true, animations: true, wallpaperId: 'default', wallpaperCustom: '', wallpaper: true }))}>
+                  <div className="row-buttons">
+                    <button className="btn ghost" onClick={exportLook}>Экспорт вида</button>
+                    <button className="btn ghost" onClick={() => setModal('appearanceIO')}>Импорт вида</button>
+                  </div>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, theme: 'dark', accent: 'blue', fontScale: 'normal', fontFamily: 'system', msgWeight: 'normal', bubbleStyle: 'classic', msgRadius: 16, msgWidth: 76, msgGap: 3, glow: true, animations: true, wallpaperId: 'default', wallpaperCustom: '', wallpaper: true, wallpaperAnim: false, emojiStatus: '', sendEffect: 'auto', chatStyles: {} }))}>
                     <span>Сбросить оформление</span><span className="settings-value">по умолчанию</span>
                   </button>
                 </div>
@@ -8064,6 +8310,17 @@ export default function App() {
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, transcribe: s.transcribe === false }))}>
                     <span>Расшифровка голосовых</span><span className="settings-value">{db.transcribe === false ? 'выкл' : 'вкл'}</span>
                   </button>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, chatPreview: s.chatPreview === false }))}>
+                    <span>Превью сообщений в списке</span><span className="settings-value">{db.chatPreview === false ? 'выкл' : 'вкл'}</span>
+                  </button>
+                  <div className="settings-row">
+                    <span>Эффект при отправке</span>
+                    <div className="seg seg-wrap">
+                      {SEND_EFFECTS.map(([id, name]) => (
+                        <button key={id} className={(db.sendEffect || 'auto') === id ? 'on' : ''} onClick={() => setDb((s) => ({ ...s, sendEffect: id }))}>{name}</button>
+                      ))}
+                    </div>
+                  </div>
                   <div className="settings-row">
                     <span>Переводить сообщения на</span><span className="settings-value">{(TRANS_LANGS.find((l) => l[0] === (db.translateTo || 'ru')) || TRANS_LANGS[0])[1]}</span>
                   </div>
@@ -8172,22 +8429,53 @@ export default function App() {
 
             {modal === 'themeEditor' && themeDraft && (() => {
               const prev = themePalette(themeDraft)
-              const field = (label, key) => (
-                <label className="te-field">
-                  <span>{label}</span>
-                  <span className="te-color">
-                    <input type="color" value={/^#[0-9a-f]{6}$/i.test(themeDraft[key] || '') ? themeDraft[key] : '#000000'} onChange={(e) => setThemeDraft((d) => ({ ...d, [key]: e.target.value }))} />
-                    <input
-                      className="te-hex"
-                      value={themeDraft[key] || ''}
-                      maxLength={7}
-                      spellCheck={false}
-                      onChange={(e) => setThemeDraft((d) => ({ ...d, [key]: e.target.value.startsWith('#') ? e.target.value : '#' + e.target.value }))}
-                      onBlur={() => setThemeDraft((d) => ({ ...d, [key]: /^#[0-9a-f]{6}$/i.test(d[key] || '') ? d[key].toLowerCase() : '#000000' }))}
-                    />
-                  </span>
-                </label>
-              )
+              const field = (label, key) => {
+                const hex = /^#[0-9a-f]{6}$/i.test(themeDraft[key] || '') ? themeDraft[key] : '#000000'
+                const rgb = hexToRgbArr(hex) || [0, 0, 0]
+                const hsl = hexToHsl(hex) || { h: 0, s: 0, l: 0 }
+                const setHex = (v) => setThemeDraft((d) => ({ ...d, [key]: v }))
+                return (
+                  <label className="te-field">
+                    <span>{label}</span>
+                    <span className="te-color">
+                      <input type="color" value={hex} onChange={(e) => setHex(e.target.value)} />
+                      {teColorMode === 'hex' ? (
+                        <input
+                          className="te-hex"
+                          value={themeDraft[key] || ''}
+                          maxLength={7}
+                          spellCheck={false}
+                          onChange={(e) => setHex(e.target.value.startsWith('#') ? e.target.value : '#' + e.target.value)}
+                          onBlur={() => setHex(/^#[0-9a-f]{6}$/i.test(themeDraft[key] || '') ? themeDraft[key].toLowerCase() : '#000000')}
+                        />
+                      ) : teColorMode === 'rgb' ? (
+                        <span className="te-nums">
+                          {rgb.map((v, i) => (
+                            <input
+                              key={i}
+                              type="number"
+                              min="0"
+                              max="255"
+                              value={v}
+                              onChange={(e) => {
+                                const c = [...rgb]
+                                c[i] = e.target.value === '' ? 0 : Math.max(0, Math.min(255, Number(e.target.value) || 0))
+                                setHex(rgbToHex(c[0], c[1], c[2]))
+                              }}
+                            />
+                          ))}
+                        </span>
+                      ) : (
+                        <span className="te-nums">
+                          <input type="number" min="0" max="360" value={hsl.h} onChange={(e) => setHex(hslToHex(e.target.value, hsl.s, hsl.l))} />
+                          <input type="number" min="0" max="100" value={hsl.s} onChange={(e) => setHex(hslToHex(hsl.h, e.target.value, hsl.l))} />
+                          <input type="number" min="0" max="100" value={hsl.l} onChange={(e) => setHex(hslToHex(hsl.h, hsl.s, e.target.value))} />
+                        </span>
+                      )}
+                    </span>
+                  </label>
+                )
+              }
               return (
                 <>
                   <h3>Создать тему</h3>
@@ -8201,15 +8489,42 @@ export default function App() {
                     <span>Название</span>
                     <input className="field" value={themeDraft.name} maxLength={24} onChange={(e) => setThemeDraft((d) => ({ ...d, name: e.target.value }))} />
                   </label>
+                  <div className="te-mode seg">
+                    <button className={teColorMode === 'hex' ? 'on' : ''} onClick={() => setTeColorMode('hex')}>HEX</button>
+                    <button className={teColorMode === 'rgb' ? 'on' : ''} onClick={() => setTeColorMode('rgb')}>RGB</button>
+                    <button className={teColorMode === 'hsl' ? 'on' : ''} onClick={() => setTeColorMode('hsl')}>HSL</button>
+                  </div>
                   {field('Фон', 'bg')}
                   {field('Текст', 'ink')}
                   {field('Свечение 1', 'glow1')}
                   {field('Свечение 2', 'glow2')}
-                  <div className="te-mode">
-                    <button className={'chip' + (themeDraft.mode !== 'light' ? ' active' : '')} onClick={() => setThemeDraft((d) => ({ ...d, mode: 'dark' }))}>Тёмная</button>
-                    <button className={'chip' + (themeDraft.mode === 'light' ? ' active' : '')} onClick={() => setThemeDraft((d) => ({ ...d, mode: 'light' }))}>Светлая</button>
+                  <div className="settings-row">
+                    <span>Градиент фона</span>
+                    <div className="seg">
+                      <button className={!themeDraft.gradient ? 'on' : ''} onClick={() => setThemeDraft((d) => ({ ...d, gradient: false }))}>Нет</button>
+                      <button className={themeDraft.gradient ? 'on' : ''} onClick={() => setThemeDraft((d) => ({ ...d, gradient: true }))}>Да</button>
+                    </div>
+                  </div>
+                  {themeDraft.gradient ? (
+                    <>
+                      {field('Второй цвет', 'bg2')}
+                      <div className="settings-row slider-row">
+                        <span>Наклон · {themeDraft.angle ?? 165}°</span>
+                        <input type="range" min="0" max="360" step="5" value={themeDraft.angle ?? 165} onChange={(e) => setThemeDraft((d) => ({ ...d, angle: Number(e.target.value) }))} />
+                      </div>
+                    </>
+                  ) : null}
+                  <div className="te-mode seg">
+                    <button className={themeDraft.mode !== 'light' ? 'on' : ''} onClick={() => setThemeDraft((d) => ({ ...d, mode: 'dark' }))}>Тёмная</button>
+                    <button className={themeDraft.mode === 'light' ? 'on' : ''} onClick={() => setThemeDraft((d) => ({ ...d, mode: 'light' }))}>Светлая</button>
                   </div>
                   <button className="btn wide" onClick={saveTheme}>Сохранить и применить</button>
+                  <button className="btn ghost wide" onClick={exportTheme}>Экспорт темы в буфер</button>
+                  <details className="te-more">
+                    <summary>Импорт темы из JSON</summary>
+                    <textarea className="field te-import" rows={4} spellCheck={false} placeholder='{"bg":"#0d1626","ink":"#eef4ff"}' value={teImport} onChange={(e) => setTeImport(e.target.value)} />
+                    <button className="btn ghost wide" onClick={importTheme}>Загрузить в редактор</button>
+                  </details>
                   <button className="btn ghost wide" onClick={() => { setThemeDraft(null); setModal(null) }}>Отмена</button>
                 </>
               )
@@ -8251,6 +8566,47 @@ export default function App() {
                   </div>
                 ) : null}
                 <input ref={wallpaperFileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={uploadWallpaper} />
+              </>
+            )}
+
+            {modal === 'chatWallpaper' && active && (() => {
+              const cur = ((db.chatStyles || {})[active.id] || {}).wallpaperId || db.wallpaperId || 'default'
+              const pick = (id) => {
+                setDb((s) => ({ ...s, chatStyles: { ...(s.chatStyles || {}), [active.id]: { wallpaperId: id } } }))
+                setModal(null)
+                flash('Обои чата обновлены')
+              }
+              return (
+                <>
+                  <h3>Обои чата</h3>
+                  <p className="muted small center">{active.name}</p>
+                  <div className="wp-grid">
+                    {WALLPAPERS.filter((w) => w.id !== 'custom').map((w) => (
+                      <button key={w.id} className={'wp-item wp-' + w.id + (cur === w.id ? ' active' : '')} onClick={() => pick(w.id)}>
+                        <span className="wp-check">{w.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                  <button className="btn ghost wide" onClick={() => {
+                    setDb((s) => {
+                      const cs = { ...(s.chatStyles || {}) }
+                      delete cs[active.id]
+                      return { ...s, chatStyles: cs }
+                    })
+                    setModal(null)
+                    flash('Чат снова использует общие обои')
+                  }}>Как в настройках</button>
+                </>
+              )
+            })()}
+
+            {modal === 'appearanceIO' && (
+              <>
+                <h3>Импорт оформления</h3>
+                <p className="muted small">Вставь JSON, который скопирован кнопкой «Экспорт вида» на другом устройстве.</p>
+                <textarea className="field te-import" rows={7} spellCheck={false} value={styleIO} onChange={(e) => setStyleIO(e.target.value)} placeholder='{"theme":"dark", "accent":"blue"}' />
+                <button className="btn wide" onClick={importLook} disabled={!styleIO.trim()}>Применить</button>
+                <button className="btn ghost wide" onClick={() => setModal(null)}>Отмена</button>
               </>
             )}
 
@@ -8365,6 +8721,7 @@ export default function App() {
                   <button className="btn small ghost" onClick={renameChat}>ОК</button>
                 </div>
                 <button className="btn ghost wide" onClick={() => setModal('gallery')}>Медиа и файлы</button>
+                <button className="btn ghost wide" onClick={() => setModal('chatWallpaper')}>Обои чата</button>
                 <button className="btn ghost wide" onClick={() => { setSearchQuery(''); setModal('search') }}>Поиск по чату</button>
                 <button className="btn danger wide" onClick={leaveChat}>Покинуть чат</button>
               </>
@@ -8378,6 +8735,7 @@ export default function App() {
                 <button className="btn ghost wide" onClick={() => { setModal(null); startCall(true, active.peer, active.name) }}>Видеозвонок</button>
                 <button className="btn ghost wide" onClick={() => { setSearchQuery(''); setModal('search') }}>Поиск по чату</button>
                 <button className="btn ghost wide" onClick={() => setModal('gallery')}>Медиа и файлы</button>
+                <button className="btn ghost wide" onClick={() => setModal('chatWallpaper')}>Обои чата</button>
                 <label className="label">Имя собеседника</label>
                 <div className="copy-row">
                   <input className="field" value={chatName} onChange={(e) => setChatName(e.target.value)} maxLength={48} />
@@ -8393,7 +8751,7 @@ export default function App() {
                 <div className="profile-row">
                   <Avatar av={db.avatar} name={db.name} size={64} sk={db.sk} />
                   <div>
-                    <div className="profile-name">{db.name || 'Без имени'}</div>
+                    <div className="profile-name">{db.name || 'Без имени'}{db.emojiStatus ? ' ' + db.emojiStatus : ''}</div>
                     <div className="muted small">{db.username ? '@' + db.username : 'без юзернейма'}</div>
                   </div>
                 </div>
@@ -8598,7 +8956,7 @@ export default function App() {
         <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) setSheet(null) }}>
           <div className="sheet">
             <div className="react-row">
-              {['👍', '❤️', '😂', '🔥', '😮', '😢'].map((e) => (
+              {['👍', '❤️', '😂', '🔥', '😮', '😢', '🎉', '💯', '👏', '🤔'].map((e) => (
                 <button key={e} className="react-btn" onClick={() => { react(sheet, e); setSheet(null) }}>{e}</button>
               ))}
             </div>
@@ -8680,7 +9038,7 @@ export default function App() {
         <div className={'fx-rain fx-' + fx.t} key={fx.k}>
           {Array.from({ length: 20 }).map((_, i) => (
             <span key={i} style={{ left: (i * 5.1) + '%', animationDelay: (i * 0.11) + 's', fontSize: (22 + (i % 4) * 9) + 'px', animationDuration: (2.2 + (i % 3) * 0.5) + 's' }}>
-              {fx.t === 'corn' ? '🌽' : fx.t === 'party' ? '🎉' : '❤️'}
+              {fx.t === 'corn' ? '🌽' : fx.t === 'party' ? '🎉' : fx.t === 'stars' ? '✨' : '❤️'}
             </span>
           ))}
         </div>

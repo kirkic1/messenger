@@ -1059,8 +1059,8 @@ input, textarea { outline: none; }
   8% { opacity: 1 }
   100% { transform: translateY(128vh) rotate(420deg); opacity: .9 }
 }
-.react-row { display: flex; gap: 6px; justify-content: space-between; padding: 4px 2px 12px; }
-.react-btn { font-size: 26px; padding: 6px 8px; border-radius: 12px; transition: transform .18s var(--spring), background .18s; }
+.react-row { display: grid; grid-template-columns: repeat(5, 1fr); gap: 4px; padding: 4px 2px 12px; }
+.react-btn { font-size: 24px; padding: 6px 0; border-radius: 12px; text-align: center; transition: transform .18s var(--spring), background .18s; }
 .react-btn:active { transform: scale(1.25); background: var(--panel2); }
 .highlight { animation: fadeIn .4s; }
 .archive-toggle { display: flex; align-items: center; gap: 10px; width: 100%; padding: 12px; border-radius: var(--r-sm); color: var(--muted); }
@@ -1879,5 +1879,46 @@ html[data-theme="tok"][data-mode="light"] .chat-row:active { background: var(--p
 }
 .te-color code { font-size: 11.5px; color: var(--muted); }
 .te-mode { display: flex; gap: 8px; margin: 8px 0 12px; }
+.te-nums { display: flex; gap: 4px; }
+.te-nums input {
+  width: 48px; padding: 6px 4px; border-radius: 8px; text-align: center;
+  background: var(--panel2); border: 1px solid var(--hairline); color: var(--text);
+  font-size: 12.5px; -moz-appearance: textfield;
+}
+.te-nums input::-webkit-outer-spin-button, .te-nums input::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+.te-hex {
+  width: 92px; padding: 6px 8px; border-radius: 8px; text-transform: lowercase;
+  background: var(--panel2); border: 1px solid var(--hairline); color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px;
+}
+.te-more { margin: 4px 0 10px; font-size: 13px; }
+.te-more summary { cursor: pointer; color: var(--muted); padding: 8px 2px; }
+.te-import {
+  width: 100%; resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px; line-height: 1.4;
+}
+.emoji-status-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; }
+.emoji-status-btn {
+  min-width: 38px; height: 36px; padding: 0 8px; border-radius: 11px;
+  background: var(--panel2); color: var(--text); font-size: 19px;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+.emoji-status-btn.active { outline: 1.5px solid var(--accent); background: var(--accent-soft); }
+.emoji-status-btn:last-child { font-size: 12px; }
+.seg-wrap { flex-wrap: wrap; justify-content: flex-end; }
+.settings-row .seg-wrap { max-width: 70%; }
+.auto-mode { margin: 8px 0 6px; }
+
+/* Font and text weight choices */
+html[data-fontfamily="rounded"] body { font-family: "Segoe UI Variable Display", "Nunito", "Trebuchet MS", casual, -apple-system, "Segoe UI", Roboto, sans-serif; }
+html[data-fontfamily="serif"] body { font-family: Georgia, "Times New Roman", "Noto Serif", serif; }
+html[data-fontfamily="mono"] body { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Roboto Mono", monospace; }
+.bubble { font-weight: var(--msg-weight, 400); }
+
+/* Slow wallpaper motion (only when switched on in settings) */
+@keyframes wpZoom { from { background-size: 100% 100%; } to { background-size: 112% 112%; } }
+@keyframes wpDrift { from { background-position: 0 0; } to { background-position: 42px 32px; } }
+.messages.wp-custom.wp-anim { animation: wpZoom 30s ease-in-out infinite alternate; }
+.messages.wp-anim:not(.wp-custom) { animation: wpDrift 44s ease-in-out infinite alternate; }
 .prev-auto { background: linear-gradient(90deg, #eef3fa 50%, #0e1621 50%); }
 .prev-auto::before { background: rgba(127, 127, 127, .45); }
