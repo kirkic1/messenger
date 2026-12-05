@@ -12,6 +12,11 @@ import android.media.RingtoneManager;
 import android.os.Build;
 import android.os.Bundle;
 
+import java.text.SimpleDateFormat;
+import java.util.Calendar;
+import java.util.Date;
+import java.util.Locale;
+
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
 import androidx.core.app.Person;
@@ -26,9 +31,12 @@ public final class CornNotifs {
     static final String CH_MSG = "ms_messages_v2";
     static final String CH_CALL = "ms_calls_v2";
     static final String CH_MEDIA = "ms_media_v2";
+    static final String CH_SCHED = "ms_schedule_v1";
     static final String REPLY_KEY = "ms_reply_text";
     static final String CALL_TAG = "ms_call";
     static final int CALL_ID = 7310;
+    static final String SCHED_TAG = "ms_schedule";
+    static final int SCHED_ID = 7350;
 
     static final String A_REPLY = "ms.notif.reply";
     static final String A_READ = "ms.notif.read";
@@ -99,6 +107,16 @@ public final class CornNotifs {
         media.setShowBadge(false);
         media.setSound(null, null);
         nm.createNotificationChannel(media);
+
+        // Schedule stays in the shade all day. Silent, low priority, public on
+        // the lock screen: you can read it without unlocking the phone.
+        NotificationChannel sched = new NotificationChannel(CH_SCHED, "Расписание", NotificationManager.IMPORTANCE_DEFAULT);
+        sched.setDescription("Расписание на сегодня в шторке");
+        sched.setShowBadge(false);
+        sched.setSound(null, null);
+        sched.enableVibration(false);
+        sched.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
+        nm.createNotificationChannel(sched);
     }
 
     private static PendingIntent openApp(Context ctx, String chatId) {
@@ -209,5 +227,104 @@ public final class CornNotifs {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.cancel(CALL_TAG, CALL_ID);
         } catch (Exception ignored) {}
+    }
+
+    // Persistent, silent schedule card. Never alerts; only the text is updated.
+    static void showSchedule(Context ctx, String title, String text, String big) {
+        channels(ctx);
+        String t = title == null || title.isEmpty() ? "Расписание" : title;
+        String body = text == null ? "" : text;
+        String full = big == null || big.isEmpty() ? body : big;
+        NotificationCompat.Builder b = new NotificationCompat.Builder(ctx, CH_SCHED)
+                .setSmallIcon(R.drawable.ic_stat_corn)
+                .setContentTitle(t)
+                .setContentText(body)
+                .setStyle(new NotificationCompat.BigTextStyle().bigText(full))
+                .setContentIntent(openApp(ctx, null))
+                .setOngoing(true)
+                .setAutoCancel(false)
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setCategory(NotificationCompat.CATEGORY_STATUS)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC);
+        try { b.setSilent(true); } catch (Exception ignored) {}
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.notify(SCHED_TAG, SCHED_ID, b.build());
+        } catch (Exception ignored) {}
+    }
+
+    static void cancelSchedule(Context ctx) {
+        try {
+            NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(SCHED_TAG, SCHED_ID);
+        } catch (Exception ignored) {}
+    }
+
+    static void setScheduleOn(Context ctx, boolean on) {
+        try { ctx.getSharedPreferences(PREFS, 0).edit().putBoolean("sched_on", on).apply(); } catch (Exception ignored) {}
+    }
+
+    static boolean scheduleEnabled(Context ctx) {
+        try { return ctx.getSharedPreferences(PREFS, 0).getBoolean("sched_on", false); } catch (Exception ignored) { return false; }
+    }
+
+    // Rebuilds the card from the home-screen widget cache. The widget refreshes
+    // the schedule natively (even after a reboot), so the shade card stays
+    // correct without the web app being open.
+    static void showScheduleFromWidget(Context ctx) {
+        if (!scheduleEnabled(ctx)) return;
+        String text, big;
+        String group = "";
+        try {
+            android.content.SharedPreferences sp = ctx.getSharedPreferences("ms_widget", 0);
+            group = sp.getString("group", "");
+            String today = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
+            boolean isToday = today.equals(sp.getString("dateKey", ""));
+            int count = isToday ? Math.max(0, sp.getInt("rowCount", 0)) : 0;
+            String date = sp.getString("date", "");
+            String changes = isToday ? sp.getString("changes", "") : "";
+            int nowMin = Calendar.getInstance().get(Calendar.HOUR_OF_DAY) * 60 + Calendar.getInstance().get(Calendar.MINUTE);
+
+            StringBuilder sb = new StringBuilder();
+            sb.append(date == null || date.isEmpty() ? (isToday ? "Сегодня" : "Нет данных на сегодня") : date);
+            int curIdx = -1, nextIdx = -1;
+            for (int i = 0; i < count; i++) {
+                String n = sp.getString("row" + i + "_n", "");
+                String t = sp.getString("row" + i + "_t", "");
+                String s = sp.getString("row" + i + "_s", "");
+                sb.append('\n').append(n.isEmpty() ? "" : n + ". ").append(t).append(s.isEmpty() ? "" : " " + s);
+                int st = sp.getInt("row" + i + "_start", -1);
+                int en = sp.getInt("row" + i + "_end", -1);
+                if (st < 0) continue;
+                if (en < 0) en = st + 90;
+                if (nowMin >= st && nowMin < en) curIdx = i;
+                else if (nowMin < st && nextIdx < 0) nextIdx = i;
+            }
+            if (!isToday) {
+                text = "Нет данных на сегодня";
+                big = "Открой CornGram, чтобы обновить расписание";
+            } else if (count == 0) {
+                text = "На сегодня пар нет";
+                big = sb.toString();
+            } else {
+                int pick = curIdx >= 0 ? curIdx : nextIdx;
+                if (pick >= 0) {
+                    String s = sp.getString("row" + pick + "_s", "");
+                    String t = sp.getString("row" + pick + "_t", "");
+                    String time = s.split(" · ")[0];
+                    text = (curIdx >= 0 ? "Сейчас" : "Далее") + (time.isEmpty() ? "" : " " + time + ":") + " " + t;
+                } else {
+                    text = "На сегодня пар нет";
+                }
+                big = sb.toString();
+            }
+            if (changes != null && !changes.trim().isEmpty()) big = big + "\n\n" + changes;
+        } catch (Exception e) {
+            text = "Нет данных на сегодня";
+            big = "Открой CornGram, чтобы обновить расписание";
+        }
+        showSchedule(ctx, "Расписание" + (group.isEmpty() ? "" : " · " + group), text, big);
     }
 }

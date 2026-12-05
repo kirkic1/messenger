@@ -3,6 +3,13 @@ import { b64u, b64uDec } from './crypto.js'
 
 const WORKER = 'https://ms-proxy.kirkic1.workers.dev'
 const cache = new Map()
+
+// Abortable fetch: a stalled direct link (Yandex/CDN) must not hang the UI.
+async function fetchT(url, init, ms) {
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), ms)
+  try { return await fetch(url, { ...(init || {}), signal: ctrl.signal }) } finally { clearTimeout(timer) }
+}
 let phonePutFn = null, phoneGetFn = null, phoneMirrorFn = null, phoneEnabledFn = () => false
 const MIRROR_KEY = 'ms.phoneMirror'
 function mirrorHas(name) {
@@ -106,13 +113,13 @@ export async function uploadEncrypted(blob, skHex) {
   // Preferred: upload straight to Disk (no worker body limit, faster).
   try {
     const target = WORKER + '/up-url'
-    const res = await fetch(target + '?name=' + name, {
+    const res = await fetchT(target + '?name=' + name, {
       method: 'POST',
       headers: { Authorization: authHeader(target, 'POST', skHex) }
-    })
+    }, 12000)
     if (res.ok) {
       const { path, href } = await res.json()
-      const put = await fetch(href, { method: 'PUT', body: out })
+      const put = await fetchT(href, { method: 'PUT', body: out }, 600000)
       if (put.ok) result = { path, k: b64u(keyBytes) }
     }
   } catch {}
@@ -120,11 +127,11 @@ export async function uploadEncrypted(blob, skHex) {
   // Fallback: proxy through the worker.
   if (!result) {
     const target = WORKER + '/upload'
-    const res = await fetch(target + '?name=' + name, {
+    const res = await fetchT(target + '?name=' + name, {
       method: 'POST',
       headers: { Authorization: authHeader(target, 'POST', skHex) },
       body: out
-    })
+    }, 600000)
     if (!res.ok) throw new Error('upload:' + res.status)
     const { path } = await res.json()
     result = { path, k: b64u(keyBytes) }
@@ -181,28 +188,28 @@ export async function mediaUrl(at, skHex) {
     const key = await crypto.subtle.importKey('raw', b64uDec(at.k), 'AES-GCM', false, ['decrypt'])
     let enc
     const name = String(at.path).split('/').pop()
-    // Phone storage first (fast, saves data) — only files mirrored by this device.
+    // Phone storage first (fast, saves data) вЂ” only files mirrored by this device.
     if (phoneEnabledFn() && phoneGetFn && mirrorHas(name)) {
       try { enc = await phoneGetFn(name) } catch {}
     }
     // Preferred: fetch straight from Disk.
     if (!enc) try {
       const target = WORKER + '/dl-url'
-      const meta = await fetch(target + '?path=' + encodeURIComponent(at.path), {
+      const meta = await fetchT(target + '?path=' + encodeURIComponent(at.path), {
         headers: { Authorization: authHeader(target, 'GET', skHex) }
-      })
+      }, 12000)
       if (meta.ok) {
         const { href } = await meta.json()
-        const res = await fetch(href)
+        const res = await fetchT(href, undefined, 180000)
         if (res.ok) enc = await res.blob()
       }
     } catch {}
     // Fallback: proxy through the worker.
     if (!enc) {
       const target = WORKER + '/file'
-      const res = await fetch(target + '?path=' + encodeURIComponent(at.path), {
+      const res = await fetchT(target + '?path=' + encodeURIComponent(at.path), {
         headers: { Authorization: authHeader(target, 'GET', skHex) }
-      })
+      }, 600000)
       if (!res.ok) throw new Error('download:' + res.status)
       enc = await res.blob()
     }
@@ -339,7 +346,7 @@ export async function renderAnnotated(file, rotation = 0, filterCss = 'none', an
 
 export function humanSize(n) {
   if (!n) return ''
-  if (n < 1024) return n + ' Б'
-  if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' КБ'
-  return (n / 1024 / 1024).toFixed(1) + ' МБ'
+  if (n < 1024) return n + ' Р‘'
+  if (n < 1024 * 1024) return (n / 1024).toFixed(0) + ' РљР‘'
+  return (n / 1024 / 1024).toFixed(1) + ' РњР‘'
 }

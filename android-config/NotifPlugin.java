@@ -62,6 +62,30 @@ public class NotifPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void schedule(PluginCall call) {
+        Boolean on = call.getBoolean("enabled", false);
+        boolean enabled = on != null && on;
+        CornNotifs.setScheduleOn(getContext(), enabled);
+        if (!enabled) {
+            CornNotifs.cancelSchedule(getContext());
+        } else {
+            String text = call.getString("text", "");
+            String big = call.getString("big", "");
+            // No data from the web app yet: rebuild from the native widget
+            // cache, which refreshes on its own and after a reboot.
+            if (text == null || text.isEmpty()) {
+                CornNotifs.showScheduleFromWidget(getContext());
+            } else {
+                CornNotifs.showSchedule(getContext(),
+                        call.getString("title", "Расписание"),
+                        text,
+                        big);
+            }
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
     public void mediaUpdate(PluginCall call) {
         Double pos = call.getDouble("position", 0d);
         Double dur = call.getDouble("duration", 0d);

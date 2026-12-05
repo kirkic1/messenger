@@ -45,6 +45,7 @@ public class WidgetPlugin extends Plugin {
         e.putInt("rowCount", n);
         e.apply();
         try { ScheduleWidget.updateAll(ctx); } catch (Exception ignored) {}
+        try { CornNotifs.showScheduleFromWidget(ctx); } catch (Exception ignored) {}
         JSObject ret = new JSObject();
         ret.put("ok", true);
         call.resolve(ret);

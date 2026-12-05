@@ -258,6 +258,8 @@ public class ScheduleWidget extends AppWidgetProvider {
                     synchronized (LOCK) { fetching = false; }
                 }
                 if (changed) updateAll(app);
+                // Keep the optional shade card in sync with the widget cache.
+                try { CornNotifs.showScheduleFromWidget(app); } catch (Exception ignored) {}
             }
         }, "ms-widget-refresh").start();
     }

@@ -28,6 +28,50 @@ const SCHED_DEFAULT_GROUP = { id: 189, name: 'ЭМС-26-3', campus: 'Лунач�
 // Local cache so the schedule shows instantly and only refreshes when it changes.
 const lsGetJSON = (k) => { try { return JSON.parse(localStorage.getItem(k)) } catch { return null } }
 const lsSetJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) } catch {} }
+const SCHED_NOTIF_KEY = 'ms.schedNotif'
+const schedNotifEnabled = () => { try { return localStorage.getItem(SCHED_NOTIF_KEY) === '1' } catch { return false } }
+
+// Builds the text of the persistent shade notification. Kept outside React so
+// both the schedule tab and the startup effect use exactly the same wording.
+function buildScheduleNotif(groupName, data, vkChanges) {
+  const toMin = (s) => { const [h, m] = String(s || '').split(':').map(Number); return Number.isFinite(h) ? h * 60 + (m || 0) : null }
+  const today = new Date().toDateString()
+  const day = (data || []).find((d) => new Date(d.date).toDateString() === today) || { date: new Date().toISOString(), lessons: [] }
+  const d = new Date(day.date)
+  const wd = d.toLocaleDateString('ru-RU', { weekday: 'long' }).toLowerCase()
+  const lessons = [...(day.lessons || [])].sort((a, b) => (a.order || 0) - (b.order || 0))
+  const rows = lessons.slice(0, 40).map((l) => {
+    const time = l.startTime ? l.startTime.slice(0, 5) + '–' + (l.endTime || '').slice(0, 5) : ''
+    const sub = [time, l.teacher, l.cabinet ? 'каб. ' + l.cabinet : ''].filter(Boolean).join(' · ')
+    return { n: String(l.order || ''), t: l.title || '—', s: sub, start: toMin(l.startTime) ?? -1, end: toMin(l.endTime) ?? -1 }
+  })
+  const norm = (s) => String(s || '').toUpperCase().replace(/[^A-ZА-Я0-9]/g, '')
+  const a = norm(groupName)
+  const chg = (vkChanges || []).filter((e) => {
+    const b = norm(e.group)
+    return a && b && (a === b || a.startsWith(b) || b.startsWith(a))
+  }).filter((e) => e.weekday && wd.startsWith(String(e.weekday).toLowerCase()))
+    .map((e) => `${e.pair || ''} ${e.subject || ''}${e.cabinet ? ' · каб. ' + e.cabinet : ''}${e.note ? ' · ' + e.note : ''}`.replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+
+  const nowMin = new Date().getHours() * 60 + new Date().getMinutes()
+  const endOf = (r) => (r.end >= 0 ? r.end : r.start + 90)
+  const cur = rows.find((r) => r.start >= 0 && nowMin >= r.start && nowMin < endOf(r))
+  const next = rows.find((r) => r.start > nowMin)
+  const pick = cur || next
+  const timeOnly = pick ? (pick.s.split(' · ')[0] || '') : ''
+  const text = !rows.length
+    ? 'На сегодня пар нет'
+    : pick
+      ? `${cur ? 'Сейчас' : 'Далее'} ${timeOnly}${timeOnly ? ': ' : ''}${pick.t}`.replace(/\s+/g, ' ').trim()
+      : 'На сегодня пар нет'
+
+  const dateLabel = d.toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })
+  let big = dateLabel.charAt(0).toUpperCase() + dateLabel.slice(1)
+  big += '\n' + (rows.length ? rows.map((r) => [r.n ? r.n + '.' : '', r.t, r.s].filter(Boolean).join(' ')).join('\n') : 'На сегодня пар нет')
+  if (chg.length) big += '\n\n🔔 Изменения:\n' + chg.join('\n')
+  return { title: 'Расписание · ' + (groupName || ''), text, big }
+}
 // Creator account (gets the extra "Создатель" tools).
 const CREATOR = 'e8c83e19b47d9b2babb81cbfb5e1bedd89777f624b1de6f6e915ce22c5fb6521'
 // The free Workers plan caps requests per day. When the queue answers 429/503,
@@ -924,6 +968,10 @@ function Schedule({ group, onPick }) {
         changes,
         empty: rows.length ? '' : 'На сегодня пар нет'
       }).catch(() => {})
+      if (schedNotifEnabled()) {
+        const n = buildScheduleNotif(myGroup, data, vkChanges)
+        try { Notif.schedule({ enabled: true, ...n }).catch(() => {}) } catch {}
+      }
     } catch {}
   }, [data, vkChanges, myGroup])
 
@@ -1983,6 +2031,68 @@ export default function App() {
     document.addEventListener('visibilitychange', onVis)
     return () => { dead = true; document.removeEventListener('visibilitychange', onVis) }
   }, [])
+
+  // Schedule in the shade: off by default. When enabled, the notification is
+  // refreshed on start, on returning to the app and every 10 minutes while open.
+  const [schedNotif, setSchedNotif] = useState(() => schedNotifEnabled())
+  const [schedTick, setSchedTick] = useState(0)
+  useEffect(() => {
+    try { localStorage.setItem(SCHED_NOTIF_KEY, schedNotif ? '1' : '0') } catch {}
+    if (!Capacitor.isNativePlatform()) return
+    if (!schedNotif) {
+      try { Notif.schedule({ enabled: false }).catch(() => {}) } catch {}
+      return
+    }
+    // Show the card at once from the native widget cache; the fetch below
+    // replaces it with fresh data as soon as it arrives.
+    try { Notif.schedule({ enabled: true }).catch(() => {}) } catch {}
+    let dead = false
+    let last = 0
+    const apply = (data) => {
+      if (!Array.isArray(data) || !data.length) return
+      // Do not show "no lessons" from a cache that belongs to a previous week.
+      const today = new Date().toDateString()
+      if (!data.some((d) => d && new Date(d.date).toDateString() === today)) return
+      const group = dbRef.current.scheduleGroup || SCHED_DEFAULT_GROUP
+      const vk = lsGetJSON('sched.vk.v1')
+      const n = buildScheduleNotif(group.name, data, vk && vk.changes)
+      try { Notif.schedule({ enabled: true, ...n }).catch(() => {}) } catch {}
+    }
+    const load = async (force) => {
+      if (dead) return
+      if (!force && Date.now() - last < 20 * 60 * 1000) return
+      last = Date.now()
+      const group = dbRef.current.scheduleGroup || SCHED_DEFAULT_GROUP
+      const key = 'sched.v1.' + group.id + '.current'
+      const cached = lsGetJSON(key)
+      if (cached && Array.isArray(cached.data)) apply(cached.data)
+      try {
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 12000)
+        const r = await fetch(`${SCHED_API}/groups/${group.id}/schedules?week=current`, { signal: ctrl.signal })
+        clearTimeout(timer)
+        if (!r.ok) return
+        const data = await r.json()
+        if (!dead && Array.isArray(data) && data.length) { lsSetJSON(key, { at: Date.now(), data }); apply(data) }
+      } catch {}
+    }
+    load(true)
+    const onVis = () => { if (document.visibilityState === 'visible') load(false) }
+    document.addEventListener('visibilitychange', onVis)
+    const iv = setInterval(() => { if (document.visibilityState === 'visible') load(false) }, 10 * 60 * 1000)
+    return () => { dead = true; clearInterval(iv); document.removeEventListener('visibilitychange', onVis) }
+  }, [schedNotif, schedTick, db.scheduleGroup && db.scheduleGroup.id])
+  async function toggleSchedNotif() {
+    const next = !schedNotif
+    setSchedNotif(next)
+    if (next && Capacitor.isNativePlatform()) {
+      try {
+        const cur = await Perms.notifications()
+        if (!cur || !cur.granted) await Perms.requestNotifications()
+        setSchedTick((t) => t + 1)
+      } catch {}
+    }
+  }
   const [chessId, setChessId] = useState(null)
   const [gameKind, setGameKind] = useState('chess')
   const [chessColor, setChessColor] = useState('w')
@@ -3331,16 +3441,21 @@ export default function App() {
 
   function queueEvent(to, ev) {
     if (!to || !ev || !ev.id) return Promise.resolve(false)
-    try {
-      const target = WORKER + '/msg/send'
+    const target = WORKER + '/msg/send'
+    const body = JSON.stringify({ to, ev })
+    const send = () => {
+      const ctrl = new AbortController()
+      const timer = setTimeout(() => ctrl.abort(), 15000)
       return fetch(target, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: nip98Header(target, 'POST', dbRef.current.sk) },
-        body: JSON.stringify({ to, ev })
-      }).then((r) => r.ok).catch(() => false)
-    } catch {
-      return Promise.resolve(false)
+        body,
+        signal: ctrl.signal
+      }).then((r) => r.ok).catch(() => false).finally(() => clearTimeout(timer))
     }
+    // One quick retry: mobile networks (especially without VPN) drop the first
+    // request often. The server dedups by event id, so a retry is safe.
+    return send().then((ok) => ok || new Promise((res) => setTimeout(() => send().then(res), 900)))
   }
 
   function groupRecipients(chatId) {
@@ -3400,9 +3515,11 @@ export default function App() {
   }
 
   const iceServersRef = useRef([
+    // Cloudflare + a Russian STUN server: both answer without a VPN. Google's
+    // STUN is often unreachable from RU mobile networks and only delayed ICE.
     { urls: 'stun:stun.cloudflare.com:3478' },
-    { urls: 'stun:stun.l.google.com:19302' },
-    { urls: 'stun:stun1.l.google.com:19302' }
+    { urls: 'stun:stun.sipnet.ru:3478' },
+    { urls: 'stun:stun.flashdance.cx:3478' }
   ])
   const iceFetchedRef = useRef(0)
   async function ensureIce() {
@@ -5558,15 +5675,25 @@ export default function App() {
     setAiOpen(false); setAiMode(null); setAiInput('')
     setAiBusy(true)
     const target = WORKER + '/ai'
+    const body = JSON.stringify({ mode, text, prompt })
+    const ask = async () => {
+      const ctrl = new AbortController()
+      const timer = setTimeout(() => ctrl.abort(), 30000)
+      try {
+        const res = await fetch(target, {
+          method: 'POST',
+          headers: { Authorization: nip98Header(target, 'POST', dbRef.current.sk), 'Content-Type': 'application/json' },
+          body,
+          signal: ctrl.signal
+        })
+        if (!res.ok) throw new Error('ai')
+        return await res.json()
+      } finally { clearTimeout(timer) }
+    }
     try {
-      const res = await fetch(target, {
-        method: 'POST',
-        headers: { Authorization: nip98Header(target, 'POST', dbRef.current.sk), 'Content-Type': 'application/json' },
-        body: JSON.stringify({ mode, text, prompt })
-      })
-      if (!res.ok) throw new Error('ai')
-      const d = await res.json()
-      if (d.text) { setDraft(d.text); saveDraft(d.text); sfx('tap') }
+      let d = null
+      try { d = await ask() } catch { await new Promise((r) => setTimeout(r, 900)); d = await ask() }
+      if (d && d.text) { setDraft(d.text); saveDraft(d.text); sfx('tap') }
     } catch { flash('ИИ не ответил — попробуй позже') }
     setAiBusy(false)
   }
@@ -7421,6 +7548,11 @@ export default function App() {
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, transcribe: s.transcribe === false }))}>
                     <span>Расшифровка голосовых</span><span className="settings-value">{db.transcribe === false ? 'выкл' : 'вкл'}</span>
                   </button>
+                  {Capacitor.isNativePlatform() && (
+                    <button className="settings-row" onClick={toggleSchedNotif}>
+                      <span>Расписание в шторке</span><span className="settings-value">{schedNotif ? 'вкл' : 'выкл'}</span>
+                    </button>
+                  )}
                 </div>
                 <div className="settings-group">
                   <div className="settings-title">Перевод сообщений</div>
