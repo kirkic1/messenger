@@ -4656,8 +4656,9 @@ export default function App() {
     ))
 
     const markSent = () => setDb((s) => {
-      if (!s.msgs[ev.id]) return s
-      return { ...s, msgs: { ...s.msgs, [ev.id]: { ...s.msgs[ev.id], sent: true, failed: false } }, outbox: (s.outbox || []).filter((e) => e.id !== ev.id) }
+      const outbox = (s.outbox || []).filter((e) => e.id !== ev.id)
+      if (!s.msgs[ev.id]) return outbox.length === (s.outbox || []).length ? s : { ...s, outbox }
+      return { ...s, msgs: { ...s.msgs, [ev.id]: { ...s.msgs[ev.id], sent: true, failed: false } }, outbox }
     })
     const markUnsent = () => setDb((s) => ({
       ...s,
