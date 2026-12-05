@@ -35,6 +35,16 @@ const schedNotifEnabled = () => { try { return localStorage.getItem(SCHED_NOTIF_
 // load /changelog.json, so future releases can update this without a rebuild.
 const CHANGELOG = [
   {
+    v: '1.0.254', d: '6 декабря 2026',
+    items: [
+      'Темы оформления: Ночь, День, AMOLED, Тинт, Закат, Океан, Лес, Неон, Системная',
+      'Свой цвет акцента, размер текста и форма пузырей сообщений',
+      'Новые обои чата: градиенты, узоры и загрузка собственного фото',
+      'Свечение фона можно выключить, рядом — сброс оформления',
+      'Старый дизайн «Ночь» остаётся по умолчанию'
+    ]
+  },
+  {
     v: '1.0.253', d: '6 декабря 2026',
     items: [
       'Журнал обновлений в настройках',
@@ -152,7 +162,14 @@ const WALLPAPERS = [
   { id: 'green', name: 'Зелёный' },
   { id: 'sunset', name: 'Закат' },
   { id: 'dots', name: 'Точки' },
-  { id: 'grid', name: 'Сетка' }
+  { id: 'grid', name: 'Сетка' },
+  { id: 'aurora', name: 'Аврора' },
+  { id: 'peach', name: 'Персик' },
+  { id: 'mint', name: 'Мята' },
+  { id: 'midnight', name: 'Полночь' },
+  { id: 'waves', name: 'Волны' },
+  { id: 'bubbles', name: 'Пузыри' },
+  { id: 'custom', name: 'Своё фото' }
 ]
 
 const ACCENTS = [
@@ -161,8 +178,143 @@ const ACCENTS = [
   { id: 'orange', a: '#f59e0b', b: '#ef4444' },
   { id: 'pink', a: '#ec4899', b: '#a855f7' },
   { id: 'teal', a: '#06b6d4', b: '#3b82f6' },
+  { id: 'red', a: '#ef4444', b: '#f97316' },
+  { id: 'violet', a: '#8b5cf6', b: '#6366f1' },
   { id: 'mono', a: '#64748b', b: '#94a3b8' }
 ]
+
+// Theme presets, like Telegram's day/night/AMOLED cards. Accent and wallpaper
+// stay separate so any theme can be combined with any accent. "Ночь" is the
+// original CornGram look and stays the default.
+// kind: 'css' themes are painted by styles.css, 'tok' themes are generated from
+// a handful of base colours so the list can grow without endless CSS.
+const THEMES = [
+  { id: 'dark', name: 'Ночь', sub: 'Как раньше' },
+  { id: 'light', name: 'День', sub: 'Светлая' },
+  { id: 'amoled', name: 'AMOLED', sub: 'Чёрная' },
+  { id: 'tinted', name: 'Тинт', sub: 'Глубокий синий' },
+  { id: 'sunset', name: 'Закат', sub: 'Тёплое свечение' },
+  { id: 'ocean', name: 'Океан', sub: 'Бирюза' },
+  { id: 'forest', name: 'Лес', sub: 'Зелёный' },
+  { id: 'neon', name: 'Неон', sub: 'Фиолетовый' },
+  { id: 'blue', name: 'Синяя', sub: 'Морская', kind: 'tok', bg: '#071a33', ink: '#eaf2ff', glow1: '#1e5aa8', glow2: '#2f8fd8', accent: 'blue' },
+  { id: 'cyan', name: 'Голубая', sub: 'Свежая', kind: 'tok', bg: '#04202a', ink: '#e8fbff', glow1: '#0a6e82', glow2: '#38c6e8', accent: 'teal' },
+  { id: 'violet', name: 'Фиолетовая', sub: 'Глубокая', kind: 'tok', bg: '#120a24', ink: '#f3edff', glow1: '#5b2fae', glow2: '#a855f7', accent: 'violet' },
+  { id: 'pink', name: 'Розовая', sub: 'Нежная', kind: 'tok', bg: '#210a18', ink: '#fff0f8', glow1: '#a8216a', glow2: '#ec4899', accent: 'pink' },
+  { id: 'red', name: 'Красная', sub: 'Дерзкая', kind: 'tok', bg: '#200a0c', ink: '#fff0f0', glow1: '#a02028', glow2: '#ef4444', accent: 'red' },
+  { id: 'green', name: 'Зелёная', sub: 'Лесная', kind: 'tok', bg: '#06170f', ink: '#eafff2', glow1: '#19764a', glow2: '#22c55e', accent: 'green' },
+  { id: 'orange', name: 'Оранжевая', sub: 'Тёплая', kind: 'tok', bg: '#1d0f04', ink: '#fff5e8', glow1: '#a35a12', glow2: '#f59e0b', accent: 'orange' },
+  { id: 'yellow', name: 'Жёлтая', sub: 'Золотая', kind: 'tok', bg: '#1a1505', ink: '#fffbe8', glow1: '#8f7a12', glow2: '#eab308', accent: 'orange' },
+  { id: 'mono', name: 'Монохром', sub: 'Строгая', kind: 'tok', bg: '#121417', ink: '#eceef1', glow1: '#3a3f47', glow2: '#6b7280', accent: 'mono' },
+  { id: 'minimal', name: 'Минимализм', sub: 'Без свечения', kind: 'tok', bg: '#0f1113', ink: '#f4f5f6', glow1: '#1c1f22', glow2: '#2a2e33', accent: 'mono', noGlow: true },
+  { id: 'cyber', name: 'Киберпанк', sub: 'Неон-город', kind: 'tok', bg: '#05130f', ink: '#eafffb', glow1: '#00b37e', glow2: '#d61fb0', accent: 'teal' },
+  { id: 'retro', name: 'Ретро', sub: 'Тёплый винтаж', kind: 'tok', bg: '#1a1206', ink: '#ffefd6', glow1: '#c46a1a', glow2: '#f2b705', accent: 'orange' },
+  { id: 'space', name: 'Космическая', sub: 'Глубокий космос', kind: 'tok', bg: '#050816', ink: '#eef2ff', glow1: '#2a3cff', glow2: '#9b4dff', accent: 'violet' },
+  { id: 'glass', name: 'Стеклянная', sub: 'Мягкое свечение', kind: 'tok', bg: '#0b1420', ink: '#f2f8ff', glow1: '#3a7bd5', glow2: '#9b6cff', accent: 'blue' },
+  { id: 'pastel', name: 'Пастельная', sub: 'Светлая', kind: 'tok', mode: 'light', bg: '#eef2fb', ink: '#1b2436', glow1: '#a7c7ff', glow2: '#ffc9e3', accent: 'violet' },
+  { id: 'auto', name: 'Авто', sub: 'День и ночь по времени', kind: 'auto' },
+  { id: 'system', name: 'Системная', sub: 'Как на телефоне' }
+]
+const THEME_BY_ID = Object.fromEntries(THEMES.map((t) => [t.id, t]))
+
+const FONT_SCALES = [['small', 'Мелкий'], ['normal', 'Обычный'], ['large', 'Крупный']]
+const BUBBLE_STYLES = [['classic', 'Классический'], ['flat', 'Плоский'], ['round', 'Крупные']]
+const BUBBLE_RADIUS = { classic: 16, flat: 7, round: 21 }
+
+const lightenHex = (hex, p = 0.2) => {
+  const h = String(hex || '').replace('#', '')
+  const n = h.length === 3 ? h.split('').map((c) => c + c).join('') : h
+  if (!/^[0-9a-f]{6}$/i.test(n)) return hex
+  return '#' + [0, 2, 4].map((i) => {
+    const v = parseInt(n.slice(i, i + 2), 16)
+    return Math.round(v + (255 - v) * p).toString(16).padStart(2, '0')
+  }).join('')
+}
+
+// Small colour helpers for generated themes. They keep the palette consistent:
+// every surface is derived from just the background, text and two glow colours.
+const hexToRgbArr = (hex) => {
+  const h = String(hex || '').replace('#', '')
+  const n = h.length === 3 ? h.split('').map((c) => c + c).join('') : h
+  if (!/^[0-9a-f]{6}$/i.test(n)) return null
+  return [0, 2, 4].map((i) => parseInt(n.slice(i, i + 2), 16))
+}
+const mixHex = (a, b, k) => {
+  const A = hexToRgbArr(a)
+  const B = hexToRgbArr(b)
+  if (!A || !B) return a
+  return '#' + A.map((v, i) => Math.max(0, Math.min(255, Math.round(v + (B[i] - v) * k))).toString(16).padStart(2, '0')).join('')
+}
+const rgbaHex = (hex, a) => {
+  const c = hexToRgbArr(hex)
+  return c ? `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${a})` : hex
+}
+
+// Colours that generated themes override. Kept in one place so switching back to
+// a CSS-drawn theme can cleanly remove every inline value.
+const THEME_VARS = [
+  '--bg', '--bg2', '--panel', '--panel2', '--panel3', '--line', '--text', '--muted',
+  '--bubble-in', '--page-bg', '--app-bg', '--app-border', '--top-bg', '--composer-bg',
+  '--tab-bg', '--chat-bg', '--hairline', '--surface-hi', '--top-shadow', '--glow',
+  '--green', '--danger', '--warn'
+]
+
+function themePalette(t) {
+  const light = t.mode === 'light'
+  const bg = t.bg || '#0e1621'
+  const ink = t.ink || '#eef4ff'
+  const g1 = t.glow1 || '#3b82f6'
+  const g2 = t.glow2 || '#8b5cf6'
+  const panel = mixHex(bg, '#ffffff', light ? 0.55 : 0.07)
+  const panel2 = mixHex(bg, '#ffffff', light ? 0.38 : 0.12)
+  const panel3 = mixHex(bg, '#ffffff', light ? 0.22 : 0.18)
+  const line = light ? mixHex(bg, '#000000', 0.10) : mixHex(bg, '#000000', 0.30)
+  const pageBg = light ? mixHex(bg, '#ffffff', 0.35) : mixHex(bg, '#000000', 0.28)
+  const topBg = rgbaHex(panel, 0.95)
+  const composerBg = rgbaHex(panel, 0.96)
+  const tabBg = rgbaHex(pageBg, 0.95)
+  const chatBg = rgbaHex(bg, light ? 0.72 : 0.55)
+  return {
+    light,
+    bg,
+    vars: {
+      '--bg': bg,
+      '--bg2': mixHex(bg, ink, 0.06),
+      '--panel': panel,
+      '--panel2': panel2,
+      '--panel3': panel3,
+      '--line': line,
+      '--text': ink,
+      '--muted': mixHex(ink, bg, 0.55),
+      '--bubble-in': mixHex(bg, '#ffffff', light ? 0.55 : 0.10),
+      '--page-bg': pageBg,
+      '--app-border': mixHex(bg, ink, 0.14),
+      '--top-bg': topBg,
+      '--composer-bg': composerBg,
+      '--tab-bg': tabBg,
+      '--chat-bg': chatBg,
+      '--hairline': light ? 'rgba(17, 26, 36, .08)' : 'rgba(255, 255, 255, .06)',
+      '--surface-hi': light ? 'rgba(17, 26, 36, .06)' : 'rgba(255, 255, 255, .06)',
+      '--top-shadow': light ? '0 4px 18px rgba(15, 23, 42, .10)' : '0 6px 22px rgba(0, 0, 0, .28)',
+      '--green': '#4dcd5e',
+      '--danger': '#ef5350',
+      '--warn': '#f0a52b',
+      '--app-bg': t.noGlow
+        ? `linear-gradient(165deg, ${mixHex(bg, '#ffffff', light ? 0.04 : 0.03)} 0%, ${bg} 55%, ${mixHex(bg, '#000000', light ? 0 : 0.10)} 100%)`
+        : `radial-gradient(120% 90% at 8% -10%, ${rgbaHex(g1, light ? 0.28 : 0.46)} 0%, transparent 55%), radial-gradient(120% 90% at 100% 108%, ${rgbaHex(g2, light ? 0.24 : 0.40)} 0%, transparent 58%), linear-gradient(165deg, ${mixHex(bg, '#ffffff', light ? 0.10 : 0.06)} 0%, ${bg} 55%, ${mixHex(bg, '#000000', light ? 0 : 0.10)} 100%)`,
+      '--glow': `radial-gradient(34% 34% at 14% 12%, ${rgbaHex(g1, light ? 0.26 : 0.42)}, transparent 62%), radial-gradient(30% 30% at 88% 18%, ${rgbaHex(g2, light ? 0.24 : 0.40)}, transparent 62%), radial-gradient(38% 38% at 54% 92%, ${rgbaHex(g1, light ? 0.14 : 0.22)}, transparent 62%)`
+    }
+  }
+}
+
+const themePreview = (t) => {
+  if (t.kind === 'tok') {
+    const p = themePalette(t)
+    return { background: p.vars['--app-bg'] }
+  }
+  return undefined
+}
+
 
 const PHOTO_FILTERS = [
   { id: 'none', name: 'Оригинал', css: 'none' },
@@ -250,9 +402,25 @@ const normalize = (d) => {
         .filter(([, v]) => v && v.t && Date.now() - (v.at || 0) < 3 * 86400000)
     ),
     accent: d.accent || 'blue',
+    theme: d.theme || 'dark',
+    fontScale: d.fontScale || 'normal',
+    bubbleStyle: d.bubbleStyle || 'classic',
+    msgRadius: typeof d.msgRadius === 'number' ? Math.min(30, Math.max(4, d.msgRadius)) : (BUBBLE_RADIUS[d.bubbleStyle] || 16),
+    msgWidth: typeof d.msgWidth === 'number' ? Math.min(92, Math.max(55, d.msgWidth)) : 76,
+    msgGap: typeof d.msgGap === 'number' ? Math.min(10, Math.max(0, d.msgGap)) : 3,
+    customThemes: Array.isArray(d.customThemes)
+      ? d.customThemes.filter((t) => t && t.id && t.name && hexToRgbArr(t.bg) && hexToRgbArr(t.ink)).slice(0, 60)
+      : [],
+    autoStart: /^\d{2}:\d{2}$/.test(d.autoStart || '') ? d.autoStart : '07:00',
+    autoEnd: /^\d{2}:\d{2}$/.test(d.autoEnd || '') ? d.autoEnd : '23:00',
     animations: d.animations !== false,
     wallpaper: d.wallpaper !== false,
     wallpaperId: d.wallpaperId || 'default',
+    wallpaperCustom: typeof d.wallpaperCustom === 'string' ? d.wallpaperCustom : '',
+    wallpaperDim: typeof d.wallpaperDim === 'number' ? Math.min(60, Math.max(0, d.wallpaperDim)) : 0,
+    glow: d.glow !== false,
+    stories: Array.isArray(d.stories) ? d.stories.filter((s) => s && s.id && s.pub) : [],
+    storySeen: d.storySeen || {},
     transcribe: d.transcribe !== false,
     scheduleGroup: d.scheduleGroup || null,
     phoneServer: d.phoneServer || null,
@@ -1997,7 +2165,7 @@ function MediaItem({ at, sk, onPhoto, onVnote }) {
 }
 
 export default function App() {
-  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], blocked: [], games: {}, ratings: {}, avatars: {}, avatar: null, sound: true, notify: true, drafts: {} })
+  const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], blocked: [], games: {}, ratings: {}, avatars: {}, avatar: null, sound: true, notify: true, drafts: {}, stories: [], storySeen: {}, theme: 'dark', accent: 'blue', fontScale: 'normal', bubbleStyle: 'classic' })
   const [view, setView] = useState('list')
   const [tab, setTab] = useState('chats')
   const [updateInfo, setUpdateInfo] = useState(null)
@@ -2014,6 +2182,47 @@ export default function App() {
       const d = await r.json()
       if (d && Array.isArray(d.items) && d.items.length) setChangelog(d.items)
     } catch {}
+  }
+  const [themeDraft, setThemeDraft] = useState(null)
+  const openThemeEditor = (theme) => {
+    const acc = /^#[0-9a-f]{6}$/i.test(db.accent || '')
+      ? { a: db.accent, b: lightenHex(db.accent, 0.22) }
+      : (ACCENTS.find((x) => x.id === (db.accent || 'blue')) || ACCENTS[0])
+    setThemeDraft(theme
+      ? { ...theme }
+      : { id: 'th' + Date.now().toString(36), name: 'Моя тема', bg: '#0d1626', ink: '#eef4ff', glow1: acc.a, glow2: acc.b, mode: 'dark' })
+    setModal('themeEditor')
+  }
+  const saveTheme = () => {
+    if (!themeDraft) return
+    const t = { ...themeDraft, name: String(themeDraft.name || '').trim().slice(0, 24) || 'Моя тема' }
+    setDb((s) => ({ ...s, customThemes: [...(s.customThemes || []).filter((x) => x.id !== t.id), t], theme: 'user:' + t.id }))
+    setThemeDraft(null)
+    setModal(null)
+    flash('Тема сохранена')
+  }
+  const deleteTheme = (id) => {
+    setDb((s) => ({ ...s, customThemes: (s.customThemes || []).filter((t) => t.id !== id), theme: s.theme === 'user:' + id ? 'dark' : s.theme }))
+  }
+  async function uploadWallpaper(e) {
+    const f = e.target.files && e.target.files[0]
+    try { e.target.value = '' } catch {}
+    if (!f) return
+    try {
+      const { blob } = await compressImage(f, 1440, 0.7)
+      if (!blob) { flash('Не удалось обработать фото'); return }
+      if (blob.size > 1.5 * 1024 * 1024) { flash('Фото слишком большое — выбери поменьше'); return }
+      const data = await new Promise((resolve, reject) => {
+        const r = new FileReader()
+        r.onload = () => resolve(String(r.result || ''))
+        r.onerror = reject
+        r.readAsDataURL(blob)
+      })
+      if (!data) return
+      setDb((s) => ({ ...s, wallpaperId: 'custom', wallpaperCustom: data, wallpaper: true }))
+      setModal(null)
+      flash('Обои установлены')
+    } catch { flash('Не удалось загрузить фото') }
   }
   const [activeId, setActiveId] = useState(null)
   const [modal, setModal] = useState(null)
@@ -2054,6 +2263,17 @@ export default function App() {
   const [searchResult, setSearchResult] = useState(null)
   const [searching, setSearching] = useState(false)
   const [viewer, setViewer] = useState('')
+  const wallpaperFileRef = useRef(null)
+  const [storyCompose, setStoryCompose] = useState(null)
+  const [storyView, setStoryView] = useState(null)
+  const [storyPaused, setStoryPaused] = useState(false)
+  const [storyProg, setStoryProg] = useState(0)
+  const [storyMedia, setStoryMedia] = useState('')
+  const [sysDark, setSysDark] = useState(() => { try { return window.matchMedia('(prefers-color-scheme: dark)').matches } catch { return true } })
+  const storyFileRef = useRef(null)
+  const storySeenSentRef = useRef(new Set())
+  const storyHoldRef = useRef(0)
+  const storyDownRef = useRef(null)
   const [sheet, setSheet] = useState(null)
   const [trans, setTrans] = useState({})
   const [trs, setTrs] = useState({})
@@ -2383,11 +2603,93 @@ export default function App() {
     return () => clearTimeout(syncTimerRef.current)
   }, [db.sk, db.login, db.name, db.username, db.avatar, db.recovery, chatsKey, acctReady])
 
+  // A minute tick keeps the "Авто" theme in sync with the clock without polling.
+  const [clockMin, setClockMin] = useState(() => Math.floor(Date.now() / 60000))
   useEffect(() => {
-    const a = ACCENTS.find((x) => x.id === (db.accent || 'blue')) || ACCENTS[0]
-    document.documentElement.style.setProperty('--accent', a.a)
-    document.documentElement.style.setProperty('--accent2', a.b)
-  }, [db.accent])
+    const t = setInterval(() => setClockMin(Math.floor(Date.now() / 60000)), 30000)
+    return () => clearInterval(t)
+  }, [])
+  const minutesOfDay = (s) => {
+    const m = String(s || '').match(/^(\d{2}):(\d{2})$/)
+    return m ? Number(m[1]) * 60 + Number(m[2]) : 0
+  }
+  const autoLight = (() => {
+    const now = new Date(clockMin * 60000)
+    const cur = now.getHours() * 60 + now.getMinutes()
+    const start = minutesOfDay(db.autoStart || '07:00')
+    const end = minutesOfDay(db.autoEnd || '23:00')
+    return start <= end ? (cur >= start && cur < end) : (cur >= start || cur < end)
+  })()
+
+  const userTheme = db.theme && db.theme.startsWith('user:')
+    ? (db.customThemes || []).find((t) => 'user:' + t.id === db.theme)
+    : null
+  const tokenTheme = userTheme || (THEME_BY_ID[db.theme] && THEME_BY_ID[db.theme].kind === 'tok' ? THEME_BY_ID[db.theme] : null)
+  const palette = tokenTheme ? themePalette(tokenTheme) : null
+  const cssTheme = THEME_BY_ID[db.theme] && THEME_BY_ID[db.theme].kind !== 'tok' && THEME_BY_ID[db.theme].kind !== 'auto'
+  const resolvedTheme = cssTheme
+    ? db.theme
+    : db.theme === 'auto'
+      ? (autoLight ? 'light' : 'dark')
+      : db.theme === 'system'
+        ? (sysDark ? 'dark' : 'light')
+        : 'dark'
+
+  useEffect(() => {
+    try {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)')
+      const on = (e) => setSysDark(e.matches)
+      if (mq.addEventListener) mq.addEventListener('change', on)
+      else mq.addListener(on)
+      return () => { if (mq.removeEventListener) mq.removeEventListener('change', on); else mq.removeListener(on) }
+    } catch {}
+  }, [])
+
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    const customAccent = /^#[0-9a-f]{6}$/i.test(db.accent || '')
+    const a = customAccent
+      ? { a: db.accent, b: lightenHex(db.accent, 0.22) }
+      : (ACCENTS.find((x) => x.id === (db.accent || 'blue')) || ACCENTS[0])
+    root.dataset.theme = tokenTheme ? 'tok' : resolvedTheme
+    if (palette) root.dataset.mode = palette.light ? 'light' : 'dark'
+    else delete root.dataset.mode
+    root.dataset.font = db.fontScale || 'normal'
+    root.dataset.bubbles = db.bubbleStyle || 'classic'
+    root.dataset.glow = db.glow === false ? 'off' : 'on'
+    // Generated/custom themes paint every surface from their own palette;
+    // switching back to a CSS theme must remove those inline values again.
+    THEME_VARS.forEach((v) => root.style.removeProperty(v))
+    if (palette) Object.entries(palette.vars).forEach(([k, v]) => root.style.setProperty(k, v))
+    root.style.setProperty('--accent', a.a)
+    root.style.setProperty('--accent2', a.b)
+    root.style.setProperty('--bubble-out-a', a.a)
+    root.style.setProperty('--bubble-out-b', a.b)
+    root.style.setProperty('--msg-radius', (db.msgRadius || 16) + 'px')
+    root.style.setProperty('--msg-width', (db.msgWidth || 76) + '%')
+    root.style.setProperty('--msg-gap', (db.msgGap ?? 3) + 'px')
+    // Derive translucent accent shades so selection/unread/focus states follow
+    // whichever accent the person picked instead of staying default blue.
+    const rgb = (hex) => {
+      const h = String(hex).replace('#', '')
+      const n = h.length === 3 ? h.split('').map((c) => c + c).join('') : h
+      return [parseInt(n.slice(0, 2), 16), parseInt(n.slice(2, 4), 16), parseInt(n.slice(4, 6), 16)]
+    }
+    const [r, g, b] = rgb(a.a)
+    root.style.setProperty('--accent-soft', `rgba(${r}, ${g}, ${b}, .14)`)
+    root.style.setProperty('--accent-soft-strong', `rgba(${r}, ${g}, ${b}, .28)`)
+    root.style.setProperty('--accent-ring', `rgba(${r}, ${g}, ${b}, .18)`)
+    root.style.setProperty('--accent-shadow', `rgba(${r}, ${g}, ${b}, .34)`)
+    try {
+      let meta = document.querySelector('meta[name="theme-color"]')
+      if (!meta) { meta = document.createElement('meta'); meta.name = 'theme-color'; document.head.appendChild(meta) }
+      const tc = palette ? palette.bg : ({
+        light: '#f7f9fc', amoled: '#000000', tinted: '#08131f', sunset: '#1a0e18',
+        ocean: '#06141a', forest: '#08150f', neon: '#0a0715'
+      }[resolvedTheme] || '#0e1621')
+      meta.content = tc
+    } catch {}
+  }, [tokenTheme, palette, resolvedTheme, db.accent, db.fontScale, db.bubbleStyle, db.glow, db.msgRadius, db.msgWidth, db.msgGap])
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 2500); return () => clearTimeout(t) }, [toast])
   useEffect(() => {
     const el = inputRef.current
@@ -7059,7 +7361,7 @@ export default function App() {
               <button className="link" onClick={() => toggleBlock(active.peer)}>Разблокировать</button>
             </div>
           )}
-          <main className={'messages wp-' + (db.wallpaperId || 'default')} ref={messagesRef} onScroll={() => { const el = messagesRef.current; if (!el) return; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 220); if (el.scrollTop < 80) loadOlder() }}>
+          <main className={'messages wp-' + (db.wallpaperId || 'default')} style={db.wallpaper !== false && db.wallpaperId === 'custom' && db.wallpaperCustom ? { backgroundImage: `linear-gradient(rgba(0,0,0,${Math.min(60, db.wallpaperDim || 0) / 100}), rgba(0,0,0,${Math.min(60, db.wallpaperDim || 0) / 100})), url(${db.wallpaperCustom})`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined} ref={messagesRef} onScroll={() => { const el = messagesRef.current; if (!el) return; setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight < 220); if (el.scrollTop < 80) loadOlder() }}>
             {loadingOlder && <div className="older">загрузка истории…</div>}
             {messages.length === 0 && (
               <div className="hint">
@@ -7602,19 +7904,90 @@ export default function App() {
                 </div>
                 <div className="settings-group">
                   <div className="settings-title">Оформление</div>
+                  <div className="theme-grid">
+                    {THEMES.map((t) => (
+                      <button
+                        key={t.id}
+                        className={'theme-card' + ((db.theme || 'dark') === t.id ? ' active' : '')}
+                        onClick={() => setDb((s) => ({ ...s, theme: t.id, ...(t.accent ? { accent: t.accent } : {}) }))}
+                      >
+                        <span className={'theme-prev prev-' + t.id} style={themePreview(t)} />
+                        <span className="theme-name">{t.name}</span>
+                        <span className="theme-sub">{t.sub}</span>
+                      </button>
+                    ))}
+                  </div>
+                  {db.theme === 'auto' ? (
+                    <div className="auto-theme">
+                      <label className="auto-time">Светлая с <input type="time" value={db.autoStart || '07:00'} onChange={(e) => setDb((s) => ({ ...s, autoStart: e.target.value || '07:00' }))} /></label>
+                      <label className="auto-time">Тёмная с <input type="time" value={db.autoEnd || '23:00'} onChange={(e) => setDb((s) => ({ ...s, autoEnd: e.target.value || '23:00' }))} /></label>
+                    </div>
+                  ) : null}
+                  <div className="settings-row">
+                    <span>Мои темы</span>
+                    <button className="mini-btn" onClick={() => openThemeEditor(null)}>Создать тему</button>
+                  </div>
+                  {(db.customThemes || []).map((t) => (
+                    <div key={t.id} className={'custom-theme-row' + (db.theme === 'user:' + t.id ? ' active' : '')}>
+                      <span className="ct-swatch" style={{ background: themePalette(t).vars['--app-bg'] }} />
+                      <span className="ct-name">{t.name}</span>
+                      <div className="ct-actions">
+                        <button className="mini-btn" onClick={() => setDb((s) => ({ ...s, theme: 'user:' + t.id }))}>Применить</button>
+                        <button className="mini-btn ghost" onClick={() => openThemeEditor(t)}>Изменить</button>
+                        <button className="mini-btn danger" onClick={() => deleteTheme(t.id)}>Удалить</button>
+                      </div>
+                    </div>
+                  ))}
                   <div className="settings-row">
                     <span>Акцент</span>
                     <div className="swatches">
                       {ACCENTS.map((a) => (
                         <button key={a.id} className={`swatch ${(db.accent || 'blue') === a.id ? 'active' : ''}`} style={{ background: `linear-gradient(135deg, ${a.a}, ${a.b})` }} onClick={() => setDb((s) => ({ ...s, accent: a.id }))} />
                       ))}
+                      <label className={'swatch custom' + (/^#[0-9a-f]{6}$/i.test(db.accent || '') ? ' active' : '')} title="Свой цвет">
+                        <input type="color" value={/^#[0-9a-f]{6}$/i.test(db.accent || '') ? db.accent : '#3b82f6'} onChange={(e) => setDb((s) => ({ ...s, accent: e.target.value }))} />
+                      </label>
                     </div>
                   </div>
+                  <div className="settings-row">
+                    <span>Размер текста</span>
+                    <div className="seg">
+                      {FONT_SCALES.map(([id, name]) => (
+                        <button key={id} className={(db.fontScale || 'normal') === id ? 'on' : ''} onClick={() => setDb((s) => ({ ...s, fontScale: id }))}>{name}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="settings-row">
+                    <span>Углы сообщений</span>
+                    <div className="seg">
+                      {BUBBLE_STYLES.map(([id, name]) => (
+                        <button key={id} className={(db.bubbleStyle || 'classic') === id ? 'on' : ''} onClick={() => setDb((s) => ({ ...s, bubbleStyle: id, msgRadius: BUBBLE_RADIUS[id] }))}>{name}</button>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="settings-row slider-row">
+                    <span>Скругление · {db.msgRadius || 16}px</span>
+                    <input type="range" min="4" max="30" step="1" value={db.msgRadius || 16} onChange={(e) => setDb((s) => ({ ...s, msgRadius: Number(e.target.value), bubbleStyle: 'custom' }))} />
+                  </div>
+                  <div className="settings-row slider-row">
+                    <span>Ширина сообщений · {db.msgWidth || 76}%</span>
+                    <input type="range" min="55" max="92" step="1" value={db.msgWidth || 76} onChange={(e) => setDb((s) => ({ ...s, msgWidth: Number(e.target.value) }))} />
+                  </div>
+                  <div className="settings-row slider-row">
+                    <span>Расстояние · {db.msgGap ?? 3}px</span>
+                    <input type="range" min="0" max="10" step="1" value={db.msgGap ?? 3} onChange={(e) => setDb((s) => ({ ...s, msgGap: Number(e.target.value) }))} />
+                  </div>
+                  <button className="settings-row" onClick={() => setModal('wallpaper')}>
+                    <span>Обои чата</span><span className="settings-value">{db.wallpaperId === 'custom' ? 'своё фото' : ((WALLPAPERS.find((w) => w.id === (db.wallpaperId || 'default')) || WALLPAPERS[0]).name)}</span>
+                  </button>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, glow: s.glow === false }))}>
+                    <span>Свечение фона</span><span className="settings-value">{db.glow === false ? 'выкл' : 'вкл'}</span>
+                  </button>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, animations: s.animations === false }))}>
                     <span>Анимации</span><span className="settings-value">{db.animations === false ? 'выкл' : 'вкл'}</span>
                   </button>
-                  <button className="settings-row" onClick={() => setModal('wallpaper')}>
-                    <span>Обои чата</span><span className="settings-value">выбрать</span>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, theme: 'dark', accent: 'blue', fontScale: 'normal', bubbleStyle: 'classic', msgRadius: 16, msgWidth: 76, msgGap: 3, glow: true, animations: true, wallpaperId: 'default', wallpaperCustom: '', wallpaper: true }))}>
+                    <span>Сбросить оформление</span><span className="settings-value">по умолчанию</span>
                   </button>
                 </div>
                 <div className="settings-group">
@@ -7738,20 +8111,80 @@ export default function App() {
               </>
             )}
 
+            {modal === 'themeEditor' && themeDraft && (() => {
+              const prev = themePalette(themeDraft)
+              const field = (label, key) => (
+                <label className="te-field">
+                  <span>{label}</span>
+                  <span className="te-color">
+                    <input type="color" value={themeDraft[key] || '#000000'} onChange={(e) => setThemeDraft((d) => ({ ...d, [key]: e.target.value }))} />
+                    <code>{themeDraft[key]}</code>
+                  </span>
+                </label>
+              )
+              return (
+                <>
+                  <h3>Создать тему</h3>
+                  <div className="te-preview" style={{ background: prev.vars['--app-bg'], color: prev.vars['--text'] }}>
+                    <div className="te-prev-top" style={{ background: prev.vars['--top-bg'] }}>CornGram · <span style={{ color: prev.vars['--muted'] }}>предпросмотр</span></div>
+                    <div className="te-prev-msg in" style={{ background: prev.vars['--bubble-in'] }}>Привет! Как тебе тема?</div>
+                    <div className="te-prev-msg out" style={{ background: 'var(--accent)' }}>Выглядит отлично 🔥</div>
+                    <div className="te-prev-input" style={{ background: prev.vars['--panel2'] }}>Сообщение…</div>
+                  </div>
+                  <label className="te-field">
+                    <span>Название</span>
+                    <input className="field" value={themeDraft.name} maxLength={24} onChange={(e) => setThemeDraft((d) => ({ ...d, name: e.target.value }))} />
+                  </label>
+                  {field('Фон', 'bg')}
+                  {field('Текст', 'ink')}
+                  {field('Свечение 1', 'glow1')}
+                  {field('Свечение 2', 'glow2')}
+                  <div className="te-mode">
+                    <button className={'chip' + (themeDraft.mode !== 'light' ? ' active' : '')} onClick={() => setThemeDraft((d) => ({ ...d, mode: 'dark' }))}>Тёмная</button>
+                    <button className={'chip' + (themeDraft.mode === 'light' ? ' active' : '')} onClick={() => setThemeDraft((d) => ({ ...d, mode: 'light' }))}>Светлая</button>
+                  </div>
+                  <button className="btn wide" onClick={saveTheme}>Сохранить и применить</button>
+                  <button className="btn ghost wide" onClick={() => { setThemeDraft(null); setModal(null) }}>Отмена</button>
+                </>
+              )
+            })()}
+
             {modal === 'wallpaper' && (
               <>
                 <h3>Обои чата</h3>
+                <p className="muted small center">Градиенты и узоры или своё фото — как в Telegram.</p>
                 <div className="wp-grid">
-                  {WALLPAPERS.map((w) => (
-                    <button
-                      key={w.id}
-                      className={'wp-item wp-' + w.id + ((db.wallpaperId || 'default') === w.id ? ' active' : '')}
-                      onClick={() => { setDb((s) => ({ ...s, wallpaperId: w.id, wallpaper: true })); setModal(null) }}
-                    >
-                      <span className="wp-check">{w.name}</span>
-                    </button>
-                  ))}
+                  {WALLPAPERS.map((w) => {
+                    const isCustom = w.id === 'custom'
+                    return (
+                      <button
+                        key={w.id}
+                        className={'wp-item wp-' + w.id + ((db.wallpaperId || 'default') === w.id ? ' active' : '')}
+                        style={isCustom && db.wallpaperCustom ? { backgroundImage: `url(${db.wallpaperCustom})`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined}
+                        onClick={() => {
+                          if (isCustom && !db.wallpaperCustom) { wallpaperFileRef.current?.click(); return }
+                          setDb((s) => ({ ...s, wallpaperId: w.id, wallpaper: true }))
+                          setModal(null)
+                        }}
+                      >
+                        <span className="wp-check">{w.name}</span>
+                      </button>
+                    )
+                  })}
                 </div>
+                <div className="wp-actions">
+                  <button className="btn ghost wide" onClick={() => wallpaperFileRef.current?.click()}>{db.wallpaperCustom ? 'Заменить своё фото' : 'Загрузить своё фото'}</button>
+                  {db.wallpaperCustom ? (
+                    <button className="btn ghost wide" onClick={() => setDb((s) => ({ ...s, wallpaperCustom: '', wallpaperId: s.wallpaperId === 'custom' ? 'default' : s.wallpaperId }))}>Удалить своё фото</button>
+                  ) : null}
+                </div>
+                {db.wallpaperId === 'custom' && db.wallpaperCustom ? (
+                  <div className="wp-dim">
+                    <label className="label">Затемнение фото · {db.wallpaperDim || 0}%</label>
+                    <input type="range" min="0" max="60" step="5" value={db.wallpaperDim || 0} onChange={(e) => setDb((s) => ({ ...s, wallpaperDim: Number(e.target.value) }))} />
+                  </div>
+                ) : null}
+                <input ref={wallpaperFileRef} type="file" accept="image/*" style={{ display: 'none' }} onChange={uploadWallpaper} />
               </>
             )}
 
