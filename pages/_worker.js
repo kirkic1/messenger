@@ -220,7 +220,7 @@ ol li{margin:7px 0}
 .feat{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin:18px 0 4px}
 .feat span{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.08);border-radius:999px;padding:6px 12px;font-size:12.5px;color:#c3cad8}
 </style></head><body><div class="card">
-<img class="logo" src="/icon-192.png" alt="CornGram" onerror="this.style.display='none'">
+<img class="logo" src="https://ms-web.kirkic1.workers.dev/icon-192.png" alt="CornGram" onerror="this.style.display='none'">
 <h1>CornGram</h1>
 <p class="sub">Приватный мессенджер для своих. Работает без VPN.</p>
 <a class="btn" href="/apk" download>📥 Скачать для Android</a>
