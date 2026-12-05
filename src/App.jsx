@@ -5653,7 +5653,9 @@ export default function App() {
 
   async function updateApp() {
     // Always download through workers.dev: pages.dev is blocked by some RU ISPs.
-    const url = WORKER + '/apk'
+    // The cache-buster stops an edge node from serving the previous build right
+    // after a release, which used to look like a "corrupted file".
+    const url = WORKER + '/apk?cb=' + Date.now()
     if (Capacitor.isNativePlatform()) {
       setBusy('Скачиваю обновление…')
       try {
@@ -7954,7 +7956,7 @@ export default function App() {
       ) : null}
       {maint ? <div className="maint-banner"><Icon name="alert" size={15} /> <span>{maint}</span></div> : null}
       {busy && <div className="busy"><span className="spinner" /> {busy}</div>}
-      {toast && <div className="toast">{toast}</div>}
+      {toast && <div className="toast" style={{ bottom: `calc(${view === 'chat' ? 76 : tab === 'music' ? 200 : 66}px + var(--safe-b))` }}>{toast}</div>}
     </div>
   )
 }

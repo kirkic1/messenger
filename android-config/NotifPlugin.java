@@ -71,7 +71,8 @@ public class NotifPlugin extends Plugin {
                 call.getString("artist", ""),
                 playing != null && playing,
                 pos == null ? 0 : pos.longValue(),
-                dur == null ? 0 : dur.longValue());
+                dur == null ? 0 : dur.longValue(),
+                call.getString("art", ""));
         call.resolve();
     }
 

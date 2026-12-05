@@ -173,24 +173,58 @@ public class PermsPlugin extends Plugin {
                     File dir = new File(ctx.getExternalFilesDir(null), "apk");
                     if (!dir.exists()) dir.mkdirs();
                     out = new File(dir, "messenger-update.apk");
-                    HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-                    c.setInstanceFollowRedirects(true);
-                    c.setConnectTimeout(20000);
-                    c.setReadTimeout(60000);
-                    c.connect();
-                    int code = c.getResponseCode();
-                    if (code >= 400) {
-                        err = "download " + code;
-                    } else {
-                        InputStream in = c.getInputStream();
-                        FileOutputStream fo = new FileOutputStream(out);
-                        byte[] buf = new byte[65536];
-                        int r;
-                        while ((r = in.read(buf)) > 0) fo.write(buf, 0, r);
-                        fo.close();
-                        in.close();
-                        if (out.length() < 10000) err = "bad apk";
+                    File tmp = new File(dir, "messenger-update.part");
+                    boolean ok = false;
+                    int attempt = 0;
+                    while (!ok && attempt < 3) {
+                        attempt++;
+                        err = null;
+                        HttpURLConnection c = null;
+                        try {
+                            c = (HttpURLConnection) new URL(url).openConnection();
+                            c.setInstanceFollowRedirects(true);
+                            c.setUseCaches(false);
+                            c.setConnectTimeout(20000);
+                            c.setReadTimeout(60000);
+                            c.setRequestProperty("Cache-Control", "no-cache");
+                            c.setRequestProperty("Accept", "application/vnd.android.package-archive,*/*");
+                            c.connect();
+                            int code = c.getResponseCode();
+                            if (code >= 400) throw new Exception("download " + code);
+                            String ctype = c.getContentType();
+                            if (ctype != null && ctype.toLowerCase().contains("text/html")) throw new Exception("html instead of apk");
+                            long expected = -1;
+                            try { expected = Long.parseLong(String.valueOf(c.getHeaderField("Content-Length"))); } catch (Exception ignored) {}
+                            if (tmp.exists()) tmp.delete();
+                            InputStream in = c.getInputStream();
+                            FileOutputStream fo = new FileOutputStream(tmp);
+                            byte[] buf = new byte[65536];
+                            long written = 0;
+                            int r;
+                            while ((r = in.read(buf)) > 0) { fo.write(buf, 0, r); written += r; }
+                            fo.flush();
+                            fo.close();
+                            in.close();
+                            if (written < 10000) throw new Exception("too small " + written);
+                            if (expected > 0 && written != expected) throw new Exception("short " + written + "/" + expected);
+                            // A real APK is a zip; an HTML error page is not.
+                            java.io.RandomAccessFile raf = new java.io.RandomAccessFile(tmp, "r");
+                            int b0 = raf.read();
+                            int b1 = raf.read();
+                            raf.close();
+                            if (b0 != 'P' || b1 != 'K') throw new Exception("not an apk");
+                            if (out.exists() && !out.delete()) throw new Exception("cannot replace apk");
+                            if (!tmp.renameTo(out)) throw new Exception("cannot save apk");
+                            ok = true;
+                        } catch (Exception e) {
+                            err = "download: " + e.getMessage();
+                            if (tmp.exists()) tmp.delete();
+                            try { Thread.sleep(1200L * attempt); } catch (InterruptedException ignored) {}
+                        } finally {
+                            if (c != null) c.disconnect();
+                        }
                     }
+                    if (!ok) throw new Exception(err == null ? "download failed" : err);
                 } catch (Exception e) {
                     err = "download: " + e.getMessage();
                 }

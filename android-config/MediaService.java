@@ -7,8 +7,16 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.os.Build;
 import android.os.IBinder;
+import android.util.Base64;
+
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 
 import android.support.v4.media.MediaMetadataCompat;
 import android.support.v4.media.session.MediaSessionCompat;
@@ -35,14 +43,17 @@ public class MediaService extends Service {
     private static long position = 0;
     private static long duration = 0;
     private static boolean started = false;
+    private static Bitmap art = null;
+    private static String artKey = "";
 
-    static void update(Context ctx, String t, String a, boolean p, long pos, long dur) {
+    static void update(Context ctx, String t, String a, boolean p, long pos, long dur, String artUrl) {
         Intent i = new Intent(ctx, MediaService.class);
         i.putExtra("title", t == null ? "" : t);
         i.putExtra("artist", a == null ? "" : a);
         i.putExtra("playing", p);
         i.putExtra("position", pos);
         i.putExtra("duration", dur);
+        i.putExtra("art", artUrl == null ? "" : artUrl);
         try {
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i);
             else ctx.startService(i);
@@ -91,6 +102,7 @@ public class MediaService extends Service {
         position = intent.getLongExtra("position", 0);
         duration = intent.getLongExtra("duration", 0);
         if (duration < 0) duration = 0;
+        ensureArt(intent.getStringExtra("art"));
         post();
         started = true;
         return START_STICKY;
@@ -121,6 +133,7 @@ public class MediaService extends Service {
                         .setMediaSession(session.getSessionToken())
                         .setShowActionsInCompactView(0, 1, 2));
 
+        if (art != null) b.setLargeIcon(art);
         Notification n = b.build();
         try {
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
@@ -128,11 +141,12 @@ public class MediaService extends Service {
         } catch (Exception ignored) {}
 
         try {
-            session.setMetadata(new MediaMetadataCompat.Builder()
+            MediaMetadataCompat.Builder meta = new MediaMetadataCompat.Builder()
                     .putString(MediaMetadataCompat.METADATA_KEY_TITLE, title)
                     .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, artist)
-                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, duration)
-                    .build());
+                    .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, duration);
+            if (art != null) meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, art);
+            session.setMetadata(meta.build());
             long actions = PlaybackStateCompat.ACTION_PLAY | PlaybackStateCompat.ACTION_PAUSE
                     | PlaybackStateCompat.ACTION_PLAY_PAUSE | PlaybackStateCompat.ACTION_SKIP_TO_NEXT
                     | PlaybackStateCompat.ACTION_SKIP_TO_PREVIOUS | PlaybackStateCompat.ACTION_SEEK_TO;
@@ -142,6 +156,71 @@ public class MediaService extends Service {
                             position, playing ? 1f : 0f)
                     .build());
         } catch (Exception ignored) {}
+    }
+
+    // Cover art: the web player passes a data: URL for downloaded tracks or a
+    // normal https URL otherwise. Load it once per track, off the main thread,
+    // and repost the notification when it is ready.
+    private void ensureArt(final String url) {
+        final String want = url == null ? "" : url;
+        if (want.equals(artKey)) return;
+        artKey = want;
+        art = null;
+        if (want.isEmpty()) return;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                final Bitmap bm = loadArt(want);
+                if (!want.equals(artKey)) return;
+                art = bm;
+                android.os.Handler h = new android.os.Handler(getMainLooper());
+                h.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (want.equals(artKey)) post();
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private static Bitmap loadArt(String url) {
+        try {
+            byte[] data;
+            if (url.startsWith("data:")) {
+                int i = url.indexOf("base64,");
+                if (i < 0) return null;
+                data = Base64.decode(url.substring(i + 7), Base64.DEFAULT);
+            } else {
+                HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+                c.setConnectTimeout(8000);
+                c.setReadTimeout(12000);
+                c.setInstanceFollowRedirects(true);
+                c.setRequestProperty("User-Agent", "CornGram/1.0");
+                if (c.getResponseCode() >= 400) return null;
+                InputStream in = c.getInputStream();
+                ByteArrayOutputStream bo = new ByteArrayOutputStream();
+                byte[] buf = new byte[16384];
+                int r;
+                int total = 0;
+                while ((r = in.read(buf)) > 0 && total < 8 * 1024 * 1024) {
+                    bo.write(buf, 0, r);
+                    total += r;
+                }
+                in.close();
+                data = bo.toByteArray();
+            }
+            BitmapFactory.Options probe = new BitmapFactory.Options();
+            probe.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(data, 0, data.length, probe);
+            int scale = 1;
+            while (probe.outWidth / scale > 512) scale *= 2;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = scale;
+            return BitmapFactory.decodeByteArray(data, 0, data.length, opts);
+        } catch (Exception e) {
+            return null;
+        }
     }
 
     private void send(String action) {

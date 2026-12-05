@@ -170,7 +170,8 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
         artist: cur.author || cur.artist || '',
         playing,
         position: Math.round((a?.currentTime || 0) * 1000),
-        duration: Math.round((a?.duration || dur || 0) * 1000)
+        duration: Math.round((a?.duration || dur || 0) * 1000),
+        art: cur.thumb || cur.cover || ''
       }).catch(() => {})
     } catch {}
   }, [cur && cur.id, playing, dur])
