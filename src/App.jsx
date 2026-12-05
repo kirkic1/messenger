@@ -44,7 +44,10 @@ const CHANGELOG = [
       'Свой emoji-статус рядом с именем в профиле',
       'Превью сообщений в списке чатов можно выключить',
       'Эффект при отправке: по эмодзи, без эффекта, кукуруза, праздник, сердечки, звёзды',
-      'Обои для отдельного чата, живые (анимированные) обои',
+      'Обои для отдельного чата, отдельная тема для каждого чата',
+      'Живые (анимированные) обои чата',
+      'Фон профиля: 6 градиентных обложек',
+      'Анимированные аватары — пульсирующая рамка в цвет акцента',
       'Больше реакций в меню сообщения — 10 эмодзи',
       'Экспорт и импорт всего оформления одним JSON'
     ]
@@ -241,6 +244,16 @@ const FONT_FAMILIES = [['system', 'Системный'], ['rounded', 'Скруг
 const MSG_WEIGHTS = [['normal', 'Обычная'], ['medium', 'Средняя'], ['bold', 'Жирная']]
 const SEND_EFFECTS = [['auto', 'По эмодзи'], ['none', 'Без эффекта'], ['corn', 'Кукуруза'], ['party', 'Праздник'], ['love', 'Сердечки'], ['stars', 'Звёзды']]
 const EMOJI_STATUSES = ['', '😀', '🔥', '🌽', '❤️', '💯', '🎮', '🎧', '📚', '😎']
+const CHAT_THEMES = [['', 'Как в настройках'], ['dark', 'Ночь'], ['light', 'День'], ['amoled', 'AMOLED'], ['sunset', 'Закат'], ['ocean', 'Океан'], ['neon', 'Неон']]
+const PROFILE_COVERS = [
+  ['', 'Стандарт', ''],
+  ['sunset', 'Закат', 'linear-gradient(135deg, #ff8a3d, #ff3d77 55%, #7b2ff7)'],
+  ['ocean', 'Океан', 'linear-gradient(135deg, #0ea5e9, #2563eb 55%, #0f766e)'],
+  ['forest', 'Лес', 'linear-gradient(135deg, #22c55e, #0d9488 55%, #065f46)'],
+  ['violet', 'Фиолет', 'linear-gradient(135deg, #a855f7, #6366f1 55%, #312e81)'],
+  ['candy', 'Карамель', 'linear-gradient(135deg, #f472b6, #fb7185 55%, #f59e0b)'],
+  ['night', 'Ночь', 'linear-gradient(135deg, #1d4ed8, #0f172a 60%, #312e81)']
+]
 const BUBBLE_STYLES = [['classic', 'Классический'], ['flat', 'Плоский'], ['round', 'Крупные']]
 const BUBBLE_RADIUS = { classic: 16, flat: 7, round: 21 }
 
@@ -537,8 +550,16 @@ const normalize = (d) => {
     sendEffect: ['auto', 'none', 'corn', 'party', 'love', 'stars'].includes(d.sendEffect) ? d.sendEffect : 'auto',
     wallpaperAnim: d.wallpaperAnim === true,
     chatStyles: Object.fromEntries(
-      Object.entries(d.chatStyles || {}).filter(([, v]) => v && WALLPAPERS.some((w) => w.id === v.wallpaperId)).slice(0, 120)
+      Object.entries(d.chatStyles || {})
+        .filter(([, v]) => v && (WALLPAPERS.some((w) => w.id === v.wallpaperId) || CHAT_THEMES.some(([id]) => id && id === v.theme)))
+        .map(([k, v]) => [k, {
+          ...(WALLPAPERS.some((w) => w.id === v.wallpaperId) ? { wallpaperId: v.wallpaperId } : {}),
+          ...(CHAT_THEMES.some(([id]) => id && id === v.theme) ? { theme: v.theme } : {})
+        }])
+        .slice(0, 120)
     ),
+    profileBg: PROFILE_COVERS.some(([id]) => id && id === d.profileBg) ? d.profileBg : '',
+    avatarAnim: d.avatarAnim === true,
     autoMode: d.autoMode === 'sunset' ? 'sunset' : 'time',
     geo: d.geo && Number.isFinite(Number(d.geo.lat)) && Number.isFinite(Number(d.geo.lon))
       ? { lat: Math.max(-65, Math.min(65, Number(d.geo.lat))), lon: Math.max(-180, Math.min(180, Number(d.geo.lon))) }
@@ -2339,7 +2360,7 @@ export default function App() {
       )
     }
   }
-  const LOOK_KEYS = ['theme', 'accent', 'fontScale', 'bubbleStyle', 'msgRadius', 'msgWidth', 'msgGap', 'glow', 'animations', 'wallpaper', 'wallpaperId', 'wallpaperCustom', 'wallpaperDim', 'wallpaperAnim', 'autoStart', 'autoEnd', 'autoMode', 'customThemes', 'fontFamily', 'msgWeight', 'emojiStatus', 'sendEffect', 'chatPreview', 'chatStyles']
+  const LOOK_KEYS = ['theme', 'accent', 'fontScale', 'bubbleStyle', 'msgRadius', 'msgWidth', 'msgGap', 'glow', 'animations', 'wallpaper', 'wallpaperId', 'wallpaperCustom', 'wallpaperDim', 'wallpaperAnim', 'autoStart', 'autoEnd', 'autoMode', 'customThemes', 'fontFamily', 'msgWeight', 'emojiStatus', 'sendEffect', 'chatPreview', 'chatStyles', 'profileBg', 'avatarAnim']
   const exportLook = () => {
     const data = Object.fromEntries(LOOK_KEYS.map((k) => [k, db[k]]))
     const json = JSON.stringify(data, null, 2)
@@ -2693,6 +2714,7 @@ export default function App() {
   const chatWall = (activeId && (db.chatStyles || {})[activeId]) || null
   const effectiveWallpaper = (chatWall && chatWall.wallpaperId) || db.wallpaperId || 'default'
   const customWallpaper = effectiveWallpaper === 'custom' ? db.wallpaperCustom : ''
+  const profileCover = (PROFILE_COVERS.find(([id]) => id && id === db.profileBg) || [])[2] || ''
   const chatsKey = db.chats.map((c) => c.id).join('|')
   const mutedIds = (db.chats || []).filter((c) => c.muted).map((c) => c.id).join(',')
   callRef.current = call
@@ -2837,17 +2859,19 @@ export default function App() {
     return start <= end ? (cur >= start && cur < end) : (cur >= start || cur < end)
   })()
 
-  const userTheme = db.theme && db.theme.startsWith('user:')
-    ? (db.customThemes || []).find((t) => 'user:' + t.id === db.theme)
+  const chatThemeId = (activeId && ((db.chatStyles || {})[activeId] || {}).theme) || ''
+  const themeId = chatThemeId || db.theme
+  const userTheme = themeId && themeId.startsWith('user:')
+    ? (db.customThemes || []).find((t) => 'user:' + t.id === themeId)
     : null
-  const tokenTheme = userTheme || (THEME_BY_ID[db.theme] && THEME_BY_ID[db.theme].kind === 'tok' ? THEME_BY_ID[db.theme] : null)
+  const tokenTheme = userTheme || (THEME_BY_ID[themeId] && THEME_BY_ID[themeId].kind === 'tok' ? THEME_BY_ID[themeId] : null)
   const palette = tokenTheme ? themePalette(tokenTheme) : null
-  const cssTheme = THEME_BY_ID[db.theme] && THEME_BY_ID[db.theme].kind !== 'tok' && THEME_BY_ID[db.theme].kind !== 'auto'
+  const cssTheme = THEME_BY_ID[themeId] && THEME_BY_ID[themeId].kind !== 'tok' && THEME_BY_ID[themeId].kind !== 'auto'
   const resolvedTheme = cssTheme
-    ? db.theme
-    : db.theme === 'auto'
+    ? themeId
+    : themeId === 'auto'
       ? (autoLight ? 'light' : 'dark')
-      : db.theme === 'system'
+      : themeId === 'system'
         ? (sysDark ? 'dark' : 'light')
         : 'dark'
 
@@ -2875,6 +2899,7 @@ export default function App() {
     root.dataset.fontfamily = db.fontFamily || 'system'
     root.dataset.msgweight = db.msgWeight || 'normal'
     root.dataset.glow = db.glow === false ? 'off' : 'on'
+    root.dataset.avataranim = db.avatarAnim ? 'on' : 'off'
     // Generated/custom themes paint every surface from their own palette;
     // switching back to a CSS theme must remove those inline values again.
     THEME_VARS.forEach((v) => root.style.removeProperty(v))
@@ -2908,7 +2933,7 @@ export default function App() {
       }[resolvedTheme] || '#0e1621')
       meta.content = tc
     } catch {}
-  }, [tokenTheme, palette, resolvedTheme, db.accent, db.fontScale, db.bubbleStyle, db.fontFamily, db.msgWeight, db.glow, db.msgRadius, db.msgWidth, db.msgGap])
+  }, [tokenTheme, palette, resolvedTheme, chatThemeId, db.accent, db.fontScale, db.bubbleStyle, db.fontFamily, db.msgWeight, db.glow, db.msgWidth, db.msgRadius, db.msgGap, db.avatarAnim])
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 2500); return () => clearTimeout(t) }, [toast])
   useEffect(() => {
     const el = inputRef.current
@@ -8087,7 +8112,7 @@ export default function App() {
                 <div className="settings-pages" data-page={settingsPage || 'main'}>
                   {!settingsPage && (
                     <>
-                      <button className="settings-profile" onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>
+                      <button className={'settings-profile' + (profileCover ? ' has-cover' : '')} style={profileCover ? { backgroundImage: profileCover } : undefined} onClick={() => { setNameInput(db.name); setUnameInput(db.username || ''); setShowKey(false); setModal('profile') }}>
                         <Avatar av={db.avatar} name={db.name} size={52} sk={db.sk} />
                         <span className="sp-meta">
                           <b>{db.name || 'Без имени'}{db.emojiStatus ? ' ' + db.emojiStatus : ''}</b>
@@ -8271,6 +8296,12 @@ export default function App() {
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, wallpaperAnim: !s.wallpaperAnim }))}>
                     <span>Живые обои</span><span className="settings-value">{db.wallpaperAnim ? 'вкл' : 'выкл'}</span>
                   </button>
+                  <button className="settings-row" onClick={() => setModal('profileBg')}>
+                    <span>Фон профиля</span><span className="settings-value">{(PROFILE_COVERS.find(([id]) => id && id === db.profileBg) || PROFILE_COVERS[0])[1]}</span>
+                  </button>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, avatarAnim: !s.avatarAnim }))}>
+                    <span>Анимированные аватары</span><span className="settings-value">{db.avatarAnim ? 'вкл' : 'выкл'}</span>
+                  </button>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, glow: s.glow === false }))}>
                     <span>Свечение фона</span><span className="settings-value">{db.glow === false ? 'выкл' : 'вкл'}</span>
                   </button>
@@ -8281,7 +8312,7 @@ export default function App() {
                     <button className="btn ghost" onClick={exportLook}>Экспорт вида</button>
                     <button className="btn ghost" onClick={() => setModal('appearanceIO')}>Импорт вида</button>
                   </div>
-                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, theme: 'dark', accent: 'blue', fontScale: 'normal', fontFamily: 'system', msgWeight: 'normal', bubbleStyle: 'classic', msgRadius: 16, msgWidth: 76, msgGap: 3, glow: true, animations: true, wallpaperId: 'default', wallpaperCustom: '', wallpaper: true, wallpaperAnim: false, emojiStatus: '', sendEffect: 'auto', chatStyles: {} }))}>
+                  <button className="settings-row" onClick={() => setDb((s) => ({ ...s, theme: 'dark', accent: 'blue', fontScale: 'normal', fontFamily: 'system', msgWeight: 'normal', bubbleStyle: 'classic', msgRadius: 16, msgWidth: 76, msgGap: 3, glow: true, animations: true, wallpaperId: 'default', wallpaperCustom: '', wallpaper: true, wallpaperAnim: false, emojiStatus: '', sendEffect: 'auto', chatStyles: {}, profileBg: '', avatarAnim: false }))}>
                     <span>Сбросить оформление</span><span className="settings-value">по умолчанию</span>
                   </button>
                 </div>
@@ -8570,9 +8601,12 @@ export default function App() {
             )}
 
             {modal === 'chatWallpaper' && active && (() => {
-              const cur = ((db.chatStyles || {})[active.id] || {}).wallpaperId || db.wallpaperId || 'default'
+              const cs = (db.chatStyles || {})[active.id] || {}
+              const cur = cs.wallpaperId || db.wallpaperId || 'default'
+              const curTheme = cs.theme || ''
+              const patch = (p) => setDb((s) => ({ ...s, chatStyles: { ...(s.chatStyles || {}), [active.id]: { ...((s.chatStyles || {})[active.id] || {}), ...p } } }))
               const pick = (id) => {
-                setDb((s) => ({ ...s, chatStyles: { ...(s.chatStyles || {}), [active.id]: { wallpaperId: id } } }))
+                patch({ wallpaperId: id })
                 setModal(null)
                 flash('Обои чата обновлены')
               }
@@ -8587,14 +8621,20 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+                  <label className="label">Тема этого чата</label>
+                  <div className="seg seg-wrap chat-theme-seg">
+                    {CHAT_THEMES.map(([id, name]) => (
+                      <button key={id || 'base'} className={curTheme === id ? 'on' : ''} onClick={() => { patch({ theme: id }); flash(id ? 'Тема чата: ' + name : 'Тема чата как в настройках') }}>{name}</button>
+                    ))}
+                  </div>
                   <button className="btn ghost wide" onClick={() => {
                     setDb((s) => {
-                      const cs = { ...(s.chatStyles || {}) }
-                      delete cs[active.id]
-                      return { ...s, chatStyles: cs }
+                      const n = { ...(s.chatStyles || {}) }
+                      delete n[active.id]
+                      return { ...s, chatStyles: n }
                     })
                     setModal(null)
-                    flash('Чат снова использует общие обои')
+                    flash('Чат снова использует общие настройки')
                   }}>Как в настройках</button>
                 </>
               )
@@ -8607,6 +8647,26 @@ export default function App() {
                 <textarea className="field te-import" rows={7} spellCheck={false} value={styleIO} onChange={(e) => setStyleIO(e.target.value)} placeholder='{"theme":"dark", "accent":"blue"}' />
                 <button className="btn wide" onClick={importLook} disabled={!styleIO.trim()}>Применить</button>
                 <button className="btn ghost wide" onClick={() => setModal(null)}>Отмена</button>
+              </>
+            )}
+
+            {modal === 'profileBg' && (
+              <>
+                <h3>Фон профиля</h3>
+                <p className="muted small center">Градиентная обложка в профиле и в настройках.</p>
+                <div className="cover-grid">
+                  {PROFILE_COVERS.map(([id, name, css]) => (
+                    <button
+                      key={id || 'plain'}
+                      className={'cover-item' + ((db.profileBg || '') === id ? ' active' : '') + (css ? '' : ' plain')}
+                      style={css ? { backgroundImage: css } : undefined}
+                      onClick={() => { setDb((s) => ({ ...s, profileBg: id })); setModal('settings') }}
+                    >
+                      <span>{name}</span>
+                    </button>
+                  ))}
+                </div>
+                <button className="btn ghost wide" onClick={() => setModal(null)}>Закрыть</button>
               </>
             )}
 
@@ -8748,7 +8808,8 @@ export default function App() {
             {modal === 'profile' && (
               <>
                 <h3>Профиль</h3>
-                <div className="profile-row">
+                {profileCover ? <div className="profile-cover" style={{ backgroundImage: profileCover }} /> : null}
+                <div className={'profile-row' + (profileCover ? ' with-cover' : '')}>
                   <Avatar av={db.avatar} name={db.name} size={64} sk={db.sk} />
                   <div>
                     <div className="profile-name">{db.name || 'Без имени'}{db.emojiStatus ? ' ' + db.emojiStatus : ''}</div>
