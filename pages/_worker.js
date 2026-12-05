@@ -208,7 +208,7 @@ const PAGE = `<!doctype html><html lang="ru"><head><meta charset="UTF-8">
 *{box-sizing:border-box}
 body{margin:0;min-height:100dvh;color:#e8ecf4;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:radial-gradient(120% 90% at 8% -10%,#223056 0%,rgba(34,48,86,0) 58%),radial-gradient(120% 90% at 100% 108%,#2c1d49 0%,rgba(44,29,73,0) 58%),linear-gradient(165deg,#141b30 0%,#0e1224 55%,#171226 100%);display:flex;align-items:center;justify-content:center;padding:24px}
 .card{width:100%;max-width:460px;background:rgba(18,22,42,.9);border:1px solid rgba(255,255,255,.08);border-radius:24px;padding:30px 24px 26px;box-shadow:0 24px 60px rgba(0,0,0,.5);text-align:center}
-.logo{width:96px;height:96px;border-radius:24px;box-shadow:0 12px 30px rgba(245,166,35,.35);background:#171e2e}
+.logo{display:block;margin:0 auto;width:96px;height:96px;border-radius:24px;box-shadow:0 12px 30px rgba(245,166,35,.35);background:#171e2e}
 h1{margin:16px 0 4px;font-size:26px}
 .sub{color:#9aa3b5;margin:0 0 22px}
 .btn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:16px;border-radius:16px;font-size:17px;font-weight:700;text-decoration:none;border:none;cursor:pointer;background:linear-gradient(135deg,#f5a623,#ffca3a);color:#2a1a00;box-shadow:0 12px 30px rgba(245,166,35,.4)}
@@ -220,7 +220,7 @@ ol li{margin:7px 0}
 .feat{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin:18px 0 4px}
 .feat span{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.08);border-radius:999px;padding:6px 12px;font-size:12.5px;color:#c3cad8}
 </style></head><body><div class="card">
-<img class="logo" src="https://ms-web.kirkic1.workers.dev/icon-192.png" alt="CornGram" onerror="this.style.display='none'">
+<svg class="logo" viewBox="0 0 512 512" role="img" aria-label="CornGram"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b82f6"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="#0e0f12"/><path d="M256 96c-88 0-160 62-160 138 0 44 24 83 62 108l-14 62 70-34c14 3 28 5 42 5 88 0 160-62 160-138S344 96 256 96z" fill="url(#g)"/><circle cx="196" cy="234" r="18" fill="#0e0f12"/><circle cx="256" cy="234" r="18" fill="#0e0f12"/><circle cx="316" cy="234" r="18" fill="#0e0f12"/></svg>
 <h1>CornGram</h1>
 <p class="sub">Приватный мессенджер для своих. Работает без VPN.</p>
 <a class="btn" href="/apk" download>📥 Скачать для Android</a>
@@ -233,6 +233,18 @@ ol li{margin:7px 0}
 </ol>
 <p class="note">Android может предупредить об установке «неизвестного приложения» — это нормально. Сообщения шифруются на устройстве.</p>
 </div></body></html>`
+
+// Read a file bundled with this Pages deployment. Local asset fetches are fast
+// and never depend on GitHub, which is what made the download button hang.
+async function readAsset(env, origin, path, method) {
+  try {
+    if (!env.ASSETS) return null
+    const r = await env.ASSETS.fetch(new Request(new URL(path, origin), { method: method || 'GET' }))
+    return r && r.status !== 404 ? r : null
+  } catch {
+    return null
+  }
+}
 
 export default {
   async fetch(request, env) {
@@ -411,32 +423,46 @@ export default {
       return jsonNS({ maint: !!(m && m.on), msg: (m && m.msg) || '' })
     }
 
-    // Public update endpoints: serve the latest APK through Cloudflare so it is
-    // reachable from anywhere (GitHub can be slow/blocked for some Russian ISPs).
+    // Public update endpoints. The APK ships next to the worker, so a normal
+    // update is served straight from Cloudflare. GitHub is only a fallback: it
+    // used to be the first source, and when GitHub was slow the user got zero
+    // bytes and an endless spinner.
+    if ((request.method === 'GET' || request.method === 'HEAD') && (url.pathname === '/messenger.apk' || url.pathname === '/version.txt')) {
+      const r = await readAsset(env, url.origin, url.pathname, request.method)
+      if (!r) return json({ error: 'not found' }, 404)
+      const h = new Headers(r.headers)
+      h.set('Access-Control-Allow-Origin', '*')
+      h.set('Cache-Control', 'public, max-age=60')
+      if (url.pathname === '/messenger.apk') h.set('Content-Disposition', 'attachment; filename="messenger.apk"')
+      return new Response(request.method === 'HEAD' ? null : r.body, { status: r.status, headers: h })
+    }
+
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/latest') {
+      // Bundled release metadata first — no external network on the hot path.
+      const avr = await readAsset(env, url.origin, '/version.txt')
+      if (avr) {
+        const asha = (await avr.text()).trim().slice(0, 64)
+        const aar = await readAsset(env, url.origin, '/messenger.apk', 'HEAD')
+        const asize = aar ? Number(aar.headers.get('content-length') || 0) : 0
+        if (asha) return jsonNS({ version: '', sha: asha, size: asize, url: publicOrigin(request, url) + '/apk' })
+      }
       let sha = ''
       let size = 0
       let lastMod = ''
-      // Source of truth: the GitHub release (always fresh). Cached briefly at the edge.
+      // Fallback: the GitHub release, with a hard timeout so it can never hang.
       try {
-        const vr = await fetch(('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt?cb=' + Math.floor(Date.now() / 60000)), { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow', cf: { cacheTtl: 60 } })
+        const vr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt?cb=' + Math.floor(Date.now() / 60000), { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow', signal: AbortSignal.timeout(8000) })
         if (vr.ok) sha = (await vr.text()).trim().slice(0, 64)
       } catch {}
       try {
-        const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk?cb=' + Math.floor(Date.now() / 60000), { method: 'HEAD', redirect: 'follow', cf: { cacheTtl: 60 } })
+        const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk?cb=' + Math.floor(Date.now() / 60000), { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(8000) })
         if (r.ok) { lastMod = r.headers.get('last-modified') || ''; size = Number(r.headers.get('content-length') || 0) }
       } catch {}
       if (sha || lastMod) return jsonNS({ version: lastMod, sha, size, url: publicOrigin(request, url) + '/apk' })
-      // Fallbacks: static assets, then GitHub API.
-      try {
-        const req = new Request(new URL('/version.txt', url.origin))
-        const vr = env.ASSETS ? await env.ASSETS.fetch(req) : null
-        if (vr && vr.ok) sha = (await vr.text()).trim().slice(0, 64)
-      } catch {}
-      if (sha) return jsonNS({ version: '', sha, size: 0, url: publicOrigin(request, url) + '/apk' })
       try {
         const r = await fetch('https://api.github.com/repos/kirkic1/messenger/releases/tags/apk-latest', {
-          headers: { 'User-Agent': 'messenger-update', Accept: 'application/vnd.github+json' }
+          headers: { 'User-Agent': 'messenger-update', Accept: 'application/vnd.github+json' },
+          signal: AbortSignal.timeout(8000)
         })
         if (!r.ok) return json({ error: 'latest', status: r.status }, 502)
         const rel = await r.json()
@@ -448,62 +474,36 @@ export default {
     }
 
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/apk') {
-      // Always take the APK from the GitHub release (single source of truth).
-      // The edge cache is keyed by build sha AND exact byte size, so a stale or
-      // half-updated release can never be served again for a new build.
-      const cb = Math.floor(Date.now() / 60000)
-      let sha = ''
-      try {
-        const vr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/version.txt?cb=' + cb, { headers: { 'User-Agent': 'messenger-update' }, redirect: 'follow' })
-        if (vr.ok) sha = (await vr.text()).trim().slice(0, 40)
-      } catch {}
-      let size = 0
-      try {
-        const hr = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk?cb=' + cb, { method: 'HEAD', redirect: 'follow' })
-        if (hr.ok) size = Number(hr.headers.get('content-length') || 0)
-      } catch {}
-      if (request.method === 'HEAD') {
-        return new Response(null, {
-          headers: {
-            ...CORS,
-            'Content-Type': 'application/vnd.android.package-archive',
-            'Content-Length': String(size || 0),
-            'Cache-Control': 'no-store'
-          }
-        })
+      // Fast path: the APK bundled with this deployment. Streams immediately,
+      // so the browser starts receiving bytes at once.
+      const aar = await readAsset(env, url.origin, '/messenger.apk', request.method)
+      if (aar) {
+        const h = new Headers(aar.headers)
+        h.set('Access-Control-Allow-Origin', '*')
+        h.set('Content-Type', 'application/vnd.android.package-archive')
+        h.set('Content-Disposition', 'attachment; filename="messenger.apk"')
+        h.set('Cache-Control', 'public, max-age=300')
+        return new Response(request.method === 'HEAD' ? null : aar.body, { status: aar.status, headers: h })
       }
-      const cacheKey = new Request(url.origin + '/apk-cache/' + (sha || 'latest') + '-' + (size || 0))
+      // Fallback: the GitHub release. Cached at the edge for 30 minutes and
+      // bounded by a timeout, so a blocked GitHub cannot hang the download.
+      const cacheKey = new Request(url.origin + '/apk-current')
       try { const cached = await caches.default.match(cacheKey); if (cached) return cached } catch {}
-      let buf = null
       try {
-        const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk?cb=' + cb, { redirect: 'follow' })
+        const r = await fetch('https://github.com/kirkic1/messenger/releases/download/apk-latest/messenger.apk?cb=' + Math.floor(Date.now() / 60000), { redirect: 'follow', signal: AbortSignal.timeout(25000) })
         if (r.ok) {
-          const b = await r.arrayBuffer()
-          // Reject a partially-updated release: size must match the fresh HEAD.
-          if (!size || b.byteLength === size) buf = b
+          const h = new Headers(CORS)
+          h.set('Content-Type', 'application/vnd.android.package-archive')
+          h.set('Content-Disposition', 'attachment; filename="messenger.apk"')
+          const len = r.headers.get('content-length')
+          if (len) h.set('Content-Length', len)
+          h.set('Cache-Control', 'public, max-age=1800')
+          const res = new Response(request.method === 'HEAD' ? null : r.body, { headers: h })
+          if (request.method === 'GET') { try { await caches.default.put(cacheKey, res.clone()) } catch {} }
+          return res
         }
       } catch {}
-      if (!buf) {
-        // Fallback: bundled static asset, only when it matches the current sha.
-        try {
-          const ar = env.ASSETS ? await env.ASSETS.fetch(new Request(new URL('/messenger.apk', url.origin))) : null
-          const avr = env.ASSETS ? await env.ASSETS.fetch(new Request(new URL('/version.txt', url.origin))) : null
-          const asha = avr && avr.ok ? (await avr.text()).trim().slice(0, 40) : ''
-          if (ar && ar.ok && sha && asha === sha) buf = await ar.arrayBuffer()
-        } catch {}
-      }
-      if (!buf) return json({ error: 'apk unavailable' }, 502)
-      const res = new Response(buf, {
-        headers: {
-          ...CORS,
-          'Content-Type': 'application/vnd.android.package-archive',
-          'Content-Disposition': 'attachment; filename="messenger.apk"',
-          'Content-Length': String(buf.byteLength),
-          'Cache-Control': 'no-store'
-        }
-      })
-      try { await caches.default.put(cacheKey, res.clone()) } catch {}
-      return res
+      return json({ error: 'apk unavailable' }, 502)
     }
 
     // Music search (legal 30s previews via the public Deezer catalogue).

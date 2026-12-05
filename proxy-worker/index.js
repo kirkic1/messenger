@@ -305,7 +305,7 @@ const PAGE = `<!doctype html><html lang="ru"><head><meta charset="UTF-8">
 *{box-sizing:border-box}
 body{margin:0;min-height:100dvh;color:#e8ecf4;font:16px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;background:radial-gradient(120% 90% at 8% -10%,#223056 0%,rgba(34,48,86,0) 58%),radial-gradient(120% 90% at 100% 108%,#2c1d49 0%,rgba(44,29,73,0) 58%),linear-gradient(165deg,#141b30 0%,#0e1224 55%,#171226 100%);display:flex;align-items:center;justify-content:center;padding:24px}
 .card{width:100%;max-width:460px;background:rgba(18,22,42,.9);border:1px solid rgba(255,255,255,.08);border-radius:24px;padding:30px 24px 26px;box-shadow:0 24px 60px rgba(0,0,0,.5);text-align:center}
-.logo{width:96px;height:96px;border-radius:24px;box-shadow:0 12px 30px rgba(245,166,35,.35);background:#171e2e}
+.logo{display:block;margin:0 auto;width:96px;height:96px;border-radius:24px;box-shadow:0 12px 30px rgba(245,166,35,.35);background:#171e2e}
 h1{margin:16px 0 4px;font-size:26px}
 .sub{color:#9aa3b5;margin:0 0 22px}
 .btn{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;padding:16px;border-radius:16px;font-size:17px;font-weight:700;text-decoration:none;border:none;cursor:pointer;background:linear-gradient(135deg,#f5a623,#ffca3a);color:#2a1a00;box-shadow:0 12px 30px rgba(245,166,35,.4)}
@@ -317,7 +317,7 @@ ol li{margin:7px 0}
 .feat{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;margin:18px 0 4px}
 .feat span{background:rgba(255,255,255,.07);border:1px solid rgba(255,255,255,.08);border-radius:999px;padding:6px 12px;font-size:12.5px;color:#c3cad8}
 </style></head><body><div class="card">
-<img class="logo" src="https://ms-web.kirkic1.workers.dev/icon-192.png" alt="CornGram">
+<svg class="logo" viewBox="0 0 512 512" role="img" aria-label="CornGram"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3b82f6"/><stop offset="1" stop-color="#8b5cf6"/></linearGradient></defs><rect width="512" height="512" rx="112" fill="#0e0f12"/><path d="M256 96c-88 0-160 62-160 138 0 44 24 83 62 108l-14 62 70-34c14 3 28 5 42 5 88 0 160-62 160-138S344 96 256 96z" fill="url(#g)"/><circle cx="196" cy="234" r="18" fill="#0e0f12"/><circle cx="256" cy="234" r="18" fill="#0e0f12"/><circle cx="316" cy="234" r="18" fill="#0e0f12"/></svg>
 <h1>CornGram</h1>
 <p class="sub">Приватный мессенджер для своих. Работает без VPN.</p>
 <a class="btn" href="/apk" download>📥 Скачать для Android</a>
