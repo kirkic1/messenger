@@ -2987,24 +2987,37 @@ export default function App() {
     return () => { dead = true; clearTimeout(t) }
   }, [chessId, (db.games || {})[chessId]?.moves?.length, (db.games || {})[chessId]?.status])
 
-  // Opening a game asks the opponent for its latest state once. A single lost
-  // move used to leave both players waiting forever; this repairs the game.
+  // Opening a game, or coming back to the app, asks the opponent for its latest
+  // state. A single lost move used to leave both players waiting forever; this
+  // repairs the game from whichever side has more moves.
   const gameSyncRef = useRef('')
   useEffect(() => {
     if (!chessId || !pub) return
     const g = (db.games || {})[chessId]
     if (!g || g.status !== 'active') return
-    if (gameSyncRef.current === chessId) return
-    gameSyncRef.current = chessId
-    const t = setTimeout(() => {
+    let timer = null
+    const sendSync = () => {
       try {
-        if (g.type === 'ttt') sendGame(g.peer, 'ttt', { t: 'sync', id: g.id }, g.peerName)
-        else if (g.type === 'words') sendGame(g.peer, 'words', { t: 'sync', id: g.id }, g.peerName)
-        else sendChess(g.peer, { t: 'sync', id: g.id }, g.peerName)
+        if (g.type === 'ttt') sendGame(g.peer, 'ttt', { t: 'sync', id: g.id, board: g.board || [], turn: g.turn, status: g.status, result: g.result || null }, g.peerName)
+        else if (g.type === 'words') sendGame(g.peer, 'words', { t: 'sync', id: g.id, chain: g.chain || [], turn: g.turn, status: g.status }, g.peerName)
+        else sendChess(g.peer, { t: 'sync', id: g.id, moves: g.moves || [], fen: g.fen, status: g.status, result: g.result || null, reason: g.reason || null }, g.peerName)
       } catch {}
-    }, 700)
-    return () => clearTimeout(t)
+    }
+    const schedule = () => {
+      if (timer) return
+      timer = setTimeout(() => { timer = null; sendSync() }, 700)
+    }
+    if (gameSyncRef.current !== chessId) { gameSyncRef.current = chessId; schedule() }
+    const onVis = () => { if (document.visibilityState === 'visible') schedule() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => {
+      if (timer) clearTimeout(timer)
+      document.removeEventListener('visibilitychange', onVis)
+    }
   }, [chessId, (db.games || {})[chessId]?.status, pub])
+
+  // Reopening the same game must ask for a resync again.
+  useEffect(() => { if (!chessId) gameSyncRef.current = '' }, [chessId])
 
   // Chess: Elo rating update, applied exactly once per finished game.
   useEffect(() => {
@@ -5054,9 +5067,19 @@ export default function App() {
     }
     if (!cur) return
     // Resync handshake: after a lost move both sides used to wait forever.
-    // Opening a game asks the opponent for its latest position.
+    // Each side sends its position; the one that is behind catches up, and the
+    // one that is ahead replies with the missing moves.
     if (msg.t === 'sync') {
-      if (cur.status !== 'invited') {
+      const moves = Array.isArray(msg.moves) ? msg.moves : []
+      const curLen = (cur.moves || []).length
+      const ahead = moves.length > curLen || (moves.length === curLen && msg.status === 'finished' && cur.status !== 'finished')
+      if (cur.status !== 'finished' && ahead) {
+        const chess = new Chess()
+        try { for (const m of moves) chess.move({ from: m.from, to: m.to, ...(m.promotion ? { promotion: m.promotion } : {}) }) } catch { return }
+        const info = endInfo(chess)
+        const status = msg.status === 'finished' || info.status === 'finished' ? 'finished' : 'active'
+        upsertGame(msg.id, { moves, fen: chess.fen(), status, result: msg.result || info.result, reason: msg.reason || info.reason, oppRating, drawOffer: false, seen: false })
+      } else if (cur.status !== 'invited' && moves.length < curLen) {
         sendChess(peer, { t: 'state', id: cur.id, moves: cur.moves || [], fen: cur.fen, status: cur.status, result: cur.result || null, reason: cur.reason || null }, name)
       }
       return
@@ -5164,7 +5187,17 @@ export default function App() {
     }
     if (!cur) return
     if (msg.t === 'sync') {
-      if (cur.status !== 'invited') sendGame(peer, 'ttt', { t: 'state', id: cur.id, board: cur.board, turn: cur.turn, status: cur.status, result: cur.result || null }, name)
+      const board = Array.isArray(msg.board) ? msg.board.slice(0, 9) : []
+      const filled = board.filter(Boolean).length
+      const curFilled = (cur.board || []).filter(Boolean).length
+      const ahead = filled > curFilled || (filled === curFilled && msg.status === 'finished' && cur.status !== 'finished')
+      if (cur.status !== 'finished' && ahead) {
+        const w = tttWinner(board)
+        const status = msg.status === 'finished' || w ? 'finished' : 'active'
+        upsertGame(msg.id, { board, turn: msg.turn || cur.turn, status, result: msg.result || (w && w.mark) || null, seen: false })
+      } else if (cur.status !== 'invited' && filled < curFilled) {
+        sendGame(peer, 'ttt', { t: 'state', id: cur.id, board: cur.board, turn: cur.turn, status: cur.status, result: cur.result || null }, name)
+      }
       return
     }
     if (msg.t === 'state') {
@@ -5232,7 +5265,14 @@ export default function App() {
     }
     if (!cur) return
     if (msg.t === 'sync') {
-      if (cur.status !== 'invited') sendGame(peer, 'words', { t: 'state', id: cur.id, chain: cur.chain || [], turn: cur.turn, status: cur.status }, name)
+      const chain = Array.isArray(msg.chain) ? msg.chain : []
+      const curLen = (cur.chain || []).length
+      const ahead = chain.length > curLen || (chain.length === curLen && msg.status === 'finished' && cur.status !== 'finished')
+      if (cur.status !== 'finished' && ahead) {
+        upsertGame(msg.id, { chain, turn: msg.turn || cur.turn, status: msg.status === 'finished' ? 'finished' : 'active', seen: false })
+      } else if (cur.status !== 'invited' && chain.length < curLen) {
+        sendGame(peer, 'words', { t: 'state', id: cur.id, chain: cur.chain || [], turn: cur.turn, status: cur.status }, name)
+      }
       return
     }
     if (msg.t === 'state') {
