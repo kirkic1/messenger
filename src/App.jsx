@@ -6133,7 +6133,10 @@ export default function App() {
     const sk = dbRef.current.sk
     if (!sk || !peer || !obj) return
     try {
-      const content = await nip04Encrypt(sk, peer, JSON.stringify(obj))
+      // `pr` is a compatibility marker: clients older than 1.0.261 treat the
+      // envelope as a presence ping and ignore it, so story signals never turn
+      // into empty chat bubbles for them.
+      const content = await nip04Encrypt(sk, peer, JSON.stringify({ ...obj, pr: 1 }))
       const ev = finalizeEvent({ kind: 4, created_at: Math.floor(Date.now() / 1000), tags: [['p', peer]], content }, hexToBytes(sk))
       queueEvent(peer, ev).catch(() => {})
       publishFirst(ev).catch(() => {})
