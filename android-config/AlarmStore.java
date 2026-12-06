@@ -39,7 +39,19 @@ public final class AlarmStore {
     private AlarmStore() {}
 
     static SharedPreferences prefs(Context c) {
-        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        return storageContext(c).getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    /**
+     * Device-protected storage is readable before the first unlock, which is
+     * what makes an alarm restored after a night reboot still work. On older
+     * Android it simply falls back to regular storage.
+     */
+    static Context storageContext(Context c) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            try { return c.createDeviceProtectedStorageContext(); } catch (Exception ignored) {}
+        }
+        return c;
     }
 
     static void save(Context c, JSONObject config, JSONArray rings) {
@@ -296,7 +308,7 @@ public final class AlarmStore {
 
     static String saveSound(Context c, String name, String base64) throws Exception {
         byte[] data = Base64.decode(base64, Base64.DEFAULT);
-        File dir = new File(c.getFilesDir(), "alarm");
+        File dir = new File(storageContext(c).getFilesDir(), "alarm");
         if (!dir.exists()) dir.mkdirs();
         File f = new File(dir, "sound-" + System.currentTimeMillis() + ".audio");
         FileOutputStream out = new FileOutputStream(f);

@@ -3130,6 +3130,8 @@ export default function App() {
     time: '07:00',
     days: [1, 2, 3, 4, 5],
     title: 'Будильник',
+    text: '',
+    voice: '',
     melody: 'classic',
     volume: 70,
     duration: 45,
@@ -9591,6 +9593,8 @@ export default function App() {
               <input type="time" value={alarmDraft.time} onChange={(e) => setAlarmDraft((s) => ({ ...s, time: e.target.value || '07:00' }))} />
             </div>
             <input className="field" maxLength="40" placeholder="Название" value={alarmDraft.title} onChange={(e) => setAlarmDraft((s) => ({ ...s, title: e.target.value }))} />
+            <input className="field" maxLength="160" placeholder="Текст пробуждения" value={alarmDraft.text || ''} onChange={(e) => setAlarmDraft((s) => ({ ...s, text: e.target.value }))} />
+            <input className="field" maxLength="160" placeholder="Голосовое обращение" value={alarmDraft.voice || ''} onChange={(e) => setAlarmDraft((s) => ({ ...s, voice: e.target.value }))} />
             <div className="alarm-days">
               {[1, 2, 3, 4, 5, 6, 0].map((wd) => (
                 <button

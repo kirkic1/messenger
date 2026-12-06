@@ -362,10 +362,12 @@ try {
   const alarmParts = `    <service
       android:name=".AlarmPlayerService"
       android:exported="false"
+      android:directBootAware="true"
       android:foregroundServiceType="mediaPlayback" />
-    <receiver android:name=".AlarmReceiver" android:exported="false">
+    <receiver android:name=".AlarmReceiver" android:exported="false" android:directBootAware="true">
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
         <action android:name="android.intent.action.TIME_SET" />
         <action android:name="android.intent.action.TIMEZONE_CHANGED" />
         <action android:name="android.intent.action.DATE_CHANGED" />
