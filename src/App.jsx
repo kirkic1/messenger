@@ -57,6 +57,13 @@ const storyTime = (ts) => {
 // load /changelog.json, so future releases can update this without a rebuild.
 const CHANGELOG = [
   {
+    v: '1.0.262', d: '6 декабря 2026',
+    items: [
+      'Кнопка «Скачать» для обновления прямо в настройках, без поиска баннера',
+      'Проверка обновления подсказывает, куда нажать'
+    ]
+  },
+  {
     v: '1.0.261', d: '6 декабря 2026',
     items: [
       'Истории как в Telegram: кружки контактов над чатами, фото, видео или текст',
@@ -3722,13 +3729,13 @@ export default function App() {
       const v = String((d && d.version) || '')
       const sha = String((d && d.sha) || '')
       if (mySha && /^[0-9a-f]{7,40}$/.test(sha)) {
-        if (sha.slice(0, 12) !== mySha.slice(0, 12)) { setUpdateInfo(d); maybeAutoUpdate(d); if (force) flash('Доступно обновление') }
+        if (sha.slice(0, 12) !== mySha.slice(0, 12)) { setUpdateInfo(d); maybeAutoUpdate(d); if (force) flash('Доступно обновление — нажми «Скачать»') }
         else { setUpdateInfo(null); if (force) flash('Установлена последняя версия') }
         return
       }
       const vt = Date.parse(v)
       const bt = Date.parse(typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : '') || 0
-      if (vt && bt && vt > bt + 60000) { setUpdateInfo(d); maybeAutoUpdate(d); if (force) flash('Доступно обновление') }
+      if (vt && bt && vt > bt + 60000) { setUpdateInfo(d); maybeAutoUpdate(d); if (force) flash('Доступно обновление — нажми «Скачать»') }
       else { setUpdateInfo(null); if (force) flash('Установлена последняя версия') }
     } catch { if (force) flash('Не удалось проверить обновление') }
   }
@@ -9385,6 +9392,12 @@ export default function App() {
                   <div className="settings-row">
                     <span>Версия</span><span className="settings-value">{typeof __BUILD_TIME__ !== 'undefined' ? new Date(__BUILD_TIME__).toLocaleString('ru-RU') : '—'}{(typeof __BUILD_SHA__ !== 'undefined' && __BUILD_SHA__) ? ' · ' + __BUILD_SHA__.slice(0, 7) : ''}</span>
                   </div>
+                  {updateInfo && (
+                    <button className="settings-row" onClick={updateApp}>
+                      <span>Доступно обновление</span>
+                      <span className="settings-value" style={{ color: 'var(--accent)' }}>скачать</span>
+                    </button>
+                  )}
                   <button className="settings-row" onClick={() => checkUpdate(true)}>
                     <span>Проверить обновление</span><span className="settings-arrow"><Icon name="arrow-down" size={16} /></span>
                   </button>
