@@ -464,12 +464,27 @@ export default {
 
     if ((request.method === 'GET' || request.method === 'HEAD') && url.pathname === '/latest') {
       // Bundled release metadata first — no external network on the hot path.
-      const avr = await readAsset(env, url.origin, '/version.txt')
-      if (avr) {
-        const asha = (await avr.text()).trim().slice(0, 64)
+      // latest.json carries both the sha and an ISO build date: clients built
+      // before the sha-based check only understand the date, so an empty version
+      // made them believe they were already up to date.
+      let asha = ''
+      let aver = ''
+      const alr = await readAsset(env, url.origin, '/latest.json')
+      if (alr) {
+        try {
+          const j = await alr.json()
+          asha = String((j && j.sha) || '').trim().slice(0, 64)
+          aver = String((j && j.version) || '')
+        } catch {}
+      }
+      if (!asha) {
+        const avr = await readAsset(env, url.origin, '/version.txt')
+        if (avr) asha = (await avr.text()).trim().slice(0, 64)
+      }
+      if (asha) {
         const aar = await readAsset(env, url.origin, '/messenger.apk', 'HEAD')
         const asize = aar ? Number(aar.headers.get('content-length') || 0) : 0
-        if (asha) return jsonNS({ version: '', sha: asha, size: asize, url: publicOrigin(request, url) + '/apk' })
+        return jsonNS({ version: aver, sha: asha, size: asize, url: publicOrigin(request, url) + '/apk' })
       }
       let sha = ''
       let size = 0
