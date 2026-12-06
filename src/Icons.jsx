@@ -1,4 +1,4 @@
-import React from 'react'
+import React, { memo } from 'react'
 
 // Telegram-style line icons. Stroke uses currentColor, 24x24 grid.
 const P = {
@@ -78,7 +78,7 @@ const P = {
   'ai': <><path d="M11 3.2l1.7 4.4 4.4 1.7-4.4 1.7L11 15.4 9.3 11 4.9 9.3l4.4-1.7z" /><path d="M17.8 14.4l.8 2.1 2.1.8-2.1.8-.8 2.1-.8-2.1-2.1-.8 2.1-.8z" /></>
 }
 
-export function Icon({ name, size = 22, stroke = 1.8, className = '', style, ...rest }) {
+export const Icon = memo(function Icon({ name, size = 22, stroke = 1.8, className = '', style, ...rest }) {
   const d = P[name]
   if (!d) return null
   return (
@@ -99,6 +99,6 @@ export function Icon({ name, size = 22, stroke = 1.8, className = '', style, ...
       {d}
     </svg>
   )
-}
+})
 
 export default Icon

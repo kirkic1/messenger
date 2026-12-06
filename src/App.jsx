@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { finalizeEvent, generateSecretKey, getPublicKey, nip19 } from 'nostr-tools'
 import { decrypt as nip04Decrypt, encrypt as nip04Encrypt } from 'nostr-tools/nip04'
 import Icon from './Icons'
@@ -57,6 +57,15 @@ const storyTime = (ts) => {
 // Release notes shown in Settings → Журнал обновлений. The app also tries to
 // load /changelog.json, so future releases can update this without a rebuild.
 const CHANGELOG = [
+  {
+    v: '1.0.266', d: '6 декабря 2026',
+    items: [
+      'Чат стал заметно отзывчивее: набор текста больше не перерисовывает всю историю сообщений',
+      'Прокрутка длинных переписок идёт плавнее — долгих зависаний стало в несколько раз меньше',
+      'Открытие чата с сотнями сообщений ускорено, а память расходуется экономнее',
+      'Плеер HLS (музыка из SoundCloud и видеопотоки) подгружается только при запуске, поэтому приложение стартует легче'
+    ]
+  },
   {
     v: '1.0.265', d: '6 декабря 2026',
     items: [
@@ -2637,9 +2646,164 @@ function MediaItem({ at, sk, onPhoto, onVnote }) {
   )
 }
 
+// The message list is the heaviest part of the chat screen. Every row is
+// memoised individually, so a new message, a reaction or a presence tick only
+// re-renders the rows whose data actually changed. Typing in the composer no
+// longer reconciles the whole history at all.
+const MessageRow = memo(function MessageRow({
+  m, prev, next, own, readOk, highlight, noAnim, isSticker,
+  reactionsFor, transFor, trsFor, burst, sk, api, touchRef, lpRef, lastTapRef
+}) {
+  const grouped = prev && prev.pub === m.pub && (m.at - prev.at) < 5 * 60 * 1000
+  const tail = !next || next.pub !== m.pub || (next.at - m.at) > 5 * 60 * 1000
+  const newDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString()
+  return (
+    <div id={'m-' + m.id}>
+      {newDay && <div className="day">{dayLabel(m.at)}</div>}
+      <div
+        className={'msg ' + (own ? 'own ' : '') + (grouped ? 'grouped ' : '') + (tail ? 'tail ' : '') + (highlight ? 'highlight ' : '') + (noAnim ? 'no-anim' : '')}
+        onContextMenu={(e) => { e.preventDefault(); api.current.setSheet(m) }}
+        onDoubleClick={() => { const cur = reactionsFor?.['❤️']?.mine; api.current.react(m, cur ? '' : '❤️'); if (!cur) api.current.burstHeart(m.id) }}
+        onTouchStart={(e) => {
+          const t = e.touches[0]
+          touchRef.current = { x: t.clientX, y: t.clientY, moved: false, replied: false, m }
+          clearTimeout(lpRef.current)
+          lpRef.current = setTimeout(() => {
+            if (touchRef.current && !touchRef.current.moved) { api.current.setSheet(m); api.current.sfx('tap'); navigator.vibrate?.(12) }
+          }, 480)
+        }}
+        onTouchMove={(e) => {
+          const t = touchRef.current
+          if (!t) return
+          const dx = e.touches[0].clientX - t.x
+          const dy = e.touches[0].clientY - t.y
+          if (Math.abs(dx) > 14 || Math.abs(dy) > 14) { t.moved = true; clearTimeout(lpRef.current) }
+          if (dx > 64 && Math.abs(dy) < 50 && !t.replied) {
+            t.replied = true
+            clearTimeout(lpRef.current)
+            api.current.setReplyTo(m)
+            api.current.sfx('pop')
+            navigator.vibrate?.(10)
+          }
+        }}
+        onTouchCancel={() => { clearTimeout(lpRef.current); touchRef.current = null }}
+        onTouchEnd={() => {
+          clearTimeout(lpRef.current)
+          touchRef.current = null
+        }}
+      >
+        {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
+        <div className={'bubble ' + (m.a?.length ? 'has-media ' : '') + (isSticker ? 'sticker-bubble ' : '') + (m.a?.some((x) => x.kind === 'videonote') ? 'has-vnote' : '')} onClick={() => {
+          if (own && m.failed) { api.current.retryMsg(m); return }
+          const now = Date.now()
+          if (lastTapRef.current.id === m.id && now - lastTapRef.current.t < 700) {
+            lastTapRef.current = { id: '', t: 0 }
+            const cur = reactionsFor?.['❤️']?.mine
+            api.current.react(m, cur ? '' : '❤️')
+            if (!cur) api.current.burstHeart(m.id)
+          } else {
+            lastTapRef.current = { id: m.id, t: now }
+          }
+        }}>
+          {m.st ? <div className="sticker">{m.st}</div> : null}
+          {m.sr && (
+            <div className="quote quote-story" onClick={() => api.current.openStoryRef(m.sr)}>
+              <div className="quote-author"><Icon name="play" size={11} /> История{m.sr.n ? ' · ' + m.sr.n : ''}</div>
+              <div className="quote-text">{m.sr.x || (m.sr.k === 'video' ? 'Видео из истории' : m.sr.k ? 'Фото из истории' : 'История')}</div>
+            </div>
+          )}
+          {m.r && (
+            <div className="quote" onClick={() => { api.current.setHighlightId(m.r.id); document.getElementById('m-' + m.r.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(() => api.current.setHighlightId(''), 1300) }}>
+              <div className="quote-author">{m.r.n || 'сообщение'}</div>
+              <div className="quote-text">{m.r.x || (m.r.k ? 'вложение' : '')}</div>
+            </div>
+          )}
+          {m.a?.length > 0 && (
+            <div className={'attachments' + (m.a.length > 1 ? ' grid' : '')}>
+              {m.a.map((at, k) => <MediaItem key={k} at={at} sk={sk} onPhoto={api.current.setViewer} onVnote={(a, r) => api.current.setVnZoom({ at: a, rect: r })} />)}
+            </div>
+          )}
+          {m.fwd ? <div className="fwd">Переслано от {m.fwd.n || 'пользователя'}</div> : null}
+          {m.x ? <TextWithLinks text={m.x} /> : null}
+          {transFor && (
+            <div className="msg-trans">
+              {transFor.loading
+                ? <span className="muted small">Перевожу…</span>
+                : transFor.error
+                  ? <span className="muted small">Не удалось перевести</span>
+                  : (
+                    <>
+                      <div className="msg-trans-text">{transFor.text}</div>
+                      <div className="msg-trans-src">перевод{transFor.from && LANG_NAMES[transFor.from] ? ' с ' + LANG_NAMES[transFor.from] : ''}</div>
+                    </>
+                  )}
+            </div>
+          )}
+          {trsFor && (
+            <div className="msg-trans">
+              {trsFor.loading
+                ? <span className="muted small">Распознаю…</span>
+                : trsFor.error
+                  ? <span className="muted small">Не удалось распознать</span>
+                  : (
+                    <>
+                      <div className="msg-trans-text">{trsFor.text || '(пусто)'}</div>
+                      <div className="msg-trans-src">расшифровка</div>
+                    </>
+                  )}
+            </div>
+          )}
+          <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (readOk ? <Icon name="check-double" size={15} /> : <Icon name="check" size={15} />) : m.failed ? <Icon name="alert" size={14} /> : <Icon name="clock" size={14} />) : ''}</span>
+          {burst ? <span key={burst} className="heart-burst">❤️</span> : null}
+        </div>
+        {reactionsFor && (
+          <div className="reactions">
+            {Object.entries(reactionsFor).map(([e, v]) => (
+              <button key={e} className={'react' + (v.mine ? ' mine' : '')} onClick={() => api.current.react(m, v.mine ? '' : e)}>
+                {e}{v.count > 1 ? ' ' + v.count : ''}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  )
+})
+
+const MessageList = memo(function MessageList({
+  messages, pub, sk, highlightId, openedAtRef, noAnimRef, maxReadIdx,
+  reactions, trans, trs, bursts, api, touchRef, lpRef, lastTapRef
+}) {
+  return messages.map((m, i) => (
+    <MessageRow
+      key={m.id}
+      m={m}
+      prev={messages[i - 1]}
+      next={messages[i + 1]}
+      own={m.pub === pub}
+      readOk={i <= maxReadIdx}
+      highlight={highlightId === m.id}
+      noAnim={!((m.at || 0) > openedAtRef.current - 2000) || noAnimRef.current.has(m.id)}
+      isSticker={!!(m.st || (m.a?.length === 1 && (m.a[0]?.kind === 'sticker' || m.a[0]?.kind === 'videonote')))}
+      reactionsFor={reactions[m.id]}
+      transFor={trans[m.id]}
+      trsFor={trs[m.id]}
+      burst={bursts[m.id]}
+      sk={sk}
+      api={api}
+      touchRef={touchRef}
+      lpRef={lpRef}
+      lastTapRef={lastTapRef}
+    />
+  ))
+})
+
 export default function App() {
   const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], blocked: [], games: {}, ratings: {}, avatars: {}, avatar: null, sound: true, notify: true, drafts: {}, stories: [], storySeen: {}, theme: 'dark', accent: 'blue', fontScale: 'normal', bubbleStyle: 'classic' })
   const [view, setView] = useState('list')
+  // Count is used by several scroll effects as a dependency. Computing it once
+  // avoids allocating an array of every message id on each render.
+  const msgsCount = useMemo(() => Object.keys(db.msgs).length, [db.msgs])
   const [tab, setTab] = useState('chats')
   const tabbarRef = useRef(null)
   // Two extra destinations since Watch Party arrived, so the bar scrolls on
@@ -3028,6 +3192,9 @@ export default function App() {
   const iceQueueRef = useRef([])
   const touchRef = useRef(null)
   const lastTapRef = useRef({ id: '', t: 0 })
+  // Stable handle for the memoised message list; refreshed every render so DOM
+  // handlers always call the current closures without invalidating the memo.
+  const msgApiRef = useRef({})
   const [bursts, setBursts] = useState({})
   function burstHeart(id) {
     setBursts((b) => ({ ...b, [id]: (b[id] || 0) + 1 }))
@@ -3818,7 +3985,7 @@ export default function App() {
     if (!atBottom) return
     const el = messagesRef.current
     if (el) el.scrollTop = el.scrollHeight
-  }, [Object.keys(db.msgs).length, atBottom])
+  }, [msgsCount, atBottom])
 
   // When the on-screen keyboard opens/closes, keep the chat pinned to the bottom.
   useEffect(() => {
@@ -3841,7 +4008,7 @@ export default function App() {
     const d = el.scrollHeight - a.h
     if (d > 0) el.scrollTop += d
     a.h = el.scrollHeight
-  }, [Object.keys(db.msgs).length])
+  }, [msgsCount])
 
   // invite link on open
   useEffect(() => {
@@ -7922,7 +8089,7 @@ export default function App() {
     return [...m.entries()]
   }, [db.chats, msgsList, pub])
 
-  const storyGroups = (() => {
+  const storyGroups = useMemo(() => {
     const map = new Map()
     const now = Date.now()
     for (const s of db.stories || []) {
@@ -7947,7 +8114,7 @@ export default function App() {
       return (b.items[b.items.length - 1].at || 0) - (a.items[a.items.length - 1].at || 0)
     })
     return arr
-  })()
+  }, [db.stories, db.avatars, db.storySeen, pub])
   const storyGroup = storyView ? storyGroups.find((g) => g.pub === storyView.pub) || null : null
 
   // Chat list ordering + last message per chat, computed in a single pass.
@@ -7970,6 +8137,33 @@ export default function App() {
     return { lastByChat, avPubByChat, sortedChats: activeChats, archivedChats }
   }, [msgsList, db.chats, db.hidden, pub])
   const { lastByChat, avPubByChat, sortedChats, archivedChats } = chatList
+
+  const filteredChats = useMemo(() => {
+    const q = listQuery.trim().toLowerCase()
+    if (!q) return sortedChats
+    return sortedChats.filter((c) => String(c.name || '').toLowerCase().includes(q))
+  }, [sortedChats, listQuery])
+
+  // Full-store message search was rescanned on every render (presence ticks,
+  // drafts, etc.). Keep it to genuine query/store changes instead.
+  const searchFound = useMemo(() => {
+    const q = listQuery.trim().toLowerCase()
+    if (q.length <= 1) return []
+    const all = Object.values(db.msgs)
+    const deletedIds = new Set()
+    const editsMap = {}
+    for (const m of all) {
+      if (m.del) deletedIds.add(m.del)
+      if (m.ed && (!editsMap[m.ed] || (m.at || 0) >= editsMap[m.ed].at)) editsMap[m.ed] = { x: m.x, at: m.at || 0 }
+    }
+    const hiddenIds = new Set(db.hidden || [])
+    return all
+      .filter((m) => !m.re && !m.del && !m.ed && !m.pin && !m.ty && !m.rd && !m.gav && !deletedIds.has(m.id) && !hiddenIds.has(m.id))
+      .map((m) => (editsMap[m.id] ? { ...m, x: editsMap[m.id].x } : m))
+      .filter((m) => (m.x || '').toLowerCase().includes(q))
+      .sort((a, b) => (b.at || 0) - (a.at || 0))
+      .slice(0, 30)
+  }, [db.msgs, db.hidden, listQuery])
 
   const peerInfo = useMemo(() => {
     const m = new Map()
@@ -8220,6 +8414,11 @@ export default function App() {
     )
   }
 
+  msgApiRef.current = {
+    react, burstHeart, retryMsg, openStoryRef, sfx, setSheet, setReplyTo,
+    setHighlightId, setViewer, setVnZoom
+  }
+
   return (
     <div className={`app ${db.animations === false ? 'no-anim' : ''} ${db.wallpaper === false ? 'no-wallpaper' : ''} ${tab === 'watch' ? 'watch-tab' : ''}`}>
       {!netOnline && <div className="offline-bar">Нет сети — сообщения отправятся, когда связь вернётся</div>}
@@ -8279,7 +8478,7 @@ export default function App() {
               <>
                 <div className="section-title">Чаты</div>
                 <input className="field list-search" placeholder="Поиск чатов" value={listQuery} onChange={(e) => setListQuery(e.target.value)} />
-                {sortedChats.filter((c) => !listQuery.trim() || c.name.toLowerCase().includes(listQuery.trim().toLowerCase())).map(renderChat)}
+                {filteredChats.map(renderChat)}
 
                 {archivedChats.length > 0 && (
                   <>
@@ -8288,35 +8487,20 @@ export default function App() {
                   </>
                 )}
 
-                {listQuery.trim().length > 1 && (() => {
-                  const q = listQuery.trim().toLowerCase()
-                  const deletedIds = new Set(Object.values(db.msgs).filter((m) => m.del).map((m) => m.del))
-                  const editsMap = {}
-                  for (const m of Object.values(db.msgs)) {
-                    if (m.ed && (!editsMap[m.ed] || (m.at || 0) >= editsMap[m.ed].at)) editsMap[m.ed] = { x: m.x, at: m.at || 0 }
-                  }
-                  const found = Object.values(db.msgs)
-                    .filter((m) => !m.re && !m.del && !m.ed && !m.pin && !m.ty && !m.rd && !m.gav && !deletedIds.has(m.id) && !(db.hidden || []).includes(m.id))
-                    .map((m) => (editsMap[m.id] ? { ...m, x: editsMap[m.id].x } : m))
-                    .filter((m) => (m.x || '').toLowerCase().includes(q))
-                    .sort((a, b) => (b.at || 0) - (a.at || 0))
-                    .slice(0, 30)
-                  if (!found.length) return null
-                  return (
-                    <>
-                      <div className="section-title">Сообщения</div>
-                      {found.map((m) => {
-                        const c = db.chats.find((x) => x.id === m.chatId)
-                        return (
-                          <button key={m.id} className="search-item" onClick={() => { openChat(m.chatId); setTimeout(() => document.getElementById('m-' + m.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 400) }}>
-                            <div className="muted small">{c ? c.name : 'чат'} · {m.n || ''}</div>
-                            <div>{m.x}</div>
-                          </button>
-                        )
-                      })}
-                    </>
-                  )
-                })()}
+                {searchFound.length > 0 && (
+                  <>
+                    <div className="section-title">Сообщения</div>
+                    {searchFound.map((m) => {
+                      const c = db.chats.find((x) => x.id === m.chatId)
+                      return (
+                        <button key={m.id} className="search-item" onClick={() => { openChat(m.chatId); setTimeout(() => document.getElementById('m-' + m.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }), 400) }}>
+                          <div className="muted small">{c ? c.name : 'чат'} · {m.n || ''}</div>
+                          <div>{m.x}</div>
+                        </button>
+                      )
+                    })}
+                  </>
+                )}
               </>
             )}
           </main>
@@ -8505,126 +8689,23 @@ export default function App() {
                 <p className="muted">{isDm(active) ? 'Напиши первым.' : 'Открой меню ⋯ и пришли ссылку-приглашение.'}</p>
               </div>
             )}
-            {messages.map((m, i) => {
-              const own = m.pub === pub
-              const prev = messages[i - 1]
-              const next = messages[i + 1]
-              const grouped = prev && prev.pub === m.pub && (m.at - prev.at) < 5 * 60 * 1000
-              const tail = !next || next.pub !== m.pub || (next.at - m.at) > 5 * 60 * 1000
-              const newDay = !prev || new Date(prev.at).toDateString() !== new Date(m.at).toDateString()
-              const isSticker = m.st || (m.a?.length === 1 && (m.a[0]?.kind === 'sticker' || m.a[0]?.kind === 'videonote'))
-              return (
-                <div key={m.id} id={'m-' + m.id}>
-                  {newDay && <div className="day">{dayLabel(m.at)}</div>}
-                  <div
-                    className={`msg ${own ? 'own' : ''} ${grouped ? 'grouped' : ''} ${tail ? 'tail' : ''} ${highlightId === m.id ? 'highlight' : ''} ${(!((m.at || 0) > openedAtRef.current - 2000) || noAnimRef.current.has(m.id)) ? 'no-anim' : ''}`}
-                    onContextMenu={(e) => { e.preventDefault(); setSheet(m) }}
-                    onDoubleClick={() => { const cur = reactions[m.id]?.['❤️']?.mine; react(m, cur ? '' : '❤️'); if (!cur) burstHeart(m.id) }}
-                    onTouchStart={(e) => {
-                      const t = e.touches[0]
-                      touchRef.current = { x: t.clientX, y: t.clientY, moved: false, replied: false, m }
-                      clearTimeout(lpRef.current)
-                      lpRef.current = setTimeout(() => {
-                        if (touchRef.current && !touchRef.current.moved) { setSheet(m); sfx('tap'); navigator.vibrate?.(12) }
-                      }, 480)
-                    }}
-                    onTouchMove={(e) => {
-                      const t = touchRef.current
-                      if (!t) return
-                      const dx = e.touches[0].clientX - t.x
-                      const dy = e.touches[0].clientY - t.y
-                      if (Math.abs(dx) > 14 || Math.abs(dy) > 14) { t.moved = true; clearTimeout(lpRef.current) }
-                      if (dx > 64 && Math.abs(dy) < 50 && !t.replied) {
-                        t.replied = true
-                        clearTimeout(lpRef.current)
-                        setReplyTo(m)
-                        sfx('pop')
-                        navigator.vibrate?.(10)
-                      }
-                    }}
-                    onTouchCancel={() => { clearTimeout(lpRef.current); touchRef.current = null }}
-                    onTouchEnd={() => {
-                      clearTimeout(lpRef.current)
-                      touchRef.current = null
-                    }}
-                  >
-                    {!own && !grouped && <div className="msg-name">{m.n || short(m.pub)}</div>}
-                    <div className={`bubble ${m.a?.length ? 'has-media' : ''} ${isSticker ? 'sticker-bubble' : ''} ${m.a?.some((x) => x.kind === 'videonote') ? 'has-vnote' : ''}`} onClick={() => {
-                      if (own && m.failed) { retryMsg(m); return }
-                      const now = Date.now()
-                      if (lastTapRef.current.id === m.id && now - lastTapRef.current.t < 700) {
-                        lastTapRef.current = { id: '', t: 0 }
-                        const cur = reactions[m.id]?.['❤️']?.mine
-                        react(m, cur ? '' : '❤️')
-                        if (!cur) burstHeart(m.id)
-                      } else {
-                        lastTapRef.current = { id: m.id, t: now }
-                      }
-                    }}>
-                      {m.st ? <div className="sticker">{m.st}</div> : null}
-                      {m.sr && (
-                        <div className="quote quote-story" onClick={() => openStoryRef(m.sr)}>
-                          <div className="quote-author"><Icon name="play" size={11} /> История{m.sr.n ? ' · ' + m.sr.n : ''}</div>
-                          <div className="quote-text">{m.sr.x || (m.sr.k === 'video' ? 'Видео из истории' : m.sr.k ? 'Фото из истории' : 'История')}</div>
-                        </div>
-                      )}
-                      {m.r && (
-                        <div className="quote" onClick={() => { setHighlightId(m.r.id); document.getElementById('m-' + m.r.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(() => setHighlightId(''), 1300) }}>
-                          <div className="quote-author">{m.r.n || 'сообщение'}</div>
-                          <div className="quote-text">{m.r.x || (m.r.k ? 'вложение' : '')}</div>
-                        </div>
-                      )}
-                      {m.a?.length > 0 && (
-                        <div className={`attachments ${m.a.length > 1 ? 'grid' : ''}`}>
-                          {m.a.map((at, k) => <MediaItem key={k} at={at} sk={db.sk} onPhoto={setViewer} onVnote={(a, r) => setVnZoom({ at: a, rect: r })} />)}
-                        </div>
-                      )}
-                      {m.fwd ? <div className="fwd">Переслано от {m.fwd.n || 'пользователя'}</div> : null}
-                      {m.x ? <TextWithLinks text={m.x} /> : null}
-                      {trans[m.id] && (
-                        <div className="msg-trans">
-                          {trans[m.id].loading
-                            ? <span className="muted small">Перевожу…</span>
-                            : trans[m.id].error
-                              ? <span className="muted small">Не удалось перевести</span>
-                              : (
-                                <>
-                                  <div className="msg-trans-text">{trans[m.id].text}</div>
-                                  <div className="msg-trans-src">перевод{trans[m.id].from && LANG_NAMES[trans[m.id].from] ? ' с ' + LANG_NAMES[trans[m.id].from] : ''}</div>
-                                </>
-                              )}
-                        </div>
-                      )}
-                      {trs[m.id] && (
-                        <div className="msg-trans">
-                          {trs[m.id].loading
-                            ? <span className="muted small">Распознаю…</span>
-                            : trs[m.id].error
-                              ? <span className="muted small">Не удалось распознать</span>
-                              : (
-                                <>
-                                  <div className="msg-trans-text">{trs[m.id].text || '(пусто)'}</div>
-                                  <div className="msg-trans-src">расшифровка</div>
-                                </>
-                              )}
-                        </div>
-                      )}
-                      <span className="meta">{fmtTime(m.at)}{m.edited ? ' · изм.' : ''}{own ? (m.sent ? (i <= maxReadIdx ? <Icon name="check-double" size={15} /> : <Icon name="check" size={15} />) : m.failed ? <Icon name="alert" size={14} /> : <Icon name="clock" size={14} />) : ''}</span>
-                      {bursts[m.id] ? <span key={bursts[m.id]} className="heart-burst">❤️</span> : null}
-                    </div>
-                    {reactions[m.id] && (
-                      <div className="reactions">
-                        {Object.entries(reactions[m.id]).map(([e, v]) => (
-                          <button key={e} className={`react ${v.mine ? 'mine' : ''}`} onClick={() => react(m, v.mine ? '' : e)}>
-                            {e}{v.count > 1 ? ' ' + v.count : ''}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
-              )
-            })}
+            {<MessageList
+              messages={messages}
+              pub={pub}
+              sk={db.sk}
+              highlightId={highlightId}
+              openedAtRef={openedAtRef}
+              noAnimRef={noAnimRef}
+              maxReadIdx={maxReadIdx}
+              reactions={reactions}
+              trans={trans}
+              trs={trs}
+              bursts={bursts}
+              api={msgApiRef}
+              touchRef={touchRef}
+              lpRef={lpRef}
+              lastTapRef={lastTapRef}
+            />}
             <div ref={endRef} />
           </main>
 
@@ -9952,7 +10033,7 @@ export default function App() {
 
                 <div className="stats">
                   <div><span className="muted small">Чатов</span><b>{db.chats.length}</b></div>
-                  <div><span className="muted small">Сообщений</span><b>{Object.keys(db.msgs).length}</b></div>
+                  <div><span className="muted small">Сообщений</span><b>{msgsCount}</b></div>
                   <div><span className="muted small">В очереди</span><b>{(db.outbox || []).length}</b></div>
                 </div>
                 <p className="muted small center">версия: {typeof __BUILD_TIME__ !== 'undefined' ? new Date(__BUILD_TIME__).toLocaleString('ru-RU') : '—'}</p>

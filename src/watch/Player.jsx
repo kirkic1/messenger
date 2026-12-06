@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import Hls from 'hls.js'
 import { mediaUrl } from '../media'
 import { fmtClock } from './source'
 
@@ -91,17 +90,24 @@ function DirectPlayer({ item, state, canControl, sk, onCommand, onTime, onDurati
   useEffect(() => {
     const v = ref.current
     if (!v || !url) return
+    let dead = false
     if (hlsRef.current) { try { hlsRef.current.destroy() } catch {}; hlsRef.current = null }
-    if (item.src === 'hls' && !v.canPlayType('application/vnd.apple.mpegurl') && Hls.isSupported()) {
-      const hls = new Hls({ maxBufferLength: 30, capLevelToPlayerSize: true })
-      hls.loadSource(url)
-      hls.attachMedia(v)
-      hls.on(Hls.Events.ERROR, (_e, d) => { if (d && d.fatal) setErr('Поток HLS недоступен') })
-      hlsRef.current = hls
+    if (item.src === 'hls' && !v.canPlayType('application/vnd.apple.mpegurl')) {
+      // Load hls.js only when an HLS stream actually plays; it is too large to
+      // keep on the startup path for the whole app.
+      import('hls.js').then(({ default: Hls }) => {
+        if (dead) return
+        if (!Hls.isSupported()) { v.src = url; return }
+        const hls = new Hls({ maxBufferLength: 30, capLevelToPlayerSize: true })
+        hls.loadSource(url)
+        hls.attachMedia(v)
+        hls.on(Hls.Events.ERROR, (_e, d) => { if (d && d.fatal) setErr('Поток HLS недоступен') })
+        hlsRef.current = hls
+      }).catch(() => { if (!dead) v.src = url })
     } else {
       v.src = url
     }
-    return () => { if (hlsRef.current) { try { hlsRef.current.destroy() } catch {}; hlsRef.current = null } }
+    return () => { dead = true; if (hlsRef.current) { try { hlsRef.current.destroy() } catch {}; hlsRef.current = null } }
   }, [url, item.src])
 
   useEffect(() => {

@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from 'react'
-import Hls from 'hls.js'
 import Icon from './Icons'
 import { WORKER } from './push'
 import { saveDownload, listDownloads, getDownloadBlob, removeDownload } from './musicStore'
@@ -238,7 +237,11 @@ export default function Music({ playlists, onPlaylists, likes, onLikes }) {
   async function attachStream(a, t) {
     if (t.sc) {
       const src = await streamUrl(t)
-      if (Hls.isSupported()) {
+      // hls.js is a large module used only for SoundCloud streams; load it on
+      // demand instead of parsing it on every app start.
+      let Hls = null
+      try { ({ default: Hls } = await import('hls.js')) } catch {}
+      if (Hls && Hls.isSupported()) {
         const hls = new Hls({ enableWorker: true })
         hls.loadSource(src)
         hls.attachMedia(a)
