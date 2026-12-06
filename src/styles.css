@@ -443,6 +443,9 @@ input, textarea { outline: none; }
 .quote-author { font-weight: 650; }
 .quote-text { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .msg.own .quote-text { color: rgba(255, 255, 255, .82); }
+.quote-story { flex-direction: column; gap: 1px; cursor: pointer; }
+.quote-story .quote-author { display: flex; align-items: center; gap: 4px; }
+.quote-story .quote-author .icon { opacity: .8; }
 
 /* reactions */
 .reactions { display: flex; gap: 4px; margin-top: 4px; flex-wrap: wrap; }

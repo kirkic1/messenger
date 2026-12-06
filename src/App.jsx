@@ -58,6 +58,13 @@ const storyTime = (ts) => {
 // load /changelog.json, so future releases can update this without a rebuild.
 const CHANGELOG = [
   {
+    v: '1.0.265', d: '6 декабря 2026',
+    items: [
+      'Ответ на историю теперь помечается в чате карточкой «История» с текстом истории и открывается по нажатию',
+      'Текстовые истории тоже получают пометку ответа — раньше ответ выглядел как обычное сообщение'
+    ]
+  },
+  {
     v: '1.0.264', d: '6 декабря 2026',
     items: [
       'Создание комнаты: кнопка «Создать» больше не прячется под клавиатурой — она есть и в шапке окна',
@@ -3957,7 +3964,7 @@ export default function App() {
             if (!key) { key = await importKey(chat.key); keyCache.current.set(chat.id, key) }
             const p = await open(key, ev.content)
             if (!p || (p.g && p.g !== chat.id)) return
-            store(chat.id, ev, { n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, ty: p.ty, rd: p.rd, rdm: p.rdm, av: p.av })
+            store(chat.id, ev, { n: p.n, x: p.x, a: p.a, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, ty: p.ty, rd: p.rd, rdm: p.rdm, av: p.av, sr: p.sr })
           } catch {}
         }
       }))
@@ -3987,7 +3994,7 @@ export default function App() {
             const chats = s.chats.some((c) => c.id === chatId)
               ? s.chats
               : [{ id: chatId, type: 'dm', peer, name: p.n || short(peer), auto: true, ts: Date.now() }, ...s.chats]
-            return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, u: p.u, x: p.x, a: p.a, st: p.st, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, rdm: p.rdm, av: p.av, gav: p.gav, fwd: p.fwd } } }
+            return { ...s, chats, msgs: { ...s.msgs, [ev.id]: { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, u: p.u, x: p.x, a: p.a, st: p.st, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, rdm: p.rdm, av: p.av, gav: p.gav, fwd: p.fwd, sr: p.sr } } }
           })
         } catch {}
       }
@@ -6282,11 +6289,31 @@ export default function App() {
       x: text.trim().slice(0, 1000),
       ts: Date.now(),
       i: randomId(6),
+      // A story reply must stay visibly a reply to that story in both clients,
+      // not look like a random chat message.
+      sr: {
+        id: story.id,
+        pub: story.pub,
+        at: story.at || Date.now(),
+        n: story.n || '',
+        x: (story.x || '').slice(0, 140),
+        k: story.m ? (story.m.kind === 'video' ? 'video' : 'photo') : '',
+        bg: story.bg || 0
+      },
       ...(dbRef.current.avatar ? { av: dbRef.current.avatar } : {}),
       ...(story.m ? { a: [{ ...story.m, kind: story.m.kind === 'video' ? 'video' : 'photo' }] } : {})
     }
     sendRaw(payload, chat).catch(() => {})
     flash('Ответ на историю отправлен')
+  }
+
+  // Story replies carry the original story id. Open it when it is still around;
+  // honestly say so when it has expired or was deleted.
+  function openStoryRef(sr) {
+    if (!sr || !sr.id) return
+    const found = (dbRef.current.stories || []).find((s) => s && s.id === sr.id && (!sr.pub || s.pub === sr.pub))
+    if (!found) { flash('Эта история уже недоступна'); return }
+    setStoryView({ pub: found.pub, id: found.id })
   }
 
   function openStoryCompose() {
@@ -6420,7 +6447,7 @@ export default function App() {
           if (incoming < existing) return s
           for (const [id, m] of Object.entries(msgs)) if (m.chatId === chatId && m.rd && m.pub === ev.pubkey) delete msgs[id]
         }
-        msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, u: p.u, x: p.x, a: p.a, st: p.st, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, rdm: p.rdm, av: p.av, gav: p.gav, fwd: p.fwd }
+        msgs[ev.id] = { id: ev.id, chatId, pub: ev.pubkey, at: ev.created_at * 1000, sent: true, n: p.n, u: p.u, x: p.x, a: p.a, st: p.st, r: p.r, re: p.re, e: p.e, del: p.del, ed: p.ed, pin: p.pin, rd: p.rd, rdm: p.rdm, av: p.av, gav: p.gav, fwd: p.fwd, sr: p.sr }
         return { ...s, chats, unread, avatars, msgs }
       })
       if (!p.rd && p.x) triggerFx(p.x)
@@ -8535,6 +8562,12 @@ export default function App() {
                       }
                     }}>
                       {m.st ? <div className="sticker">{m.st}</div> : null}
+                      {m.sr && (
+                        <div className="quote quote-story" onClick={() => openStoryRef(m.sr)}>
+                          <div className="quote-author"><Icon name="play" size={11} /> История{m.sr.n ? ' · ' + m.sr.n : ''}</div>
+                          <div className="quote-text">{m.sr.x || (m.sr.k === 'video' ? 'Видео из истории' : m.sr.k ? 'Фото из истории' : 'История')}</div>
+                        </div>
+                      )}
                       {m.r && (
                         <div className="quote" onClick={() => { setHighlightId(m.r.id); document.getElementById('m-' + m.r.id)?.scrollIntoView({ block: 'center', behavior: 'smooth' }); setTimeout(() => setHighlightId(''), 1300) }}>
                           <div className="quote-author">{m.r.n || 'сообщение'}</div>
