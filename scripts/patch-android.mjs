@@ -14,6 +14,12 @@ copyFileSync('android-config/CornMessagingService.java', dir + '/CornMessagingSe
 copyFileSync('android-config/NotifActionReceiver.java', dir + '/NotifActionReceiver.java')
 copyFileSync('android-config/NotifPlugin.java', dir + '/NotifPlugin.java')
 copyFileSync('android-config/MediaService.java', dir + '/MediaService.java')
+// Smart alarm: exact scheduling, foreground sound service, ring receiver and
+// persistent plan storage that survives a reboot.
+copyFileSync('android-config/AlarmStore.java', dir + '/AlarmStore.java')
+copyFileSync('android-config/AlarmPlugin.java', dir + '/AlarmPlugin.java')
+copyFileSync('android-config/AlarmReceiver.java', dir + '/AlarmReceiver.java')
+copyFileSync('android-config/AlarmPlayerService.java', dir + '/AlarmPlayerService.java')
 
 // Home-screen widget resources.
 mkdirSync('android/app/src/main/res/layout', { recursive: true })
@@ -45,6 +51,7 @@ public class MainActivity extends BridgeActivity {
     public static volatile boolean pageReady = false;
     private static MainActivity instance;
     private static final ArrayDeque<String> pending = new ArrayDeque<>();
+    private static final ArrayDeque<String> pendingAlarms = new ArrayDeque<>();
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -53,6 +60,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(GalleryPlugin.class);
         registerPlugin(WidgetPlugin.class);
         registerPlugin(NotifPlugin.class);
+        registerPlugin(AlarmPlugin.class);
         super.onCreate(savedInstanceState);
         handleIntent(getIntent());
     }
@@ -85,6 +93,11 @@ public class MainActivity extends BridgeActivity {
 
     private void handleIntent(Intent intent) {
         if (intent == null) return;
+        String alarm = intent.getStringExtra("alarmRing");
+        if (alarm != null && !alarm.isEmpty()) {
+            deliverAlarm(alarm);
+            intent.removeExtra("alarmRing");
+        }
         String action = intent.getStringExtra("msAction");
         if (action == null) return;
         JSONObject payload = new JSONObject();
@@ -135,6 +148,37 @@ public class MainActivity extends BridgeActivity {
     private void eval(String json) {
         try {
             getBridge().eval("window.dispatchEvent(new CustomEvent('msAction', { detail: " + json + " }))", null);
+        } catch (Exception ignored) {
+        }
+    }
+
+    // The alarm screen lives in the web layer. Native only forwards the ring
+    // that AlarmReceiver already sounded; if the page is not mounted yet the
+    // ring is queued and picked up through Alarm.pending() on startup.
+    static void deliverAlarm(String json) {
+        MainActivity a = instance;
+        if (a == null || !pageReady) {
+            synchronized (pendingAlarms) {
+                // Receiver and the full-screen intent both report the same ring;
+                // queue it once so dismissing it does not bring it back.
+                if (pendingAlarms.contains(json)) return;
+                if (pendingAlarms.size() >= 5) pendingAlarms.removeFirst();
+                pendingAlarms.addLast(json);
+            }
+            return;
+        }
+        a.evalAlarm(json);
+    }
+
+    static synchronized String takePendingAlarm() {
+        synchronized (pendingAlarms) {
+            return pendingAlarms.pollFirst();
+        }
+    }
+
+    private void evalAlarm(String json) {
+        try {
+            getBridge().eval("window.dispatchEvent(new CustomEvent('msAlarm', { detail: " + json + " }))", null);
         } catch (Exception ignored) {
         }
     }
@@ -294,6 +338,52 @@ try {
   }
 } catch (e) {
   console.log('notification manifest patch failed:', e.message)
+  process.exitCode = 1
+}
+
+try {
+  const manifestPath = 'android/app/src/main/AndroidManifest.xml'
+  let m = readFileSync(manifestPath, 'utf8')
+
+  for (const perm of ['SCHEDULE_EXACT_ALARM', 'USE_EXACT_ALARM', 'WAKE_LOCK', 'VIBRATE', 'MODIFY_AUDIO_SETTINGS', 'REQUEST_IGNORE_BATTERY_OPTIMIZATIONS']) {
+    if (!m.includes('android.permission.' + perm)) {
+      m = m.replace('<application', '    <uses-permission android:name="android.permission.' + perm + '" />\n\n    <application')
+    }
+  }
+
+  // Wake the screen and show the ringing screen over the lock screen.
+  if (!m.includes('android:showWhenLocked')) {
+    m = m.replace('android:name=".MainActivity"',
+      'android:name=".MainActivity"\n            android:showWhenLocked="true"\n            android:turnScreenOn="true"')
+  }
+
+  m = m.replace(/\s*<receiver\s+android:name="\.AlarmReceiver"[\s\S]*?<\/receiver>/, '')
+  m = m.replace(/\s*<service\s+android:name="\.AlarmPlayerService"[\s\S]*?\/>/, '')
+  const alarmParts = `    <service
+      android:name=".AlarmPlayerService"
+      android:exported="false"
+      android:foregroundServiceType="mediaPlayback" />
+    <receiver android:name=".AlarmReceiver" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.BOOT_COMPLETED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+        <action android:name="android.intent.action.DATE_CHANGED" />
+        <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+      </intent-filter>
+    </receiver>
+`
+  m = m.replace('</application>', alarmParts + '  </application>')
+  writeFileSync(manifestPath, m)
+  const check = readFileSync(manifestPath, 'utf8')
+  if (!check.includes('.AlarmReceiver') || !check.includes('.AlarmPlayerService') || !check.includes('android:showWhenLocked')) {
+    console.log('ERROR: alarm components missing from AndroidManifest.xml')
+    process.exitCode = 1
+  } else {
+    console.log('Smart alarm registered in manifest')
+  }
+} catch (e) {
+  console.log('alarm manifest patch failed:', e.message)
   process.exitCode = 1
 }
 

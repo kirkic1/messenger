@@ -14,6 +14,8 @@ import { compressImage, humanSize, mediaUrl, mirrorToPhone, prime, renderAnnotat
 import { registerPush, registerFcmToken, sendPush, pushStatus, unsubscribePush, nip98Header, WORKER } from './push'
 import { Capacitor, registerPlugin } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
+import { Alarm, ALARM_DIFFICULTY, ALARM_MELODIES, ALARM_VIBES, ALARM_WEEK, ALARM_WEEK_LONG, buildPlan, dayKey, DEFAULT_TASKS, defaultAlarm, fetchSchedule, fmtLeft, fmtTime as fmtClock, hhmm, lessonText, loadSchedCache, normalizeAlarm, saveSchedCache } from './alarmCore'
+import { AlarmRing } from './Alarm.jsx'
 
 const Perms = registerPlugin('Perms')
 const NativeGallery = registerPlugin('Gallery')
@@ -35,7 +37,23 @@ const schedNotifEnabled = () => { try { return localStorage.getItem(SCHED_NOTIF_
 // load /changelog.json, so future releases can update this without a rebuild.
 const CHANGELOG = [
   {
-    v: '1.0.256', d: '6 декабря 2026',
+    v: '1.0.258', d: '6 декабря 2026',
+    items: [
+      'Умный будильник в настройках: статус, время следующего пробуждения, первая пара и обратный отсчёт',
+      'Автоматический расчёт по расписанию: интервал до первой пары можно задать отдельно для каждого дня недели',
+      'Пересчёт при изменениях расписания и уведомление, если время пробуждения перенеслось',
+      'Офлайн-режим: без интернета работает последнее сохранённое расписание',
+      'Точные будильники Android: закрытое приложение, заблокированный экран, восстановление после перезагрузки',
+      'Мелодия, своя запись, громкость с постепенным увеличением, вибрация четырёх видов, длительность и повторные сигналы',
+      'Отложить пробуждение, серия сигналов и экстренное отключение удержанием кнопки',
+      'Задания на отключение: математика трёх сложностей, память, логика и печать текста',
+      'Свои будильники: несколько штук, вкл/выкл, изменение, копирование и удаление',
+      'Погода, дата и время на экране пробуждения, режим постепенной яркости',
+      'В дни без занятий умный будильник не срабатывает'
+    ]
+  },
+  {
+    v: '1.0.257', d: '6 декабря 2026',
     items: [
       'Редактор тем: ввод цвета в HEX, RGB и HSL, градиентный фон с наклоном',
       'Экспорт темы в буфер и импорт темы из JSON',
@@ -262,6 +280,7 @@ const BUBBLE_RADIUS = { classic: 16, flat: 7, round: 21 }
 const SETTINGS_SECTIONS = [
   { id: 'account', name: 'Аккаунт', icon: 'user', sub: 'Имя, почта, вход' },
   { id: 'appearance', name: 'Внешний вид', icon: 'palette', sub: 'Темы, обои, шрифт' },
+  { id: 'alarm', name: 'Умный будильник', icon: 'alarm', sub: 'Расписание, сигналы, задания' },
   { id: 'notifications', name: 'Уведомления', icon: 'bell', sub: 'Звук и шторка' },
   { id: 'chats', name: 'Чаты и сообщения', icon: 'chat', sub: 'Расшифровка и перевод' },
   { id: 'security', name: 'Приватность и безопасность', icon: 'shield', sub: 'Код, пароль, сеансы' },
@@ -579,6 +598,7 @@ const normalize = (d) => {
     storySeen: d.storySeen || {},
     transcribe: d.transcribe !== false,
     scheduleGroup: d.scheduleGroup || null,
+    alarm: normalizeAlarm(d.alarm),
     phoneServer: d.phoneServer || null,
     phoneAuto: d.phoneAuto === true,
     phoneMedia: d.phoneMedia !== false,
@@ -2326,6 +2346,20 @@ export default function App() {
   const [tab, setTab] = useState('chats')
   const [updateInfo, setUpdateInfo] = useState(null)
   const [changelog, setChangelog] = useState(null)
+  const [schedFull, setSchedFull] = useState(() => loadSchedCache())
+  const [alarmRing, setAlarmRing] = useState(null)
+  const [alarmPerm, setAlarmPerm] = useState(null)
+  const [alarmDraft, setAlarmDraft] = useState(null)
+  const [alarmSoundBusy, setAlarmSoundBusy] = useState(false)
+  const alarmSoundRef = useRef(null)
+  const alarmSyncRef = useRef('')
+  const alarmDaysRef = useRef([])
+  // Two separate sets, because dismissing a whole chain and postponing one
+  // occurrence behave differently: dismiss must silence every follow-up ring,
+  // while snooze only hides the occurrence that just played and lets the
+  // native copy (same baseId) wake the person again later.
+  const stoppedChainRef = useRef(new Set())
+  const dismissedRingRef = useRef(new Set())
   async function openChangelog() {
     setModal('changelog')
     if (changelog) return
@@ -2935,6 +2969,255 @@ export default function App() {
     } catch {}
   }, [tokenTheme, palette, resolvedTheme, chatThemeId, db.accent, db.fontScale, db.bubbleStyle, db.fontFamily, db.msgWeight, db.glow, db.msgWidth, db.msgRadius, db.msgGap, db.avatarAnim])
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(''), 2500); return () => clearTimeout(t) }, [toast])
+
+  // ---- smart alarm: schedule cache, next wake-up and native sync ----------
+  useEffect(() => {
+    const group = db.scheduleGroup
+    if (!group || group.id == null) return
+    let dead = false
+    const cached = loadSchedCache()
+    if (cached && cached.group && cached.group.id === group.id && Array.isArray(cached.days)) setSchedFull(cached)
+    const run = async () => {
+      try {
+        const days = await fetchSchedule(group, 9000)
+        if (dead) return
+        saveSchedCache(group, days)
+        setSchedFull({ at: Date.now(), group: { id: group.id, name: group.name }, days, err: '' })
+      } catch {
+        if (dead) return
+        const c = loadSchedCache()
+        if (c && Array.isArray(c.days) && c.days.length) setSchedFull({ ...c, err: 'offline' })
+        else setSchedFull({ at: 0, group: { id: group.id, name: group.name }, days: [], err: 'fail' })
+      }
+    }
+    run()
+    const iv = setInterval(run, 30 * 60 * 1000)
+    const onVis = () => { if (!document.hidden) run() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { dead = true; clearInterval(iv); document.removeEventListener('visibilitychange', onVis) }
+  }, [db.scheduleGroup && db.scheduleGroup.id])
+
+  const alarmDays = (schedFull && Array.isArray(schedFull.days)) ? schedFull.days : []
+  const alarmPlan = useMemo(
+    () => buildPlan(db.alarm, alarmDays, clockMin * 60000),
+    [db.alarm, schedFull, clockMin]
+  )
+  alarmDaysRef.current = alarmDays
+
+  useEffect(() => {
+    if (!Alarm) return
+    const config = {
+      ...db.alarm,
+      groupId: db.scheduleGroup && db.scheduleGroup.id != null ? db.scheduleGroup.id : db.alarm.groupId,
+      groupName: (db.scheduleGroup && db.scheduleGroup.name) || db.alarm.groupName
+    }
+    const payload = { config, rings: alarmPlan.rings.filter((r) => !stoppedChainRef.current.has(r.baseId || r.id) && !dismissedRingRef.current.has(r.id)) }
+    const sig = JSON.stringify(payload)
+    if (sig === alarmSyncRef.current) return
+    alarmSyncRef.current = sig
+    Alarm.sync(payload).catch(() => {})
+  }, [alarmPlan.rings, db.alarm, db.scheduleGroup])
+
+  const alarmNext = alarmPlan.next
+  const alarmSmartNext = alarmPlan.rings.find((r) => r.smart && !r.chainIndex && r.at >= clockMin * 60000) || null
+  const alarmSyncState = (() => {
+    if (!db.scheduleGroup) return { kind: 'warn', text: 'Нет расписания' }
+    if (!schedFull || schedFull.err === 'fail') return { kind: 'err', text: 'Не получено' }
+    if (schedFull.err === 'offline') return { kind: 'warn', text: 'Офлайн · кеш' }
+    return { kind: 'ok', text: 'Синхронизировано' }
+  })()
+  const alarmPermWarn = (() => {
+    if (!Alarm || !alarmPerm) return ''
+    const miss = []
+    if (alarmPerm.exact === false) miss.push('точные будильники')
+    if (alarmPerm.notifications === false) miss.push('уведомления')
+    if (alarmPerm.fullScreen === false) miss.push('экран на блокировке')
+    return miss.length ? 'Не включено: ' + miss.join(', ') : ''
+  })()
+  const fixAlarmPerms = async () => {
+    if (!Alarm) { flash('Разрешения нужны только в приложении на Android'); return }
+    try { if (alarmPerm && alarmPerm.notifications === false && Perms.requestNotifications) await Perms.requestNotifications() } catch {}
+    try { await Alarm.prepare() } catch {}
+    try { const r = await Alarm.status(); setAlarmPerm(r) } catch {}
+    flash('Разрешения проверены')
+  }
+  // Tell the person when a schedule change moved the wake-up. The previous
+  // value is stored locally, so a background refresh that shifts the first
+  // lesson produces exactly one notice, not a stream of them.
+  useEffect(() => {
+    const at = alarmSmartNext ? alarmSmartNext.at : 0
+    if (!at || !db.alarm.enabled) return
+    const key = 'ms.alarmNext'
+    let prev = null
+    try { prev = JSON.parse(localStorage.getItem(key) || 'null') } catch {}
+    if (prev && prev.at && Math.abs(prev.at - at) >= 60000 && at - Date.now() > 3600000) {
+      const msg = 'Новое время пробуждения — ' + fmtClock(at) + (alarmSmartNext.lessonTime ? ', первая пара в ' + alarmSmartNext.lessonTime : '')
+      flash('Будильник перенесён на ' + fmtClock(at))
+      try { if (Alarm && Alarm.notice) Alarm.notice({ title: 'Будильник перенесён', text: msg }).catch(() => {}) } catch {}
+    }
+    try { localStorage.setItem(key, JSON.stringify({ at, lesson: alarmSmartNext.lessonTime || '', date: alarmSmartNext.date || '' })) } catch {}
+  }, [alarmSmartNext ? alarmSmartNext.at : 0, db.alarm.enabled])
+
+  const alarmBaseId = alarmRing ? (alarmRing.baseId || alarmRing.id) : ''
+  const stopAlarm = (mode) => {
+    if (alarmBaseId) stoppedChainRef.current.add(alarmBaseId)
+    if (alarmRing && alarmRing.id) dismissedRingRef.current.add(alarmRing.id)
+    try { if (Alarm && alarmRing) Alarm.stop({ id: alarmBaseId }) } catch {}
+    setAlarmRing(null)
+    alarmSyncRef.current = ''
+    flash(mode === 'snooze' ? 'Отложено' : mode === 'emergency' ? 'Будильник выключен' : 'Доброе утро!')
+  }
+  const snoozeAlarm = (min) => {
+    if (alarmRing && alarmRing.id) dismissedRingRef.current.add(alarmRing.id)
+    try { if (Alarm && alarmRing) Alarm.snooze({ ring: alarmRing, minutes: min }) } catch {}
+    setAlarmRing(null)
+    alarmSyncRef.current = ''
+    flash('Отложено на ' + min + ' мин')
+  }
+  const testAlarm = () => {
+    const a = db.alarm
+    const now = Date.now()
+    const ring = {
+      id: 'test-' + now, baseId: 'test-' + now, test: true, smart: true, at: now,
+      title: a.title, text: a.text, melody: a.melody, sound: a.customSound || '',
+      volume: a.volume, ramp: a.ramp, vibrate: a.vibrate, vibe: a.vibe,
+      duration: a.duration, snooze: a.snooze, voice: a.voice, weather: a.weather,
+      brightness: a.brightness, emergency: a.emergency, tasks: a.tasks,
+      group: (db.scheduleGroup && db.scheduleGroup.name) || a.groupName,
+      lessonTime: alarmNext ? alarmNext.lessonTime : '',
+      lessonTitle: alarmNext ? alarmNext.lessonTitle : '',
+      dateLabel: new Date().toLocaleDateString('ru-RU', { weekday: 'long', day: 'numeric', month: 'long' })
+    }
+    setAlarmRing(ring)
+    try { if (Alarm) Alarm.test({ ring }) } catch {}
+  }
+  const saveAlarmSound = async (file) => {
+    if (!file) return
+    setAlarmSoundBusy(true)
+    try {
+      const buf = await file.arrayBuffer()
+      let bytes = new Uint8Array(buf)
+      if (bytes.length > 6 * 1024 * 1024) { flash('Файл больше 6 МБ'); return }
+      let bin = ''
+      const step = 0x8000
+      for (let i = 0; i < bytes.length; i += step) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + step))
+      const b64 = btoa(bin)
+      if (!Alarm) { flash('Своя запись работает в приложении на Android'); return }
+      const res = await Alarm.saveSound({ name: String(file.name || 'sound').slice(0, 40), data: b64 })
+      if (res && res.path) {
+        setDb((s) => ({ ...s, alarm: { ...s.alarm, melody: 'custom', customSound: res.path, customSoundName: String(file.name || 'Своя запись').slice(0, 40) } }))
+        flash('Своя мелодия сохранена')
+      }
+    } catch { flash('Не получилось сохранить запись') }
+    finally { setAlarmSoundBusy(false) }
+  }
+
+  const patchAlarm = (p) => setDb((s) => ({ ...s, alarm: normalizeAlarm({ ...s.alarm, ...p }) }))
+  const patchLead = (wd, v) => setDb((s) => {
+    const lead = [...(s.alarm.lead || [])]
+    lead[wd] = v
+    return { ...s, alarm: normalizeAlarm({ ...s.alarm, lead }) }
+  })
+  const toggleAlarmDay = (wd) => setDb((s) => {
+    const days = s.alarm.days || []
+    const next = days.includes(wd) ? days.filter((d) => d !== wd) : [...days, wd]
+    return { ...s, alarm: normalizeAlarm({ ...s.alarm, days: next }) }
+  })
+  const patchTasks = (p) => setDb((s) => ({ ...s, alarm: normalizeAlarm({ ...s.alarm, tasks: { ...s.alarm.tasks, ...p } }) }))
+  const newCustomDraft = () => ({
+    id: 'c' + Date.now().toString(36),
+    enabled: true,
+    time: '07:00',
+    days: [1, 2, 3, 4, 5],
+    title: 'Будильник',
+    melody: 'classic',
+    volume: 70,
+    duration: 45,
+    snooze: 5,
+    repeats: 0,
+    gap: 5,
+    tasks: { ...DEFAULT_TASKS }
+  })
+  const saveCustomDraft = () => {
+    const d = alarmDraft
+    if (!d) return
+    setDb((s) => {
+      const list = s.alarm.customs || []
+      const exists = list.some((c) => c.id === d.id)
+      const next = exists ? list.map((c) => (c.id === d.id ? d : c)) : [...list, d]
+      return { ...s, alarm: normalizeAlarm({ ...s.alarm, customs: next }) }
+    })
+    setAlarmDraft(null)
+    alarmSyncRef.current = ''
+    flash('Будильник сохранён')
+  }
+  const removeCustom = (id) => {
+    setDb((s) => ({ ...s, alarm: normalizeAlarm({ ...s.alarm, customs: (s.alarm.customs || []).filter((c) => c.id !== id) }) }))
+    alarmSyncRef.current = ''
+    flash('Будильник удалён')
+  }
+  const copyCustom = (c) => {
+    setDb((s) => ({ ...s, alarm: normalizeAlarm({ ...s.alarm, customs: [...(s.alarm.customs || []), { ...c, id: 'c' + Date.now().toString(36), title: String(c.title).slice(0, 32) + ' (копия)' }] }) }))
+    alarmSyncRef.current = ''
+    flash('Скопировано')
+  }
+  const patchCustom = (id, p) => setDb((s) => ({ ...s, alarm: normalizeAlarm({ ...s.alarm, customs: (s.alarm.customs || []).map((c) => (c.id === id ? { ...c, ...p } : c)) }) }))
+
+  // Native side reports when an alarm actually fires (screen locked or app in
+  // background). MainActivity forwards it as a window event; if the page was
+  // not mounted yet, the ring waits in Alarm.pending().
+  useEffect(() => {
+    const suppressed = (ring) => !!ring && (
+      stoppedChainRef.current.has(ring.baseId || ring.id) ||
+      dismissedRingRef.current.has(ring.id)
+    )
+    const onAlarm = (e) => {
+      try {
+        const raw = e && e.detail
+        const ring = typeof raw === 'string' ? JSON.parse(raw) : raw
+        if (ring && !suppressed(ring)) setAlarmRing(ring)
+      } catch {}
+    }
+    window.addEventListener('msAlarm', onAlarm)
+    if (Alarm) {
+      Alarm.pending().then((r) => {
+        if (r && r.ring) {
+          try {
+            const ring = JSON.parse(r.ring)
+            if (!suppressed(ring)) setAlarmRing(ring)
+          } catch {}
+        }
+      }).catch(() => {})
+    }
+    return () => window.removeEventListener('msAlarm', onAlarm)
+  }, [])
+
+  // Whether Android will actually wake the phone: exact alarms, notification
+  // permission and full-screen intent are three separate switches.
+  useEffect(() => {
+    if (!Alarm) return
+    let dead = false
+    const load = () => {
+      Alarm.status().then((r) => { if (!dead && r) setAlarmPerm(r) }).catch(() => {})
+    }
+    load()
+    const onVis = () => { if (!document.hidden) load() }
+    document.addEventListener('visibilitychange', onVis)
+    return () => { dead = true; document.removeEventListener('visibilitychange', onVis) }
+  }, [])
+
+  // Web/PWA fallback: if the app is open when the planned ring time arrives,
+  // show the wake-up screen ourselves. Native does not need this.
+  useEffect(() => {
+    if (alarmRing) return
+    const now = clockMin * 60000
+    const due = alarmPlan.rings.find((r) =>
+      r.at <= now && now - r.at < 4 * 60000 && !r.chainIndex &&
+      !stoppedChainRef.current.has(r.baseId || r.id) &&
+      !dismissedRingRef.current.has(r.id))
+    if (due) setAlarmRing(due)
+  }, [clockMin, alarmPlan, alarmRing])
+
   useEffect(() => {
     const el = inputRef.current
     if (!el) return
@@ -8316,6 +8599,217 @@ export default function App() {
                     <span>Сбросить оформление</span><span className="settings-value">по умолчанию</span>
                   </button>
                 </div>
+                <div className="settings-group" data-section="alarm">
+                  <div className="settings-title">Умный будильник</div>
+                  <button className="settings-row" onClick={() => patchAlarm({ enabled: !db.alarm.enabled })}>
+                    <span>Умный будильник</span>
+                    <span className={'settings-value' + (db.alarm.enabled ? ' on' : '')}>{db.alarm.enabled ? 'вкл' : 'выкл'}</span>
+                  </button>
+
+                  <div className={'alarm-stat' + (db.alarm.enabled ? ' on' : '')}>
+                    <div className="alarm-stat-top">
+                      <span className="alarm-stat-label">Следующее пробуждение</span>
+                      <span className={'alarm-sync ' + alarmSyncState.kind}>{alarmSyncState.text}</span>
+                    </div>
+                    <div className="alarm-stat-time">{alarmNext ? fmtClock(alarmNext.at) : '—'}</div>
+                    {alarmNext ? (
+                      <div className="alarm-stat-row">
+                        <span>{alarmNext.dateLabel}</span>
+                        <span className="alarm-dot">·</span>
+                        <span>через {fmtLeft(alarmNext.at - clockMin * 60000)}</span>
+                      </div>
+                    ) : (
+                      <div className="alarm-stat-row">
+                        <span>{db.alarm.enabled ? 'На выбранные дни занятий нет' : 'Будильник выключен'}</span>
+                      </div>
+                    )}
+                    {alarmSmartNext ? (
+                      <div className="alarm-stat-row">
+                        <span>Первая пара в <b>{alarmSmartNext.lessonTime}</b>{alarmSmartNext.lessonTitle ? ' · ' + alarmSmartNext.lessonTitle : ''}</span>
+                      </div>
+                    ) : null}
+                    {alarmSmartNext && alarmNext && alarmNext.smart === false ? (
+                      <div className="alarm-stat-row muted">Умный будильник — {fmtClock(alarmSmartNext.at)}</div>
+                    ) : null}
+                    <div className="alarm-stat-row muted">
+                      <span>{db.scheduleGroup ? 'Расписание группы ' + db.scheduleGroup.name : 'Группа не выбрана — открой вкладку «Расписание»'}</span>
+                    </div>
+                    {alarmPermWarn ? (
+                      <div className="alarm-stat-row warn small">{alarmPermWarn}</div>
+                    ) : null}
+                    {schedFull && schedFull.at ? (
+                      <div className="alarm-stat-row muted small">Обновлено {new Date(schedFull.at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>
+                    ) : null}
+                  </div>
+
+                  <div className="row-buttons">
+                    <button className="btn ghost" onClick={testAlarm}>Проверить сигнал</button>
+                    <button className="btn ghost" onClick={fixAlarmPerms}>Разрешения</button>
+                  </div>
+
+                  <div className="settings-row column">
+                    <span>За сколько до первой пары</span>
+                    <p className="muted small">Можно задать своё время для каждого дня недели. 0 — будильник в момент начала пары.</p>
+                    {[1, 2, 3, 4, 5, 6, 0].map((wd) => (
+                      <div className="alarm-lead" key={wd}>
+                        <span className="alarm-lead-day">{ALARM_WEEK[wd]}</span>
+                        <input
+                          type="range"
+                          min="0"
+                          max="180"
+                          step="5"
+                          value={db.alarm.lead[wd] ?? 60}
+                          onChange={(e) => patchLead(wd, Number(e.target.value))}
+                        />
+                        <span className="alarm-lead-val">{db.alarm.lead[wd] ?? 60} мин</span>
+                      </div>
+                    ))}
+                  </div>
+
+                  <div className="settings-row column">
+                    <span>Дни, когда будильник работает</span>
+                    <div className="alarm-days">
+                      {[1, 2, 3, 4, 5, 6, 0].map((wd) => (
+                        <button key={wd} className={'alarm-day' + (db.alarm.days.includes(wd) ? ' on' : '')} onClick={() => toggleAlarmDay(wd)}>{ALARM_WEEK[wd]}</button>
+                      ))}
+                    </div>
+                    <p className="muted small">В дни без занятий будильник не сработает, даже если день включён.</p>
+                  </div>
+
+                  <div className="settings-title">Сигнал</div>
+                  <div className="alarm-chips">
+                    {ALARM_MELODIES.map(([id, name]) => (
+                      <button key={id} className={'chip' + (db.alarm.melody === id ? ' active' : '')} onClick={() => patchAlarm({ melody: id })}>{name}</button>
+                    ))}
+                  </div>
+                  <label className="settings-row alarm-file">
+                    <span>Своя мелодия</span>
+                    <span className="settings-value">{alarmSoundBusy ? '…' : (db.alarm.customSoundName || 'выбрать файл')}</span>
+                    <input type="file" accept="audio/*" style={{ display: 'none' }} onChange={(e) => { const f = e.target.files && e.target.files[0]; e.target.value = ''; if (f) saveAlarmSound(f) }} />
+                  </label>
+
+                  <div className="settings-row column">
+                    <span>Громкость · {db.alarm.volume}%</span>
+                    <input type="range" min="0" max="100" step="5" value={db.alarm.volume} onChange={(e) => patchAlarm({ volume: Number(e.target.value) })} />
+                  </div>
+                  <button className="settings-row" onClick={() => patchAlarm({ ramp: !db.alarm.ramp })}>
+                    <span>Постепенно увеличивать громкость</span><span className="settings-value">{db.alarm.ramp ? 'вкл' : 'выкл'}</span>
+                  </button>
+                  <button className="settings-row" onClick={() => patchAlarm({ vibrate: !db.alarm.vibrate })}>
+                    <span>Вибрация</span><span className="settings-value">{db.alarm.vibrate ? 'вкл' : 'выкл'}</span>
+                  </button>
+                  {db.alarm.vibrate ? (
+                    <div className="settings-row column">
+                      <span>Интенсивность вибрации</span>
+                      <div className="alarm-chips">
+                        {ALARM_VIBES.map(([id, name]) => (
+                          <button key={id} className={'chip' + (db.alarm.vibe === id ? ' active' : '')} onClick={() => patchAlarm({ vibe: id })}>{name}</button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  <div className="settings-row column">
+                    <span>Длительность сигнала · {db.alarm.duration} с</span>
+                    <input type="range" min="5" max="300" step="5" value={db.alarm.duration} onChange={(e) => patchAlarm({ duration: Number(e.target.value) })} />
+                  </div>
+                  <div className="settings-row column">
+                    <span>Повторных сигналов · {db.alarm.repeats}</span>
+                    <input type="range" min="0" max="5" step="1" value={db.alarm.repeats} onChange={(e) => patchAlarm({ repeats: Number(e.target.value) })} />
+                  </div>
+                  <div className="settings-row column">
+                    <span>Интервал между сигналами · {db.alarm.gap} мин</span>
+                    <input type="range" min="1" max="30" step="1" value={db.alarm.gap} onChange={(e) => patchAlarm({ gap: Number(e.target.value) })} />
+                  </div>
+                  <div className="settings-row column">
+                    <span>Отложить (snooze) · {db.alarm.snooze ? db.alarm.snooze + ' мин' : 'выкл'}</span>
+                    <input type="range" min="0" max="30" step="1" value={db.alarm.snooze} onChange={(e) => patchAlarm({ snooze: Number(e.target.value) })} />
+                  </div>
+
+                  <div className="settings-title">Текст пробуждения</div>
+                  <input className="field" maxLength="40" placeholder="Название" value={db.alarm.title} onChange={(e) => patchAlarm({ title: e.target.value })} />
+                  <input className="field" maxLength="160" placeholder="Текст" value={db.alarm.text} onChange={(e) => patchAlarm({ text: e.target.value })} />
+                  <p className="muted small">Можно вставить {'{time}'} — время первой пары, {'{lesson}'} — название пары, {'{group}'} — группа.</p>
+                  <input className="field" maxLength="160" placeholder="Голосовое обращение (озвучим при срабатывании)" value={db.alarm.voice} onChange={(e) => patchAlarm({ voice: e.target.value })} />
+                  <button className="settings-row" onClick={() => patchAlarm({ weather: !db.alarm.weather })}>
+                    <span>Показывать погоду при пробуждении</span><span className="settings-value">{db.alarm.weather ? 'вкл' : 'выкл'}</span>
+                  </button>
+                  <button className="settings-row" onClick={() => patchAlarm({ brightness: !db.alarm.brightness })}>
+                    <span>Постепенное пробуждение (яркость)</span><span className="settings-value">{db.alarm.brightness ? 'вкл' : 'выкл'}</span>
+                  </button>
+                  <button className="settings-row" onClick={() => patchAlarm({ emergency: !db.alarm.emergency })}>
+                    <span>Экстренное отключение</span><span className="settings-value">{db.alarm.emergency ? 'вкл' : 'выкл'}</span>
+                  </button>
+
+                  <div className="settings-title">Задания на отключение</div>
+                  <p className="muted small">Пока задания не выполнены, будильник не выключится. Все задания по желанию.</p>
+                  <button className="settings-row" onClick={() => patchTasks({ math: !db.alarm.tasks.math })}>
+                    <span>Математика</span><span className="settings-value">{db.alarm.tasks.math ? 'вкл' : 'выкл'}</span>
+                  </button>
+                  {db.alarm.tasks.math ? (
+                    <>
+                      <div className="settings-row column">
+                        <span>Сложность</span>
+                        <div className="alarm-chips">
+                          {ALARM_DIFFICULTY.map(([id, name]) => (
+                            <button key={id} className={'chip' + (db.alarm.tasks.difficulty === id ? ' active' : '')} onClick={() => patchTasks({ difficulty: id })}>{name}</button>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="settings-row column">
+                        <span>Примеров · {db.alarm.tasks.count}</span>
+                        <input type="range" min="1" max="6" step="1" value={db.alarm.tasks.count} onChange={(e) => patchTasks({ count: Number(e.target.value) })} />
+                      </div>
+                    </>
+                  ) : null}
+                  <button className="settings-row" onClick={() => patchTasks({ memory: !db.alarm.tasks.memory })}>
+                    <span>Память (последовательность цифр)</span><span className="settings-value">{db.alarm.tasks.memory ? 'вкл' : 'выкл'}</span>
+                  </button>
+                  {db.alarm.tasks.memory ? (
+                    <div className="settings-row column">
+                      <span>Цифр в последовательности · {db.alarm.tasks.memoryLength}</span>
+                      <input type="range" min="3" max="9" step="1" value={db.alarm.tasks.memoryLength} onChange={(e) => patchTasks({ memoryLength: Number(e.target.value) })} />
+                    </div>
+                  ) : null}
+                  <button className="settings-row" onClick={() => patchTasks({ logic: !db.alarm.tasks.logic })}>
+                    <span>Логика</span><span className="settings-value">{db.alarm.tasks.logic ? 'вкл' : 'выкл'}</span>
+                  </button>
+                  <button className="settings-row" onClick={() => patchTasks({ typing: !db.alarm.tasks.typing })}>
+                    <span>Напечатать фразу</span><span className="settings-value">{db.alarm.tasks.typing ? 'вкл' : 'выкл'}</span>
+                  </button>
+                  {db.alarm.tasks.typing ? (
+                    <input className="field" maxLength="120" placeholder="Фраза, которую нужно напечатать" value={db.alarm.tasks.typingText} onChange={(e) => patchTasks({ typingText: e.target.value })} />
+                  ) : null}
+                  <button className="settings-row" onClick={() => patchTasks({ random: !db.alarm.tasks.random })}>
+                    <span>Случайное задание</span><span className="settings-value">{db.alarm.tasks.random ? 'вкл' : 'выкл'}</span>
+                  </button>
+                  <p className="muted small">Если включено несколько заданий, при пробуждении покажем одно случайное.</p>
+
+                  <div className="settings-title">Свои будильники</div>
+                  <p className="muted small">Обычные будильники на любое время. Они не зависят от расписания.</p>
+                  {(db.alarm.customs || []).map((c) => (
+                    <div className="alarm-card" key={c.id}>
+                      <div className="alarm-card-top">
+                        <div className="alarm-card-main" onClick={() => setAlarmDraft({ ...c, tasks: { ...DEFAULT_TASKS, ...(c.tasks || {}) } })}>
+                          <div className="alarm-card-time">{c.time}</div>
+                          <div className="alarm-card-info">
+                            <b>{c.title}</b>
+                            <span>{c.days.map((d) => ALARM_WEEK[d]).join(' ')} · {(ALARM_MELODIES.find(([id]) => id === c.melody) || [, 'Мелодия'])[1]}</span>
+                          </div>
+                        </div>
+                        <div className="alarm-card-side">
+                          <button className={'alarm-toggle' + (c.enabled ? ' on' : '')} onClick={() => patchCustom(c.id, { enabled: !c.enabled })}><span /></button>
+                        </div>
+                      </div>
+                      <div className="alarm-card-actions">
+                        <button onClick={() => setAlarmDraft({ ...c, tasks: { ...DEFAULT_TASKS, ...(c.tasks || {}) } })}>Изменить</button>
+                        <button onClick={() => copyCustom(c)}>Копировать</button>
+                        <button className="danger" onClick={() => removeCustom(c.id)}>Удалить</button>
+                      </div>
+                    </div>
+                  ))}
+                  <button className="btn ghost wide" onClick={() => setAlarmDraft(newCustomDraft())}>+ Добавить будильник</button>
+                </div>
                 <div className="settings-group" data-section="notifications">
                   <div className="settings-title">Звук и уведомления</div>
                   <button className="settings-row" onClick={() => setDb((s) => ({ ...s, sound: s.sound === false }))}>
@@ -9086,6 +9580,75 @@ export default function App() {
         </div>
       )}
 
+      {alarmDraft && (
+        <div className="overlay alarm-editor-ov" onClick={(e) => { if (e.target === e.currentTarget) setAlarmDraft(null) }}>
+          <div className="sheet alarm-editor">
+            <div className="alarm-editor-head">
+              <h3 style={{ margin: 0 }}>Свой будильник</h3>
+              <button className="icon" onClick={() => setAlarmDraft(null)}><Icon name="close" size={20} /></button>
+            </div>
+            <div className="alarm-editor-time">
+              <input type="time" value={alarmDraft.time} onChange={(e) => setAlarmDraft((s) => ({ ...s, time: e.target.value || '07:00' }))} />
+            </div>
+            <input className="field" maxLength="40" placeholder="Название" value={alarmDraft.title} onChange={(e) => setAlarmDraft((s) => ({ ...s, title: e.target.value }))} />
+            <div className="alarm-days">
+              {[1, 2, 3, 4, 5, 6, 0].map((wd) => (
+                <button
+                  key={wd}
+                  className={'alarm-day' + (alarmDraft.days.includes(wd) ? ' on' : '')}
+                  onClick={() => setAlarmDraft((s) => ({ ...s, days: s.days.includes(wd) ? s.days.filter((d) => d !== wd) : [...s.days, wd] }))}
+                >{ALARM_WEEK[wd]}</button>
+              ))}
+            </div>
+            <div className="alarm-chips">
+              {ALARM_MELODIES.map(([id, name]) => (
+                <button key={id} className={'chip' + (alarmDraft.melody === id ? ' active' : '')} onClick={() => setAlarmDraft((s) => ({ ...s, melody: id }))}>{name}</button>
+              ))}
+            </div>
+            <div className="settings-row column">
+              <span>Громкость · {alarmDraft.volume}%</span>
+              <input type="range" min="10" max="100" step="5" value={alarmDraft.volume} onChange={(e) => setAlarmDraft((s) => ({ ...s, volume: Number(e.target.value) }))} />
+            </div>
+            <div className="settings-row column">
+              <span>Длительность · {alarmDraft.duration} с</span>
+              <input type="range" min="5" max="300" step="5" value={alarmDraft.duration} onChange={(e) => setAlarmDraft((s) => ({ ...s, duration: Number(e.target.value) }))} />
+            </div>
+            <div className="settings-row column">
+              <span>Повторных сигналов · {alarmDraft.repeats}</span>
+              <input type="range" min="0" max="5" step="1" value={alarmDraft.repeats} onChange={(e) => setAlarmDraft((s) => ({ ...s, repeats: Number(e.target.value) }))} />
+            </div>
+            <div className="settings-row column">
+              <span>Интервал · {alarmDraft.gap} мин</span>
+              <input type="range" min="1" max="30" step="1" value={alarmDraft.gap} onChange={(e) => setAlarmDraft((s) => ({ ...s, gap: Number(e.target.value) }))} />
+            </div>
+            <div className="settings-row column">
+              <span>Отложить · {alarmDraft.snooze ? alarmDraft.snooze + ' мин' : 'выкл'}</span>
+              <input type="range" min="0" max="30" step="1" value={alarmDraft.snooze} onChange={(e) => setAlarmDraft((s) => ({ ...s, snooze: Number(e.target.value) }))} />
+            </div>
+            <div className="settings-title">Задания</div>
+            <button className="settings-row" onClick={() => setAlarmDraft((s) => ({ ...s, tasks: { ...s.tasks, math: !s.tasks.math } }))}>
+              <span>Математика</span><span className="settings-value">{alarmDraft.tasks.math ? 'вкл' : 'выкл'}</span>
+            </button>
+            <button className="settings-row" onClick={() => setAlarmDraft((s) => ({ ...s, tasks: { ...s.tasks, memory: !s.tasks.memory } }))}>
+              <span>Память</span><span className="settings-value">{alarmDraft.tasks.memory ? 'вкл' : 'выкл'}</span>
+            </button>
+            <button className="settings-row" onClick={() => setAlarmDraft((s) => ({ ...s, tasks: { ...s.tasks, logic: !s.tasks.logic } }))}>
+              <span>Логика</span><span className="settings-value">{alarmDraft.tasks.logic ? 'вкл' : 'выкл'}</span>
+            </button>
+            <button className="settings-row" onClick={() => setAlarmDraft((s) => ({ ...s, tasks: { ...s.tasks, typing: !s.tasks.typing } }))}>
+              <span>Напечатать фразу</span><span className="settings-value">{alarmDraft.tasks.typing ? 'вкл' : 'выкл'}</span>
+            </button>
+            <button className="settings-row" onClick={() => setAlarmDraft((s) => ({ ...s, tasks: { ...s.tasks, random: !s.tasks.random } }))}>
+              <span>Случайное задание</span><span className="settings-value">{alarmDraft.tasks.random ? 'вкл' : 'выкл'}</span>
+            </button>
+            <div className="row-buttons">
+              <button className="btn ghost" onClick={() => setAlarmDraft(null)}>Отмена</button>
+              <button className="btn" onClick={saveCustomDraft}>Сохранить</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {vnZoom && <VnZoom at={vnZoom.at} rect={vnZoom.rect} sk={db.sk} onClose={() => setVnZoom(null)} />}
 
       {viewer && (
@@ -9104,6 +9667,16 @@ export default function App() {
           ))}
         </div>
       ) : null}
+      {alarmRing && (
+        <div className="alarm-overlay">
+          <AlarmRing
+            ring={alarmRing}
+            onDismiss={() => stopAlarm('dismiss')}
+            onSnooze={(min) => snoozeAlarm(min)}
+            onEmergency={() => stopAlarm('emergency')}
+          />
+        </div>
+      )}
       {maint ? <div className="maint-banner"><Icon name="alert" size={15} /> <span>{maint}</span></div> : null}
       {busy && <div className="busy"><span className="spinner" /> {busy}</div>}
       {toast && <div className="toast" style={{ bottom: `calc(${view === 'chat' ? 76 : tab === 'music' ? 200 : 66}px + var(--safe-b))` }}>{toast}</div>}
