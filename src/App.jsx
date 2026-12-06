@@ -33,9 +33,37 @@ const lsSetJSON = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)) }
 const SCHED_NOTIF_KEY = 'ms.schedNotif'
 const schedNotifEnabled = () => { try { return localStorage.getItem(SCHED_NOTIF_KEY) === '1' } catch { return false } }
 
+// Stories live 24 hours, like Telegram. Media and captions are stored as a
+// normal encrypted message attachment and delivered to DM contacts.
+const STORY_TTL = 24 * 3600 * 1000
+const STORY_BGS = [
+  'linear-gradient(135deg,#3b82f6,#8b5cf6)',
+  'linear-gradient(135deg,#f97316,#ef4444)',
+  'linear-gradient(135deg,#10b981,#0ea5e9)',
+  'linear-gradient(135deg,#111827,#374151)',
+  'linear-gradient(135deg,#ec4899,#8b5cf6)',
+  'linear-gradient(135deg,#facc15,#f97316)'
+]
+const storyTime = (ts) => {
+  const d = new Date(Number(ts) || Date.now())
+  const same = d.toDateString() === new Date().toDateString()
+  const hm = d.toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })
+  if (same) return hm
+  const yd = new Date(Date.now() - 86400000)
+  return (d.toDateString() === yd.toDateString() ? 'вчера, ' : d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' }) + ', ') + hm
+}
+
 // Release notes shown in Settings → Журнал обновлений. The app also tries to
 // load /changelog.json, so future releases can update this without a rebuild.
 const CHANGELOG = [
+  {
+    v: '1.0.261', d: '6 декабря 2026',
+    items: [
+      'Истории как в Telegram: кружки контактов над чатами, фото, видео или текст',
+      'Просмотр историй с полосами прогресса, паузой и ответом; свои истории можно удалить',
+      'История живёт 24 часа и доставляется контактам по зашифрованному каналу, счётчик просмотров'
+    ]
+  },
   {
     v: '1.0.260', d: '6 декабря 2026',
     items: [
@@ -611,8 +639,12 @@ const normalize = (d) => {
     wallpaperCustom: typeof d.wallpaperCustom === 'string' ? d.wallpaperCustom : '',
     wallpaperDim: typeof d.wallpaperDim === 'number' ? Math.min(60, Math.max(0, d.wallpaperDim)) : 0,
     glow: d.glow !== false,
-    stories: Array.isArray(d.stories) ? d.stories.filter((s) => s && s.id && s.pub) : [],
-    storySeen: d.storySeen || {},
+    stories: Array.isArray(d.stories)
+      ? d.stories.filter((s) => s && s.id && s.pub && Number.isFinite(Number(s.at)) && Date.now() - Number(s.at) < STORY_TTL).slice(0, 200)
+      : [],
+    storySeen: d.storySeen && typeof d.storySeen === 'object'
+      ? Object.fromEntries(Object.entries(d.storySeen).slice(-1000))
+      : {},
     transcribe: d.transcribe !== false,
     scheduleGroup: d.scheduleGroup || null,
     alarm: normalizeAlarm(d.alarm),
@@ -942,6 +974,221 @@ function Avatar({ av, name, size = 48, sk }) {
       }}
     >
       {initials(name)}
+    </div>
+  )
+}
+
+function StoryBar({ groups, myPub, myName, myAv, sk, seen, onOpen, onAdd }) {
+  const own = groups.find((g) => g.pub === myPub)
+  const firstStory = own ? (own.items.find((s) => !seen[s.id]) || own.items[0]) : null
+  return (
+    <div className="story-bar">
+      <button type="button" className="story-item" onClick={() => { if (firstStory) onOpen(myPub, firstStory.id); else onAdd() }}>
+        <span className="story-ring">
+          <Avatar av={myAv} name={myName} size={58} sk={sk} />
+          <span
+            className="story-plus"
+            role="button"
+            title="Добавить историю"
+            onClick={(e) => { e.stopPropagation(); onAdd() }}
+          ><Icon name="plus" size={13} stroke={3} /></span>
+        </span>
+        <span className="story-name">Моя история</span>
+      </button>
+      {groups.filter((g) => g.pub !== myPub).map((g) => {
+        const first = g.items.find((s) => !seen[s.id]) || g.items[0]
+        return (
+          <button type="button" key={g.pub} className="story-item" onClick={() => onOpen(g.pub, first.id)}>
+            <span className={'story-ring' + (g.unseen ? '' : ' seen')}>
+              <Avatar av={g.av} name={g.name} size={58} sk={sk} />
+            </span>
+            <span className="story-name">{g.name}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+function StoryMedia({ at, sk, muted, onDuration }) {
+  const [url, setUrl] = useState('')
+  const [err, setErr] = useState(false)
+  const video = at && (at.kind === 'video' || /^video\//.test(at.mime || ''))
+  useEffect(() => {
+    if (!at?.path || !sk) { setErr(true); return }
+    let dead = false
+    setErr(false)
+    setUrl('')
+    mediaUrl(at, sk).then((u) => { if (!dead) setUrl(u) }).catch(() => { if (!dead) setErr(true) })
+    return () => { dead = true }
+  }, [at?.path, sk])
+  if (err) return <div className="sv-missing">Медиа недоступно</div>
+  if (!url) return <div className="sv-loading">Загрузка…</div>
+  if (video) {
+    return <video className="sv-media" src={url} autoPlay playsInline muted={muted} onLoadedMetadata={(e) => onDuration?.(e.currentTarget.duration * 1000)} />
+  }
+  return <img className="sv-media" src={url} alt="" />
+}
+
+function StoryViewer({ group, myPub, sk, startId, seen, onClose, onSeen, onDelete, onReply }) {
+  const items = group.items
+  const [i, setI] = useState(() => Math.max(0, items.findIndex((s) => s.id === startId)))
+  const [paused, setPaused] = useState(false)
+  const [prog, setProg] = useState(0)
+  const [reply, setReply] = useState('')
+  const [muted, setMuted] = useState(true)
+  const progRef = useRef(0)
+  const durRef = useRef(5000)
+  const downRef = useRef(null)
+  const own = group.pub === myPub
+  const story = items[Math.min(i, items.length - 1)]
+
+  useEffect(() => {
+    setI(Math.max(0, items.findIndex((s) => s.id === startId)))
+  }, [group.pub, startId])
+  useEffect(() => {
+    if (i > items.length - 1) setI(Math.max(0, items.length - 1))
+  }, [items.length, i])
+  useEffect(() => {
+    progRef.current = 0
+    setProg(0)
+    durRef.current = 5000
+    setReply('')
+  }, [story?.id])
+  useEffect(() => { if (story) onSeen(story) }, [story?.id])
+
+  useEffect(() => {
+    if (paused || !story) return
+    const id = setInterval(() => {
+      progRef.current += 50 / durRef.current
+      if (progRef.current >= 1) {
+        progRef.current = 0
+        setProg(0)
+        if (i < items.length - 1) setI(i + 1)
+        else onClose()
+        return
+      }
+      setProg(progRef.current)
+    }, 50)
+    return () => clearInterval(id)
+  }, [paused, story?.id, i, items.length])
+
+  const step = (d) => {
+    if (d > 0) {
+      if (i < items.length - 1) setI(i + 1)
+      else onClose()
+    } else if (i > 0) setI(i - 1)
+  }
+
+  useEffect(() => {
+    const k = (e) => {
+      if (e.key === 'Escape') onClose()
+      else if (e.key === 'ArrowRight') step(1)
+      else if (e.key === 'ArrowLeft') step(-1)
+      else if (e.key === ' ') { e.preventDefault(); setPaused((p) => !p) }
+    }
+    window.addEventListener('keydown', k)
+    return () => window.removeEventListener('keydown', k)
+  }, [i, items.length])
+
+  if (!story) return null
+
+  const onDown = (e) => {
+    if (e.target.closest('input,button,textarea,form')) return
+    downRef.current = { t: Date.now(), x: e.clientX }
+    setPaused(true)
+  }
+  const onUp = (e) => {
+    if (!downRef.current) { setPaused(false); return }
+    const d = downRef.current
+    downRef.current = null
+    setPaused(false)
+    if (Date.now() - d.t > 280) return
+    const w = window.innerWidth
+    if (d.x < w * 0.32) step(-1)
+    else if (d.x > w * 0.68) step(1)
+  }
+
+  return (
+    <div className="story-viewer">
+      <div className="sv-stage" onPointerDown={onDown} onPointerUp={onUp} onPointerCancel={() => { downRef.current = null; setPaused(false) }}>
+        <div className="sv-bars">
+          {items.map((s, k) => (
+            <span className="sv-bar" key={s.id}><i style={{ width: k < i ? '100%' : k === i ? (prog * 100) + '%' : '0%' }} /></span>
+          ))}
+        </div>
+        <div className="sv-head">
+          <Avatar av={group.av} name={group.name} size={34} sk={sk} />
+          <div className="sv-who">
+            <b>{own ? 'Моя история' : group.name}</b>
+            <span>{storyTime(story.at)}</span>
+          </div>
+          {own && <span className="sv-views"><Icon name="eye" size={15} /> {(story.views || []).length}</span>}
+          {own && <button type="button" className="sv-ico" title="Удалить историю" onClick={() => onDelete(story)}><Icon name="trash" size={18} /></button>}
+          <button type="button" className="sv-ico" title="Закрыть" onClick={onClose}><Icon name="close" size={22} /></button>
+        </div>
+        <div className="sv-body">
+          {story.m ? (
+            <StoryMedia
+              at={story.m}
+              sk={sk}
+              muted={muted}
+              onDuration={(ms) => { durRef.current = Math.min(30000, Math.max(2500, ms || 5000)) }}
+            />
+          ) : (
+            <div className="sv-text" style={{ background: STORY_BGS[(story.bg || 0) % STORY_BGS.length] }}>{story.x || ''}</div>
+          )}
+          {story.m && story.x ? <div className="sv-caption">{story.x}</div> : null}
+          {story.m && (story.m.kind === 'video' || /^video\//.test(story.m.mime || '')) ? (
+            <button type="button" className={'sv-sound' + (muted ? '' : ' on')} onClick={() => setMuted((m) => !m)} title={muted ? 'Включить звук' : 'Выключить звук'}>
+              <Icon name="volume" size={18} />
+            </button>
+          ) : null}
+          {paused ? <div className="sv-paused"><Icon name="pause" size={26} /></div> : null}
+        </div>
+        {!own && (
+          <form className="sv-reply" onSubmit={(e) => { e.preventDefault(); const t = reply.trim(); if (!t) return; onReply(story, t); setReply('') }}>
+            <input value={reply} onChange={(e) => setReply(e.target.value)} placeholder="Ответить…" maxLength={500} />
+            <button type="submit" className="sv-send" disabled={!reply.trim()}><Icon name="send" size={18} /></button>
+          </form>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function StoryComposer({ state, busy, onClose, onPick, onChange, onPublish }) {
+  const text = state.text || ''
+  const can = !!(state.file || text.trim())
+  return (
+    <div className="story-compose-ov" onClick={(e) => { if (e.target === e.currentTarget && !busy) onClose() }}>
+      <div className="story-compose">
+        <div className="sc-head">
+          <button type="button" className="icon" onClick={onClose}><Icon name="close" size={20} /></button>
+          <b>Новая история</b>
+          <button type="button" className="sc-pub" disabled={!can || busy} onClick={onPublish}>{busy ? 'Публикую…' : 'Опубликовать'}</button>
+        </div>
+        <div className="sc-preview" onClick={() => { if (!state.file) onPick() }}>
+          {state.url ? (
+            state.kind === 'video'
+              ? <video src={state.url} autoPlay muted loop playsInline />
+              : <img src={state.url} alt="" />
+          ) : (
+            <div className="sc-textprev" style={{ background: STORY_BGS[(state.bg || 0) % STORY_BGS.length] }}>{text.trim() || 'Текст истории'}</div>
+          )}
+          {!state.file ? <div className="sc-pick"><Icon name="camera" size={22} /> Фото или видео</div> : null}
+          {state.file ? <button type="button" className="sc-change" onClick={(e) => { e.stopPropagation(); onPick() }}>Заменить</button> : null}
+        </div>
+        <textarea className="field sc-caption" maxLength={500} placeholder="Подпись к истории…" value={text} onChange={(e) => onChange({ text: e.target.value })} />
+        {!state.file ? (
+          <div className="sc-bgs">
+            {STORY_BGS.map((bg, k) => (
+              <button type="button" key={k} className={'sc-bg' + ((state.bg || 0) === k ? ' active' : '')} style={{ background: bg }} onClick={() => onChange({ bg: k })} />
+            ))}
+          </div>
+        ) : null}
+        <p className="muted small center sc-hint">История видна контактам 24 часа</p>
+      </div>
     </div>
   )
 }
@@ -2548,14 +2795,10 @@ export default function App() {
   const wallpaperFileRef = useRef(null)
   const [storyCompose, setStoryCompose] = useState(null)
   const [storyView, setStoryView] = useState(null)
-  const [storyPaused, setStoryPaused] = useState(false)
-  const [storyProg, setStoryProg] = useState(0)
-  const [storyMedia, setStoryMedia] = useState('')
+  const [storyBusy, setStoryBusy] = useState(false)
   const [sysDark, setSysDark] = useState(() => { try { return window.matchMedia('(prefers-color-scheme: dark)').matches } catch { return true } })
   const storyFileRef = useRef(null)
   const storySeenSentRef = useRef(new Set())
-  const storyHoldRef = useRef(0)
-  const storyDownRef = useRef(null)
   const [sheet, setSheet] = useState(null)
   const [trans, setTrans] = useState({})
   const [trs, setTrs] = useState({})
@@ -2864,7 +3107,7 @@ export default function App() {
     clearTimeout(syncTimerRef.current)
     syncTimerRef.current = setTimeout(async () => {
       try {
-        const data = { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: db.recovery || '' }
+        const data = { sk: db.sk, name: db.name, username: db.username, avatar: db.avatar, chats: db.chats, recovery: db.recovery || '', stories: db.stories || [], storySeen: db.storySeen || {} }
         const syncKey = await deriveSyncKey(db.sk)
         const sblob = await seal(syncKey, data)
         const body = { login: db.login, sblob, username: db.username || '', recovery: db.recovery || '' }
@@ -2887,7 +3130,7 @@ export default function App() {
       } catch {}
     }, 1500)
     return () => clearTimeout(syncTimerRef.current)
-  }, [db.sk, db.login, db.name, db.username, db.avatar, db.recovery, chatsKey, acctReady])
+  }, [db.sk, db.login, db.name, db.username, db.avatar, db.recovery, chatsKey, db.stories, db.storySeen, acctReady])
 
   // A minute tick keeps the "Авто" theme in sync with the clock without polling.
   const [clockMin, setClockMin] = useState(() => Math.floor(Date.now() / 60000))
@@ -3663,6 +3906,12 @@ export default function App() {
         if (!peer) return
         try {
           const p = JSON.parse(await nip04Decrypt(sk, peer, ev.content))
+          if (p.story) { ingestStory(peer, p.story, ev.created_at * 1000); return }
+          if (p.storySeen) { storyViewedBy(p.storySeen, peer); return }
+          if (p.storyDel) {
+            setDb((s) => ({ ...s, stories: (s.stories || []).filter((x) => x.id !== p.storyDel) }))
+            return
+          }
           if (p.inv || p.ty || p.call || p.pr || p.chess) return
           const chatId = dmId(peer)
           setDb((s) => {
@@ -5098,7 +5347,7 @@ export default function App() {
       const salt = b64u(crypto.getRandomValues(new Uint8Array(16)))
       const key = await deriveAccountKey(password, salt)
       const recCode = b64u(crypto.getRandomValues(new Uint8Array(32)))
-      const accData = { sk, name, username: uname, avatar: null, chats: [], recovery: recCode }
+      const accData = { sk, name, username: uname, avatar: null, chats: [], recovery: recCode, stories: [], storySeen: {} }
       const blob = await seal(key, accData)
       const rblob = await seal(await deriveRecoveryKey(recCode, login), accData)
       const target = WORKER + '/auth/register'
@@ -5142,7 +5391,26 @@ export default function App() {
     setAcctReady((x) => x + 1)
     const rec = acc.recovery || storedRecovery(login) || db.recovery || ''
     rememberRecovery(login, rec)
-    setDb((s) => ({ ...s, sk: acc.sk, name: acc.name || '', username: acc.username || '', avatar: acc.avatar || null, chats: acc.chats || [], login, recovery: rec, email: data.email || s.email || '', otp: data.otp === true, tg: data.tg === true }))
+    setDb((s) => {
+      const remoteStories = Array.isArray(acc.stories) ? acc.stories.filter((x) => x && x.id && x.pub) : []
+      const have = new Set(remoteStories.map((x) => x.id))
+      const stories = [...remoteStories, ...(s.stories || []).filter((x) => !have.has(x.id))].slice(0, 200)
+      return {
+        ...s,
+        sk: acc.sk,
+        name: acc.name || '',
+        username: acc.username || '',
+        avatar: acc.avatar || null,
+        chats: acc.chats || [],
+        login,
+        recovery: rec,
+        email: data.email || s.email || '',
+        otp: data.otp === true,
+        tg: data.tg === true,
+        stories,
+        storySeen: { ...(acc.storySeen || {}), ...(s.storySeen || {}) }
+      }
+    })
     flash('Вход выполнен')
   }
 
@@ -5851,6 +6119,164 @@ export default function App() {
     await sendRaw({ n: db.name || 'Без имени', u: db.username || '', ts: Date.now(), i: randomId(6), re: msg.id, e: emoji || '' })
   }
 
+  // ---- Stories (24h) -------------------------------------------------------
+  // Stories are delivered to existing DM contacts as encrypted kind-4 events.
+  // No chat message is created: the receiver recognises the "story" payload and
+  // files it in db.stories, while the author keeps it locally too.
+  function storyPeers() {
+    return [...new Set((dbRef.current.chats || [])
+      .filter((c) => isDm(c) && c.peer && c.peer !== pub)
+      .map((c) => c.peer))]
+  }
+
+  async function sendStorySignal(peer, obj) {
+    const sk = dbRef.current.sk
+    if (!sk || !peer || !obj) return
+    try {
+      const content = await nip04Encrypt(sk, peer, JSON.stringify(obj))
+      const ev = finalizeEvent({ kind: 4, created_at: Math.floor(Date.now() / 1000), tags: [['p', peer]], content }, hexToBytes(sk))
+      queueEvent(peer, ev).catch(() => {})
+      publishFirst(ev).catch(() => {})
+    } catch {}
+  }
+
+  function ingestStory(author, s, fallbackAt) {
+    if (!s || !s.id || !author) return
+    const at = Number(s.at) || Number(fallbackAt) || Date.now()
+    if (Date.now() - at > STORY_TTL) return
+    const media = s.m && s.m.path && s.m.k
+      ? { path: String(s.m.path), k: String(s.m.k), mime: String(s.m.mime || ''), size: Number(s.m.size) || 0, kind: s.m.kind === 'video' ? 'video' : 'photo' }
+      : null
+    const item = {
+      id: String(s.id).slice(0, 48),
+      pub: author,
+      at,
+      n: String(s.n || '').slice(0, 40),
+      u: String(s.u || '').slice(0, 20),
+      av: s.av || null,
+      x: String(s.x || '').slice(0, 500),
+      bg: Math.max(0, Math.min(STORY_BGS.length - 1, Number(s.bg) || 0)),
+      ...(media ? { m: media } : {})
+    }
+    setDb((prev) => {
+      if ((prev.stories || []).some((x) => x.id === item.id)) return prev
+      return { ...prev, stories: [item, ...(prev.stories || [])].slice(0, 200) }
+    })
+  }
+
+  function storyViewedBy(id, viewer) {
+    if (!id || !viewer) return
+    setDb((s) => {
+      let hit = false
+      const stories = (s.stories || []).map((x) => {
+        if (x.id !== id || (x.views || []).includes(viewer)) return x
+        hit = true
+        return { ...x, views: [...(x.views || []), viewer] }
+      })
+      return hit ? { ...s, stories } : s
+    })
+  }
+
+  function markStorySeen(story) {
+    if (!story || !story.id) return
+    setDb((s) => (s.storySeen || {})[story.id]
+      ? s
+      : { ...s, storySeen: { ...(s.storySeen || {}), [story.id]: Date.now() } })
+    if (story.pub && story.pub !== pub && !storySeenSentRef.current.has(story.id)) {
+      storySeenSentRef.current.add(story.id)
+      sendStorySignal(story.pub, { storySeen: story.id })
+    }
+  }
+
+  function deleteStory(story) {
+    if (!story || story.pub !== pub) return
+    setDb((s) => ({ ...s, stories: (s.stories || []).filter((x) => x.id !== story.id) }))
+    for (const peer of storyPeers()) sendStorySignal(peer, { storyDel: story.id })
+    setStoryView(null)
+    flash('История удалена')
+  }
+
+  function replyToStory(story, text) {
+    if (!story || !text || !text.trim()) return
+    const peer = story.pub
+    if (!peer) return
+    let chat = dbRef.current.chats.find((c) => isDm(c) && c.peer === peer)
+    if (!chat) {
+      chat = { id: dmId(peer), type: 'dm', peer, name: story.n || short(peer), auto: true, ts: Date.now() }
+      setDb((s) => (s.chats.some((c) => c.id === chat.id) ? s : { ...s, chats: [chat, ...s.chats] }))
+    }
+    const payload = {
+      n: dbRef.current.name || 'Без имени',
+      u: dbRef.current.username || '',
+      x: text.trim().slice(0, 1000),
+      ts: Date.now(),
+      i: randomId(6),
+      ...(dbRef.current.avatar ? { av: dbRef.current.avatar } : {}),
+      ...(story.m ? { a: [{ ...story.m, kind: story.m.kind === 'video' ? 'video' : 'photo' }] } : {})
+    }
+    sendRaw(payload, chat).catch(() => {})
+    flash('Ответ на историю отправлен')
+  }
+
+  function openStoryCompose() {
+    setStoryCompose({ file: null, url: '', kind: 'text', text: '', bg: 0 })
+  }
+
+  function onPickStory(e) {
+    const f = e.target.files?.[0]
+    e.target.value = ''
+    if (!f) return
+    if (!/^(image|video)\//.test(f.type)) { flash('Выбери фото или видео'); return }
+    if (f.size > 60 * 1024 * 1024) { flash('Файл больше 60 МБ'); return }
+    setStoryCompose((s) => {
+      if (s?.url) { try { URL.revokeObjectURL(s.url) } catch {} }
+      return { file: f, url: URL.createObjectURL(f), kind: f.type.startsWith('video/') ? 'video' : 'photo', text: s?.text || '', bg: s?.bg || 0 }
+    })
+  }
+
+  async function publishStory() {
+    const st = storyCompose
+    if (!st || storyBusy) return
+    if (!st.file && !st.text.trim()) { flash('Добавь фото или текст'); return }
+    setStoryBusy(true)
+    try {
+      let media = null
+      if (st.file) {
+        let blob = st.file
+        if (st.kind === 'photo') blob = (await compressImage(st.file, 1080, 0.82)).blob
+        const up = await uploadEncrypted(blob, db.sk)
+        storeBlob(up.path, blob)
+        media = { ...up, mime: blob.type || st.file.type, size: blob.size || st.file.size, kind: st.kind === 'video' ? 'video' : 'photo' }
+      }
+      const story = {
+        id: randomId(10),
+        pub,
+        n: db.name || 'Я',
+        u: db.username || '',
+        av: db.avatar || null,
+        at: Date.now(),
+        x: st.text.trim().slice(0, 500),
+        bg: st.bg || 0,
+        views: [],
+        ...(media ? { m: media } : {})
+      }
+      setDb((s) => ({
+        ...s,
+        stories: [story, ...(s.stories || [])].slice(0, 200),
+        storySeen: { ...(s.storySeen || {}), [story.id]: Date.now() }
+      }))
+      const peers = storyPeers()
+      for (const peer of peers) sendStorySignal(peer, { story }).catch(() => {})
+      try { URL.revokeObjectURL(st.url) } catch {}
+      setStoryCompose(null)
+      setStoryView({ pub, id: story.id })
+      flash(peers.length ? `История опубликована · контактов: ${peers.length}` : 'История опубликована')
+    } catch {
+      flash('Не удалось опубликовать историю')
+    }
+    setStoryBusy(false)
+  }
+
   // Handles an incoming DM (kind 4) event — used by the live subscription and the safety-net poll.
   async function handleDmEvent(ev) {
     if (dbRef.current.msgs[ev.id]) return
@@ -5860,6 +6286,12 @@ export default function App() {
       const p = JSON.parse(await nip04Decrypt(sk, ev.pubkey, ev.content))
       if (ev.pubkey === pub && !p.call) return
       if (ev.pubkey !== pub && (dbRef.current.blocked || []).includes(ev.pubkey)) return
+      if (p.story) { ingestStory(ev.pubkey, p.story, ev.created_at * 1000); return }
+      if (p.storySeen) { storyViewedBy(p.storySeen, ev.pubkey); return }
+      if (p.storyDel) {
+        setDb((s) => ({ ...s, stories: (s.stories || []).filter((x) => x.id !== p.storyDel) }))
+        return
+      }
       const q = (Date.now() / 1000 - (ev.created_at || 0)) > 180
       if (p.chess) { ingestChess(ev.pubkey, p.chess, p.n, ev.id, q); return }
       if (p.ttt) { ingestTtt(ev.pubkey, p.ttt, p.n, ev.id, q); return }
@@ -5952,6 +6384,12 @@ export default function App() {
       if (payload.chess && isDm(chat)) { ingestChess(chat.peer, payload.chess, payload.n, ev.id, qg); return null }
       if (payload.ttt && isDm(chat)) { ingestTtt(chat.peer, payload.ttt, payload.n, ev.id, qg); return null }
       if (payload.words && isDm(chat)) { ingestWords(chat.peer, payload.words, payload.n, ev.id, qg); return null }
+      if (payload.story && isDm(chat)) { ingestStory(chat.peer, payload.story, ev.created_at * 1000); return null }
+      if (payload.storySeen && isDm(chat)) { storyViewedBy(payload.storySeen, chat.peer); return null }
+      if (payload.storyDel && isDm(chat)) {
+        setDb((s) => ({ ...s, stories: (s.stories || []).filter((x) => x.id !== payload.storyDel) }))
+        return null
+      }
       if (payload.ty || payload.call || payload.pr || payload.inv || payload.rd) return null
       setDb((s) => {
         if (s.msgs[ev.id]) return s
@@ -7386,6 +7824,34 @@ export default function App() {
     return [...m.entries()]
   }, [db.chats, msgsList, pub])
 
+  const storyGroups = (() => {
+    const map = new Map()
+    const now = Date.now()
+    for (const s of db.stories || []) {
+      if (!s || !s.id || !s.pub || now - (s.at || 0) > STORY_TTL) continue
+      let g = map.get(s.pub)
+      if (!g) {
+        g = { pub: s.pub, name: s.pub === pub ? 'Моя история' : (s.n || short(s.pub)), av: (db.avatars || {})[s.pub] || s.av || null, items: [] }
+        map.set(s.pub, g)
+      }
+      if (!g.av) g.av = (db.avatars || {})[s.pub] || s.av || null
+      g.items.push(s)
+    }
+    const arr = [...map.values()]
+    for (const g of arr) {
+      g.items.sort((a, b) => (a.at || 0) - (b.at || 0))
+      g.unseen = g.items.some((s) => !(db.storySeen || {})[s.id])
+    }
+    arr.sort((a, b) => {
+      if (a.pub === pub) return -1
+      if (b.pub === pub) return 1
+      if (a.unseen !== b.unseen) return a.unseen ? -1 : 1
+      return (b.items[b.items.length - 1].at || 0) - (a.items[a.items.length - 1].at || 0)
+    })
+    return arr
+  })()
+  const storyGroup = storyView ? storyGroups.find((g) => g.pub === storyView.pub) || null : null
+
   // Chat list ordering + last message per chat, computed in a single pass.
   const chatList = useMemo(() => {
     const hiddenIds = new Set(db.hidden || [])
@@ -7683,6 +8149,16 @@ export default function App() {
               </button>
             )}
             {!db.hideNy && <NewYearBanner onClose={() => setDb((s) => ({ ...s, hideNy: true }))} />}
+            <StoryBar
+              groups={storyGroups}
+              myPub={pub}
+              myName={db.name || 'Я'}
+              myAv={db.avatar}
+              sk={db.sk}
+              seen={db.storySeen || {}}
+              onOpen={(p, id) => setStoryView({ pub: p, id })}
+              onAdd={openStoryCompose}
+            />
             {db.chats.length === 0 && (
               <div className="empty">
                 <div className="empty-icon"><Icon name="chat" size={38} /></div>
@@ -9678,6 +10154,34 @@ export default function App() {
           <button className="viewer-close" onClick={() => setViewer('')}><Icon name="close" size={22} /></button>
         </div>
       )}
+
+      {storyGroup && storyView && (
+        <StoryViewer
+          group={storyGroup}
+          myPub={pub}
+          sk={db.sk}
+          startId={storyView.id}
+          seen={db.storySeen || {}}
+          onClose={() => setStoryView(null)}
+          onSeen={markStorySeen}
+          onDelete={deleteStory}
+          onReply={replyToStory}
+        />
+      )}
+      {storyCompose && (
+        <StoryComposer
+          state={storyCompose}
+          busy={storyBusy}
+          onClose={() => {
+            try { URL.revokeObjectURL(storyCompose.url) } catch {}
+            setStoryCompose(null)
+          }}
+          onPick={() => storyFileRef.current?.click()}
+          onChange={(patch) => setStoryCompose((s) => (s ? { ...s, ...patch } : s))}
+          onPublish={publishStory}
+        />
+      )}
+      <input ref={storyFileRef} type="file" accept="image/*,video/*" hidden onChange={onPickStory} />
 
       {fx ? (
         <div className={'fx-rain fx-' + fx.t} key={fx.k}>
