@@ -154,13 +154,12 @@ export function Sudoku({ onClose }) {
   const [grid, setGrid] = useState(null)
   const [sel, setSel] = useState(null)
   const [diff, setDiff] = useState('normal')
-  const [msg, setMsg] = useState('')
   const holes = diff === 'easy' ? 38 : diff === 'hard' ? 52 : 45
 
   const start = (d) => {
     const h = d === 'easy' ? 38 : d === 'hard' ? 52 : 45
     const { puzzle: p, solution } = genSudoku(h)
-    setPuzzle(p); setGrid(p.map((r) => r.slice())); setSel(null); setMsg(''); setSolution(solution)
+    setPuzzle(p); setGrid(p.map((r) => r.slice())); setSel(null); setSolution(solution)
   }
   const [solution, setSolution] = useState(null)
   useEffect(() => { start('normal') }, [])
@@ -172,7 +171,6 @@ export function Sudoku({ onClose }) {
     const g = grid.map((row) => row.slice())
     g[r][c] = v
     setGrid(g)
-    setMsg('')
   }
 
   const conflicts = useMemo(() => {
@@ -194,13 +192,17 @@ export function Sudoku({ onClose }) {
     return bad
   }, [grid])
 
-  const done = grid && grid.every((row) => row.every((v) => v > 0))
+  const filled = !!grid && grid.every((row) => row.every((v) => v > 0))
+  // A full board is not a solved board: check it against the generated
+  // solution, otherwise the header used to claim "Решено!" for any digits.
+  const wrong = filled && !!solution && grid.some((row, r) => row.some((v, c) => v !== solution[r][c]))
+  const done = filled && !wrong
 
   return (
     <div className="chess-screen">
       <header className="top">
         <button className="icon" onClick={onClose}><Icon name="back" size={22} /></button>
-        <div className="chess-title"><b>Судоку</b><span className="muted small">{done ? 'Решено!' : 'Заполните поле'}</span></div>
+        <div className="chess-title"><b>Судоку</b><span className="muted small">{done ? 'Решено!' : wrong ? 'Есть ошибки' : 'Заполните поле'}</span></div>
         <div className="words-count">{diff === 'easy' ? 'лёгкое' : diff === 'hard' ? 'сложное' : 'среднее'}</div>
       </header>
       <div className="sdk-wrap">
@@ -218,7 +220,6 @@ export function Sudoku({ onClose }) {
           {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => <button key={n} onClick={() => setCell(n)}>{n}</button>)}
           <button className="sdk-erase" onClick={() => setCell(0)}><Icon name="close" size={16} /></button>
         </div>
-        {msg && <p className="muted small center">{msg}</p>}
       </div>
       <div className="chess-controls">
         <button className={'btn ghost' + (diff === 'easy' ? ' on' : '')} onClick={() => { setDiff('easy'); start('easy') }}>Лёгкое</button>

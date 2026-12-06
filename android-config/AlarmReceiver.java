@@ -98,6 +98,12 @@ public class AlarmReceiver extends BroadcastReceiver {
             org.json.JSONObject r = new org.json.JSONObject(json);
             if (!r.optString("title").isEmpty()) title = r.optString("title");
             if (!r.optString("text").isEmpty()) text = r.optString("text");
+            // The web screen expands these placeholders itself; the shade
+            // notification used to show the raw "{time}" template.
+            text = text
+                    .replace("{time}", r.optString("lessonTime", ""))
+                    .replace("{lesson}", r.optString("lessonTitle", ""))
+                    .replace("{group}", r.optString("group", ""));
             snoozeMin = Math.max(0, r.optInt("snooze", 5));
         } catch (Exception ignored) {}
 

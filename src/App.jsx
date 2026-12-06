@@ -37,6 +37,16 @@ const schedNotifEnabled = () => { try { return localStorage.getItem(SCHED_NOTIF_
 // load /changelog.json, so future releases can update this without a rebuild.
 const CHANGELOG = [
   {
+    v: '1.0.259', d: '6 декабря 2026',
+    items: [
+      'Судоку: «Решено!» показывается только при верном решении, при ошибках — «Есть ошибки»',
+      'Будильник: своя запись звучит только у мелодии «Своя запись» и больше не перекрывает другие сигналы',
+      'Будильник: личные будильники сохраняются в плане, даже если у умного есть повторные сигналы',
+      'Будильник: текст в шторке раскрывает время пары, предмет и группу вместо шаблона {time}',
+      'Аудит интерфейса и серверных вызовов: проверены настройки, игры, чаты, расписание, музыка и данные'
+    ]
+  },
+  {
     v: '1.0.258', d: '6 декабря 2026',
     items: [
       'Умный будильник в настройках: статус, время следующего пробуждения, первая пара и обратный отсчёт',
@@ -3079,7 +3089,7 @@ export default function App() {
     const now = Date.now()
     const ring = {
       id: 'test-' + now, baseId: 'test-' + now, test: true, smart: true, at: now,
-      title: a.title, text: a.text, melody: a.melody, sound: a.customSound || '',
+      title: a.title, text: a.text, melody: a.melody, sound: a.melody === 'custom' ? (a.customSound || '') : '',
       volume: a.volume, ramp: a.ramp, vibrate: a.vibrate, vibe: a.vibe,
       duration: a.duration, snooze: a.snooze, voice: a.voice, weather: a.weather,
       brightness: a.brightness, emergency: a.emergency, tasks: a.tasks,

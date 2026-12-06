@@ -261,7 +261,7 @@ function smartRings(alarm, days, now, horizon = 21) {
         title: alarm.title,
         text: alarm.text,
         melody: alarm.melody,
-        sound: alarm.customSound || '',
+        sound: alarm.melody === 'custom' ? (alarm.customSound || '') : '',
         volume: alarm.volume,
         ramp: alarm.ramp,
         vibrate: alarm.vibrate,
@@ -310,7 +310,7 @@ function customRings(alarm, now, horizon = 21) {
           title: c.title,
           text: c.text || alarm.text,
           melody: c.melody,
-          sound: alarm.customSound || '',
+          sound: c.melody === 'custom' ? (alarm.customSound || '') : '',
           volume: c.volume,
           ramp: alarm.ramp,
           vibrate: alarm.vibrate,
@@ -336,7 +336,11 @@ function customRings(alarm, now, horizon = 21) {
 export function buildPlan(alarm, days, now = Date.now()) {
   const smart = smartRings(alarm, days, now)
   const custom = customRings(alarm, now)
-  const rings = [...smart, ...custom].sort((a, b) => a.at - b.at).slice(0, 120)
+  // Android allows a few hundred pending exact alarms per app. Keep the nearest
+  // 400 so a long repeat chain plus many personal alarms are both preserved;
+  // the previous 120-entry cap silently dropped all custom alarms whenever the
+  // smart alarm had several follow-up rings.
+  const rings = [...smart, ...custom].sort((a, b) => a.at - b.at).slice(0, 400)
   const next = rings.find((r) => r.at > now) || null
   const first = smart.find((r) => r.chainIndex === 0 && r.at > now) || smart[0] || null
   return { rings, next, first }
