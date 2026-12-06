@@ -467,19 +467,20 @@ export default {
       // latest.json carries both the sha and an ISO build date: clients built
       // before the sha-based check only understand the date, so an empty version
       // made them believe they were already up to date.
+      // The sha always comes from version.txt (updated with every build), so a
+      // stale latest.json can never make a fresh client skip a new release.
+      // latest.json only supplies the ISO build date for pre-sha clients.
       let asha = ''
       let aver = ''
+      const avr = await readAsset(env, url.origin, '/version.txt')
+      if (avr) asha = (await avr.text()).trim().slice(0, 64)
       const alr = await readAsset(env, url.origin, '/latest.json')
       if (alr) {
         try {
           const j = await alr.json()
-          asha = String((j && j.sha) || '').trim().slice(0, 64)
           aver = String((j && j.version) || '')
+          if (!asha) asha = String((j && j.sha) || '').trim().slice(0, 64)
         } catch {}
-      }
-      if (!asha) {
-        const avr = await readAsset(env, url.origin, '/version.txt')
-        if (avr) asha = (await avr.text()).trim().slice(0, 64)
       }
       if (asha) {
         const aar = await readAsset(env, url.origin, '/messenger.apk', 'HEAD')
