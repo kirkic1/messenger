@@ -252,6 +252,7 @@ function CreateRoom({ me, onClose, onCreated, flash }) {
 
   return (
     <Sheet title="Новая комната" wide onClose={onClose}
+      headAction={<button className="btn small" disabled={busy || !form.title.trim()} onClick={submit}>{busy ? 'Создаю…' : 'Создать'}</button>}
       actions={<><button className="btn ghost" onClick={onClose}>Отмена</button><button className="btn" disabled={busy} onClick={submit}>{busy ? 'Создаю…' : 'Создать'}</button></>}>
       <div className="wpt-create">
         <div className="wpt-cover-edit">

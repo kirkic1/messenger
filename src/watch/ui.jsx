@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { createPortal } from 'react-dom'
 import Icon from '../Icons'
 import { WORKER, nip98Header } from '../push'
 import { mediaUrl } from '../media'
@@ -134,12 +135,46 @@ export function Toggle({ on, onChange, label, hint, disabled }) {
   )
 }
 
-export function Sheet({ title, onClose, children, actions, wide }) {
-  return (
-    <div className="wpt-sheet-back" onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.() }}>
-      <div className={'wpt-sheet' + (wide ? ' wide' : '')}>
+// Bottom sheets sit at the bottom of the layout viewport, but the Android
+// keyboard overlays that area instead of resizing it: the action row would be
+// hidden exactly when the user is typing a title. visualViewport reports the
+// real visible area, so the sheet is lifted by the keyboard overlap and capped
+// to what is actually on screen.
+function useVisibleViewport() {
+  const [vp, setVp] = useState(() => ({
+    h: typeof window !== 'undefined' ? Math.round(window.innerHeight) : 0,
+    kb: 0
+  }))
+  useEffect(() => {
+    const vv = window.visualViewport
+    const calc = () => {
+      const h = Math.round(vv ? vv.height : window.innerHeight)
+      const off = Math.round(vv ? vv.offsetTop : 0)
+      const kb = Math.max(0, Math.round(window.innerHeight - h - off))
+      setVp((p) => (Math.abs(p.h - h) < 1 && Math.abs(p.kb - kb) < 1 ? p : { h, kb }))
+    }
+    calc()
+    window.addEventListener('resize', calc)
+    if (vv) { vv.addEventListener('resize', calc); vv.addEventListener('scroll', calc) }
+    return () => {
+      window.removeEventListener('resize', calc)
+      if (vv) { vv.removeEventListener('resize', calc); vv.removeEventListener('scroll', calc) }
+    }
+  }, [])
+  return vp
+}
+
+export function Sheet({ title, onClose, children, actions, wide, headAction }) {
+  const vp = useVisibleViewport()
+  // Watch home lives in a scroll container with its own stacking context, and the
+  // tab bar paints above it: without a portal the sheet's action row (the create
+  // button) ends up underneath the tab bar. Render sheets on <body> instead.
+  const node = (
+    <div className="wpt-sheet-back" style={vp.kb ? { bottom: vp.kb } : undefined} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose?.() }}>
+      <div className={'wpt-sheet' + (wide ? ' wide' : '')} style={vp.h ? { maxHeight: Math.max(240, Math.round(vp.h * 0.92)) } : undefined}>
         <div className="wpt-sheet-top">
           <b>{title}</b>
+          {headAction ? <span className="wpt-sheet-headact">{headAction}</span> : null}
           <button className="icon" onClick={onClose} aria-label="Закрыть"><Icon name="close" size={20} /></button>
         </div>
         <div className="wpt-sheet-body">{children}</div>
@@ -147,6 +182,7 @@ export function Sheet({ title, onClose, children, actions, wide }) {
       </div>
     </div>
   )
+  return typeof document !== 'undefined' ? createPortal(node, document.body) : node
 }
 
 export function Spinner({ label }) {

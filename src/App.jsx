@@ -58,6 +58,14 @@ const storyTime = (ts) => {
 // load /changelog.json, so future releases can update this without a rebuild.
 const CHANGELOG = [
   {
+    v: '1.0.264', d: '6 декабря 2026',
+    items: [
+      'Создание комнаты: кнопка «Создать» больше не прячется под клавиатурой — она есть и в шапке окна',
+      'Нижние вкладки стали крупнее и прокручиваются на узких экранах, активная вкладка сама встаёт по центру',
+      'Баннер обновления можно закрыть, и он не вернётся до следующей версии; сам баннер больше не появляется после установки свежей сборки'
+    ]
+  },
+  {
     v: '1.0.263', d: '6 декабря 2026',
     items: [
       'Watch Party: вкладка «Вместе» — комнаты, приглашения, роли и пароли',
@@ -2626,6 +2634,18 @@ export default function App() {
   const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], blocked: [], games: {}, ratings: {}, avatars: {}, avatar: null, sound: true, notify: true, drafts: {}, stories: [], storySeen: {}, theme: 'dark', accent: 'blue', fontScale: 'normal', bubbleStyle: 'classic' })
   const [view, setView] = useState('list')
   const [tab, setTab] = useState('chats')
+  const tabbarRef = useRef(null)
+  // Two extra destinations since Watch Party arrived, so the bar scrolls on
+  // narrow phones. Centre the active tab inside the bar itself — never call
+  // scrollIntoView here, it also scrolls the whole page sideways.
+  useEffect(() => {
+    const nav = tabbarRef.current
+    const el = nav?.querySelector('button.on')
+    if (!nav || !el) return
+    if (nav.scrollWidth <= nav.clientWidth + 1) return
+    const left = el.offsetLeft - (nav.clientWidth - el.offsetWidth) / 2
+    try { nav.scrollTo({ left: Math.max(0, left), behavior: 'smooth' }) } catch { nav.scrollLeft = Math.max(0, left) }
+  }, [tab])
   // A Watch Party invite is a normal link (?watch=ID&i=token). Open the tab
   // directly so a shared room link does not land on the chat list first.
   useEffect(() => {
@@ -3741,6 +3761,26 @@ export default function App() {
     } catch {}
   }
 
+  // A dismissed banner must stay dismissed for that exact release, otherwise
+  // every launch keeps offering the build the user already skipped.
+  function updateTag(info) {
+    return String((info && info.sha) || '') + '|' + String((info && info.version) || '')
+  }
+  function updateSkipped(info) {
+    try { return localStorage.getItem('ms.updateSkipped') === updateTag(info) } catch { return false }
+  }
+  function showUpdate(info, force) {
+    if (!force && updateSkipped(info)) { setUpdateInfo(null); return }
+    setUpdateInfo(info)
+    maybeAutoUpdate(info)
+    if (force) flash('Доступно обновление — нажми «Скачать»')
+  }
+  function dismissUpdate() {
+    try { if (updateInfo) localStorage.setItem('ms.updateSkipped', updateTag(updateInfo)) } catch {}
+    setUpdateInfo(null)
+    flash('Баннер скрыт. Обновление осталось в настройках')
+  }
+
   async function checkUpdate(force) {
     try {
       const res = await fetch(WORKER + '/latest', { cache: 'no-store' })
@@ -3750,13 +3790,13 @@ export default function App() {
       const v = String((d && d.version) || '')
       const sha = String((d && d.sha) || '')
       if (mySha && /^[0-9a-f]{7,40}$/.test(sha)) {
-        if (sha.slice(0, 12) !== mySha.slice(0, 12)) { setUpdateInfo(d); maybeAutoUpdate(d); if (force) flash('Доступно обновление — нажми «Скачать»') }
+        if (sha.slice(0, 12) !== mySha.slice(0, 12)) showUpdate(d, force)
         else { setUpdateInfo(null); if (force) flash('Установлена последняя версия') }
         return
       }
       const vt = Date.parse(v)
       const bt = Date.parse(typeof __BUILD_TIME__ !== 'undefined' ? __BUILD_TIME__ : '') || 0
-      if (vt && bt && vt > bt + 60000) { setUpdateInfo(d); maybeAutoUpdate(d); if (force) flash('Доступно обновление — нажми «Скачать»') }
+      if (vt && bt && vt > bt + 60000) showUpdate(d, force)
       else { setUpdateInfo(null); if (force) flash('Установлена последняя версия') }
     } catch { if (force) flash('Не удалось проверить обновление') }
   }
@@ -8175,9 +8215,14 @@ export default function App() {
               </div>
             )}
             {updateInfo && (
-              <button className="banner update-banner" onClick={updateApp}>
-                <Icon name="arrow-down" size={18} /> Доступно обновление мессенджера — нажми, чтобы скачать
-              </button>
+              <div className="banner update-banner">
+                <button className="update-banner-main" onClick={updateApp}>
+                  <Icon name="arrow-down" size={18} /> Доступно обновление мессенджера — нажми, чтобы скачать
+                </button>
+                <button className="update-banner-x" onClick={dismissUpdate} aria-label="Скрыть баннер обновления" title="Скрыть до следующего обновления">
+                  <Icon name="close" size={16} />
+                </button>
+              </div>
             )}
             {!db.hideNy && <NewYearBanner onClose={() => setDb((s) => ({ ...s, hideNy: true }))} />}
             <StoryBar
@@ -8380,7 +8425,7 @@ export default function App() {
             />
           </div>
 
-          <nav className="tabbar">
+          <nav className="tabbar" ref={tabbarRef}>
             <button className={tab === 'chats' ? 'on' : ''} onClick={() => setTab('chats')}><Icon name="chat" size={22} /> Чаты</button>
             <button className={tab === 'schedule' ? 'on' : ''} onClick={() => setTab('schedule')}><Icon name="clock" size={22} /> Расписание</button>
             <button className={tab === 'games' ? 'on' : ''} onClick={() => setTab('games')}><Icon name="games" size={22} /> Игры{gamesUnseen > 0 ? <span className="nav-badge">{gamesUnseen}</span> : null}</button>
