@@ -2,6 +2,7 @@
 // this worker forwards API calls to the Cloudflare Pages Function
 // and serves a small download page at / and /download.
 import { verifyEvent } from 'nostr-tools'
+import { watchApi } from './watch.js'
 
 const UPSTREAM = 'ms-storage.pages.dev'
 // Shared with the phone agent and the Pages function. Internal only.
@@ -384,6 +385,9 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url)
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: CORS })
+    if (url.pathname.startsWith('/watch/')) {
+      return watchApi(env, request, url, nipAuth(request, url))
+    }
     const fq = await fastQueue(env, request, url)
     if (fq) return fq
     const handled = await phoneQueue(env, request, url)

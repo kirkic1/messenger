@@ -7,6 +7,7 @@ import { Chess } from 'chess.js'
 import ChessBoard from './ChessBoard'
 import { TicTacToe, Words, Sudoku, tttWinner } from './MiniGames'
 import Music from './Music'
+import Watch from './watch/Watch'
 import { analyze, whiteShare } from './chessEval'
 import { b64u, b64uDec, genGroupKey, importKey, open, randomId, seal } from './crypto'
 import { clear, load, save } from './store'
@@ -56,6 +57,16 @@ const storyTime = (ts) => {
 // Release notes shown in Settings → Журнал обновлений. The app also tries to
 // load /changelog.json, so future releases can update this without a rebuild.
 const CHANGELOG = [
+  {
+    v: '1.0.263', d: '6 декабря 2026',
+    items: [
+      'Watch Party: вкладка «Вместе» — комнаты, приглашения, роли и пароли',
+      'Совместное видео из YouTube, VK, RUTUBE, Vimeo, Twitch, прямых ссылок, HLS и своих файлов',
+      'Синхронизация паузы, перемотки, скорости, очереди и автоперехода; голосование за следующее видео',
+      'Чат комнаты с ответами, реакциями и модерацией; голосовой чат по WebRTC',
+      'Встроенный браузер, поднятая рука, опросы и настройки доступа'
+    ]
+  },
   {
     v: '1.0.262', d: '6 декабря 2026',
     items: [
@@ -2615,6 +2626,16 @@ export default function App() {
   const [db, setDb] = useState(() => normalize(load()) || { sk: null, name: '', username: '', login: '', email: '', chats: [], msgs: {}, outbox: [], unread: {}, hidden: [], blocked: [], games: {}, ratings: {}, avatars: {}, avatar: null, sound: true, notify: true, drafts: {}, stories: [], storySeen: {}, theme: 'dark', accent: 'blue', fontScale: 'normal', bubbleStyle: 'classic' })
   const [view, setView] = useState('list')
   const [tab, setTab] = useState('chats')
+  // A Watch Party invite is a normal link (?watch=ID&i=token). Open the tab
+  // directly so a shared room link does not land on the chat list first.
+  useEffect(() => {
+    try {
+      const sp = new URLSearchParams(location.search)
+      const hash = location.hash.replace(/^#/, '')
+      const hp = hash ? new URLSearchParams(hash) : null
+      if (sp.get('watch') || (hp && hp.get('watch'))) setTab('watch')
+    } catch {}
+  }, [])
   const [updateInfo, setUpdateInfo] = useState(null)
   const [changelog, setChangelog] = useState(null)
   const [schedFull, setSchedFull] = useState(() => loadSchedCache())
@@ -8133,7 +8154,7 @@ export default function App() {
   }
 
   return (
-    <div className={`app ${db.animations === false ? 'no-anim' : ''} ${db.wallpaper === false ? 'no-wallpaper' : ''}`}>
+    <div className={`app ${db.animations === false ? 'no-anim' : ''} ${db.wallpaper === false ? 'no-wallpaper' : ''} ${tab === 'watch' ? 'watch-tab' : ''}`}>
       {!netOnline && <div className="offline-bar">Нет сети — сообщения отправятся, когда связь вернётся</div>}
       {view === 'list' && (
         <>
@@ -8339,6 +8360,11 @@ export default function App() {
               )}
             </main>
             )
+          ) : tab === 'watch' ? (
+            <Watch
+              me={{ sk: db.sk, pub, name: db.name || 'Участник', av: db.avatar }}
+              contacts={(contacts || []).map(([p, n]) => ({ pub: p, name: n, av: (db.avatars || {})[p] || null }))}
+            />
           ) : tab === 'weather' ? (
             <Weather />
           ) : null}
@@ -8358,6 +8384,7 @@ export default function App() {
             <button className={tab === 'chats' ? 'on' : ''} onClick={() => setTab('chats')}><Icon name="chat" size={22} /> Чаты</button>
             <button className={tab === 'schedule' ? 'on' : ''} onClick={() => setTab('schedule')}><Icon name="clock" size={22} /> Расписание</button>
             <button className={tab === 'games' ? 'on' : ''} onClick={() => setTab('games')}><Icon name="games" size={22} /> Игры{gamesUnseen > 0 ? <span className="nav-badge">{gamesUnseen}</span> : null}</button>
+            <button className={tab === 'watch' ? 'on' : ''} onClick={() => setTab('watch')}><Icon name="circle-video" size={22} /> Вместе</button>
             <button className={tab === 'weather' ? 'on' : ''} onClick={() => setTab('weather')}><Icon name="cloud" size={22} /> Погода</button>
             <button className={tab === 'music' ? 'on' : ''} onClick={() => setTab('music')}><Icon name="volume" size={22} /> Музыка</button>
           </nav>
@@ -10220,7 +10247,7 @@ export default function App() {
       )}
       {maint ? <div className="maint-banner"><Icon name="alert" size={15} /> <span>{maint}</span></div> : null}
       {busy && <div className="busy"><span className="spinner" /> {busy}</div>}
-      {toast && <div className="toast" style={{ bottom: `calc(${view === 'chat' ? 76 : tab === 'music' ? 200 : 66}px + var(--safe-b))` }}>{toast}</div>}
+      {toast && <div className="toast" style={{ bottom: `calc(${view === 'chat' ? 76 : tab === 'music' ? 200 : tab === 'watch' ? 84 : 66}px + var(--safe-b))` }}>{toast}</div>}
     </div>
   )
 }

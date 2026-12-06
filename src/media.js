@@ -64,7 +64,7 @@ function isChunked(head) {
 
 // Encrypts a (possibly huge, disk-backed) blob chunk by chunk so the whole file is
 // never held in JS memory at once. Flushes into composite blobs to bound heap use.
-async function encryptChunked(blob) {
+async function encryptChunked(blob, onProgress) {
   const keyBytes = crypto.getRandomValues(new Uint8Array(32))
   const key = await crypto.subtle.importKey('raw', keyBytes, 'AES-GCM', false, ['encrypt'])
   let out = new Blob([MAGIC])
@@ -77,9 +77,31 @@ async function encryptChunked(blob) {
     new DataView(len.buffer).setUint32(0, ct.length, false)
     buf.push(iv, len, ct)
     if (buf.length >= 12) { out = new Blob([out, ...buf]); buf = [] }
+    if (onProgress && blob.size) onProgress(Math.min(0.46, ((off + CHUNK) / blob.size) * 0.46))
   }
   if (buf.length) out = new Blob([out, ...buf])
   return { out, keyBytes }
+}
+
+function putWithProgress(url, blob, onProgress) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest()
+    let started = Date.now()
+    x.open('PUT', url)
+    x.timeout = 600000
+    x.upload.onprogress = (e) => {
+      if (!e.lengthComputable || !onProgress) return
+      const sec = Math.max(0.2, (Date.now() - started) / 1000)
+      onProgress({ phase: 'upload', p: 0.48 + (e.loaded / e.total) * 0.47, loaded: e.loaded, total: e.total, bps: e.loaded / sec })
+    }
+    x.onload = () => {
+      if (x.status >= 200 && x.status < 300) resolve(true)
+      else reject(new Error('upload:' + x.status))
+    }
+    x.onerror = () => reject(new Error('upload:network'))
+    x.ontimeout = () => reject(new Error('upload:timeout'))
+    x.send(blob)
+  })
 }
 
 async function decryptBlob(enc, key, mime) {
@@ -105,8 +127,8 @@ async function decryptBlob(enc, key, mime) {
   return new Blob([out], { type: mime })
 }
 
-export async function uploadEncrypted(blob, skHex) {
-  const { out, keyBytes } = await encryptChunked(blob)
+export async function uploadEncrypted(blob, skHex, onProgress) {
+  const { out, keyBytes } = await encryptChunked(blob, (p) => onProgress?.({ phase: 'encrypt', p }))
   const name = hex(16) + '.bin'
   let result = null
 
@@ -119,13 +141,20 @@ export async function uploadEncrypted(blob, skHex) {
     }, 12000)
     if (res.ok) {
       const { path, href } = await res.json()
-      const put = await fetchT(href, { method: 'PUT', body: out }, 600000)
-      if (put.ok) result = { path, k: b64u(keyBytes) }
+      onProgress?.({ phase: 'upload', p: 0.48, loaded: 0, total: out.size, bps: 0 })
+      let ok = false
+      try { ok = await putWithProgress(href, out, onProgress) } catch { ok = false }
+      if (!ok) {
+        const put = await fetchT(href, { method: 'PUT', body: out }, 600000)
+        ok = put.ok
+      }
+      if (ok) result = { path, k: b64u(keyBytes) }
     }
   } catch {}
 
   // Fallback: proxy through the worker.
   if (!result) {
+    onProgress?.({ phase: 'upload', p: 0.6, loaded: 0, total: out.size, bps: 0 })
     const target = WORKER + '/upload'
     const res = await fetchT(target + '?name=' + name, {
       method: 'POST',
@@ -136,6 +165,7 @@ export async function uploadEncrypted(blob, skHex) {
     const { path } = await res.json()
     result = { path, k: b64u(keyBytes) }
   }
+  onProgress?.({ phase: 'done', p: 1 })
 
   // Best-effort mirror on the phone server (photos, voice, short video).
   // The phone downloads the encrypted file straight from Disk, so no media
