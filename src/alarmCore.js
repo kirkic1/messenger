@@ -216,11 +216,17 @@ export function firstLesson(day) {
 export function lessonText(ring) {
   if (!ring) return ''
   const t = ring.title || 'Доброе утро'
-  const txt = String(ring.text || '')
-    .replace(/\{time\}/g, ring.lessonTime || '')
+  const time = ring.lessonTime || ''
+  // Without a lesson (test signal, personal alarm) the default template would
+  // render as "Первая пара в ." — drop that clause instead of leaving a gap.
+  let raw = String(ring.text || '')
+  if (!time) raw = raw.replace(/Первая пара в\s*\{time\}\.\s*/i, '')
+  const txt = raw
+    .replace(/\{time\}/g, time)
     .replace(/\{lesson\}/g, ring.lessonTitle || '')
     .replace(/\{group\}/g, ring.group || '')
-  return { title: t, text: txt || ('Первая пара в ' + (ring.lessonTime || '') + '. Пора вставать!') }
+    .trim()
+  return { title: t, text: txt || (time ? ('Первая пара в ' + time + '. Пора вставать!') : 'Пора вставать!') }
 }
 
 function smartRings(alarm, days, now, horizon = 21) {
@@ -308,7 +314,7 @@ function customRings(alarm, now, horizon = 21) {
           wall: hhmm((h * 60 + m + r * (c.gap || 5)) % 1440),
           wallDate: dayKey(new Date(at + r * (c.gap || 5) * 60000)),
           title: c.title,
-          text: c.text || alarm.text,
+          text: c.text || 'Пора вставать',
           melody: c.melody,
           sound: c.melody === 'custom' ? (alarm.customSound || '') : '',
           volume: c.volume,

@@ -37,6 +37,13 @@ const schedNotifEnabled = () => { try { return localStorage.getItem(SCHED_NOTIF_
 // load /changelog.json, so future releases can update this without a rebuild.
 const CHANGELOG = [
   {
+    v: '1.0.260', d: '6 декабря 2026',
+    items: [
+      'Тестовый сигнал без расписания больше не показывает «Первая пара в .» — остаётся понятный текст',
+      'Свои будильники используют нейтральный текст «Пора вставать», а не текст умного будильника'
+    ]
+  },
+  {
     v: '1.0.259', d: '6 декабря 2026',
     items: [
       'Судоку: «Решено!» показывается только при верном решении, при ошибках — «Есть ошибки»',
